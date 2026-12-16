@@ -1,0 +1,29 @@
+# sp16-app toolchain (native arm64 build host): GCC 12.2 built from Debian's AGAINST a Debian 7 "wheezy"
+# armel sysroot (eglibc 2.13 = the SP-16), so libstdc++ only uses what the unit's glibc has. Target: armv7-a softfp NEON.
+FROM debian:bookworm
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      build-essential binutils-arm-linux-gnueabi libgmp-dev libmpfr-dev libmpc-dev flex bison \
+      texinfo wget gpg gpgv debootstrap debian-archive-keyring ca-certificates xz-utils cmake ninja-build python3 file \
+ && rm -rf /var/lib/apt/lists/*
+RUN debootstrap --foreign --arch=armel --variant=minbase \
+      --keyring=/usr/share/keyrings/debian-archive-removed-keys.gpg \
+      --include=libc6-dev,linux-libc-dev,libasound2-dev,libx11-dev,libxext-dev,libxrandr-dev,libxrender-dev,libxcomposite-dev,libxcursor-dev,libxinerama-dev,libxi-dev,libgles2-mesa-dev,libegl1-mesa-dev,zlib1g-dev \
+      wheezy /sysroot http://archive.debian.org/debian \
+ && for p in /sysroot/var/cache/apt/archives/*.deb; do dpkg-deb -x "$p" /sysroot; done \
+ && rm -f /sysroot/var/cache/apt/archives/*.deb \
+ && cd /sysroot && find . -type l | while read l; do t=$(readlink "$l"); case "$t" in /*) ln -sf "/sysroot$t" "$l";; esac; done
+RUN mkdir -p /src && cd /src \
+ && wget -q https://ftp.gnu.org/gnu/gcc/gcc-12.4.0/gcc-12.4.0.tar.xz https://ftp.gnu.org/gnu/gcc/gcc-12.4.0/gcc-12.4.0.tar.xz.sig https://ftp.gnu.org/gnu/gnu-keyring.gpg \
+ && gpgv --keyring ./gnu-keyring.gpg gcc-12.4.0.tar.xz.sig gcc-12.4.0.tar.xz \
+ && tar xf gcc-12.4.0.tar.xz && mv gcc-12.4.0 gcc && rm gcc-12.4.0.tar.xz && mkdir build && cd build \
+ && ../gcc/configure --target=arm-linux-gnueabi --prefix=/opt/sp16tc --with-sysroot=/sysroot \
+      --enable-languages=c,c++ --disable-multilib --disable-nls --disable-bootstrap --disable-libsanitizer \
+      --disable-libgomp --disable-libquadmath --disable-libssp --disable-libitm --disable-libvtv \
+      --with-arch=armv7-a --with-tune=cortex-a9 --with-fpu=neon --with-float=softfp --with-mode=arm \
+      --enable-threads=posix --enable-__cxa_atexit --with-as=/usr/bin/arm-linux-gnueabi-as --with-ld=/usr/bin/arm-linux-gnueabi-ld \
+      > /src/configure.log 2>&1 \
+ && make -j"$(nproc)" all-gcc all-target-libgcc all-target-libstdc++-v3 > /src/make.log 2>&1 \
+ && make install-gcc install-target-libgcc install-target-libstdc++-v3 > /src/install.log 2>&1 \
+ && rm -rf /src/build /src/gcc \
+ || (echo ==== FAILED; for f in /src/configure.log /src/make.log /src/install.log; do [ -f $f ] && { echo "== $f"; grep -n -i "error" $f | head -20; tail -25 $f; }; done; false)
+ENV PATH=/opt/sp16tc/bin:$PATH

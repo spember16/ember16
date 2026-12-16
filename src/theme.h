@@ -1,0 +1,40 @@
+/* [theme] Device themes (user 2026-12-08: "themes should be always available", NIGHT dims the pad lamps).
+ * A theme recolours the FINISHED frame, once: GPU mode in the shader that copies the kept frame to the window
+ * (gles.c M_THEME), JUCE drawing in Shell::paint (theme_map_row). STOCK = no pass at all (frames byte-identical).
+ * The colour rule (theme_map): low-chroma "chrome" pixels (greys, stock's steel-blue accent family) are rebuilt from
+ * their luma through the theme's ramp, and their steel-blue part is turned into the theme's accent; strongly coloured
+ * pixels (track colours, step-lock red, meters) keep their colour (NIGHT: dimmed). The GLSL copy in gles.c must stay
+ * the same maths (tools/theme_test checks the C side; the unit check is a screen read-back). Our own code. */
+#ifndef SP16_THEME_H
+#define SP16_THEME_H
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+enum { THEME_STOCK = 0, THEME_EMBER, THEME_NIGHT, THEME_CONTRAST, THEME_COUNT };
+
+typedef struct {
+    float ramp[3];        /* neutral = L' * ramp */
+    float low, mul, add;  /* L' = clamp(max(L * low, L * mul + add)) */
+    float acc[3];         /* accent direction (unit, luma-free) the steel blue becomes */
+    float lift, gain;     /* accent: L' += s * lift (s = steel-blue amount), + s * gain * acc */
+    float keep;           /* the pixel's other (non steel-blue) chroma * keep */
+    float dim;            /* strongly coloured pixels * dim (NIGHT) */
+} theme_params_t;
+
+void theme_set(int id);                      /* any thread; takes effect on the next frame */
+int theme_get(void);
+const char *theme_name(int id);              /* "STOCK", "EMBER", "NIGHT", "CONTRAST" */
+int theme_find(const char *name);            /* -1 = unknown */
+const theme_params_t *theme_params(int id);
+uint32_t theme_map(uint32_t rgb);            /* 0x??RRGGBB -> 0x00RRGGBB with the current theme (STOCK: unchanged) */
+uint32_t theme_map_with(const theme_params_t *p, uint32_t rgb);
+void theme_map_row(uint32_t *px, int n);     /* in place, keeps each pixel's top byte */
+unsigned theme_generation(void);             /* bumps on every theme_set that changes the theme */
+
+#ifdef __cplusplus
+}
+#endif
+#endif

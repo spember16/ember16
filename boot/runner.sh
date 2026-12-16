@@ -1,0 +1,204 @@
+#!/bin/sh
+# Ember16 boot: the session runner (docs/BOOT_SPEC.md 5, 6; user decisions at its end). Our own script.
+#   runner.sh <log> <folder>
+# States: menu (cold start: the MODE check; after an app quit: the list), run <spec>, app, official, idle.
+# Rules: the stock application is only ever stopped with SIGKILL; /root/data is bound to the app's data folder while
+# it runs and each mount is undone exactly once (a second unmount of /root/data would take the NAND partition off);
+# 3 crashes right after start in a row -> the official software; the USB stick being pulled ends the session.
+LOG=$1; F=$2
+S=/tmp/bootmenu
+STOCK=/root/pdj/EP085_Main_R
+echo $$ > $S/runner.pid
+say() { echo "[runner $(date '+%H:%M:%S')] $*"; }
+state() { echo "$*" > $S/state; }
+
+# ---- stock: SIGKILL only ----
+stock_pids() {   # live (not zombie) EP085_Main_R processes
+  for d in /proc/[0-9]*; do
+    [ "$(cat $d/comm 2>/dev/null)" = EP085_Main_R ] || continue
+    case "$(sed -n 's/^State:[[:space:]]*\(.\).*/\1/p' $d/status 2>/dev/null)" in Z|"") continue;; esac
+    echo ${d#/proc/}
+  done
+}
+stop_stock() {
+  p=$(stock_pids); [ -z "$p" ] && return 0
+  say "stock: SIGKILL $p"; kill -9 $p 2>/dev/null
+  i=0; while [ -n "$(stock_pids)" ] && [ $i -lt 20 ]; do sleep 1; i=$((i+1)); done
+}
+restore_stock() {   # after every redirect is undone; once per session end (lock)
+  undo_mounts
+  [ -n "$(stock_pids)" ] && return 0
+  [ -x $STOCK ] || { say "stock: $STOCK missing"; return 1; }
+  mkdir $S/restore.lock 2>/dev/null || return 0
+  $S/bin/ember16boot screen-off 2>/dev/null           # never leave our picture over the official software
+  say "stock: starting the official software"
+  ( cd /root/pdj && exec setsid $STOCK < /dev/null >> "$LOG" 2>&1 ) &
+  $S/bin/ember16boot cursor-off 25 >> "$LOG" 2>&1 &   # no X pointer cross over it (its own start-up never shows one)
+  sleep 1; rmdir $S/restore.lock 2>/dev/null; sync
+}
+
+# ---- /root/data redirect (global: this unit's BusyBox has no unshare) ----
+undo_mounts() {
+  [ -f $S/mounts ] || return 0
+  mv -f $S/mounts $S/mounts.undo 2>/dev/null || return 0   # whoever renames first undoes (never twice)
+  while read -r m; do
+    [ -n "$m" ] || continue
+    if [ -f $S/stick_gone ]; then umount -l "$m" 2>/dev/null; else umount "$m" 2>/dev/null || umount -l "$m" 2>/dev/null; fi
+    say "undid $m"
+  done < $S/mounts.undo
+  rm -f $S/mounts.undo
+}
+bind_data() {   # $1 = data folder name, or none
+  [ "$1" = none ] && { DATA_DIR=$S; return 0; }
+  DATA_DIR="$F/$1"
+  mkdir -p "$DATA_DIR" 2>/dev/null || { DATA_DIR=$S/data/$E16_ID; mkdir -p "$DATA_DIR"; say "WARNING: data in RAM only ($DATA_DIR)"; }
+  if mount --bind "$DATA_DIR" /root/data; then echo /root/data >> $S/mounts
+  elif mount -t tmpfs -o size=16m tmpfs /root/data; then echo /root/data >> $S/mounts; say "WARNING: /root/data is a 16 MB RAM disk"
+  else say "cannot redirect /root/data: not starting $E16_ID"; return 1; fi
+}
+
+# ---- the USB stick watcher (only when the session folder is its own mount) ----
+watch_stick() {
+  dev=$(awk -v f="$F" '$2 == f { print $1 }' /proc/mounts | head -1)
+  [ -n "$dev" ] || { say "session folder is not a mount point: no stick watcher"; return; }
+  ( while [ ! -f $S/done ]; do
+      if [ ! -e "$dev" ] || ! awk -v f="$F" '$2 == f { found = 1 } END { exit !found }' /proc/mounts; then
+        touch $S/stick_gone
+        { echo "[watch] the stick is gone"
+          c=$(cat $S/child.pid 2>/dev/null)
+          if [ -n "$c" ]; then
+            if [ "$(cat /proc/$c/comm 2>/dev/null)" = EP085_Main_R ]; then kill -9 $c 2>/dev/null
+            else kill $c 2>/dev/null; i=0; while kill -0 $c 2>/dev/null && [ $i -lt 3 ]; do sleep 1; i=$((i+1)); done; kill -9 $c 2>/dev/null; fi
+          fi
+          LOG=$S/end.log; undo_mounts; restore_stock; } >> $S/end.log 2>&1
+        exit 0
+      fi
+      sleep 1
+    done ) &
+}
+
+# ---- the app ----
+ram_copy() {   # run_from=ram: /tmp/bootmenu/run/<id>.bin, reused while size+mtime match
+  grep -q " $S/run tmpfs" /proc/mounts || mount -t tmpfs -o size=128m,mode=0755 tmpfs $S/run 2>/dev/null
+  stamp="$E16_SIZE $E16_MTIME"
+  if [ "$(cat $S/run/$E16_ID.bin.stamp 2>/dev/null)" = "$stamp" ] && [ -x $S/run/$E16_ID.bin ]; then EXE=$S/run/$E16_ID.bin; return; fi
+  rm -f $S/run/*.bin $S/run/*.stamp
+  if cp "$E16_EXE" $S/run/$E16_ID.bin.tmp 2>/dev/null && mv -f $S/run/$E16_ID.bin.tmp $S/run/$E16_ID.bin; then
+    chmod 755 $S/run/$E16_ID.bin; echo "$stamp" > $S/run/$E16_ID.bin.stamp; EXE=$S/run/$E16_ID.bin
+  else rm -f $S/run/$E16_ID.bin.tmp; EXE=$E16_EXE; say "no room in RAM: running $E16_ID from the folder"; fi
+}
+run_app() {
+  stop_stock
+  bind_data "$E16_DATA" || return 1
+  EXE=$E16_EXE
+  [ "$E16_RUN_FROM" = ram ] && [ "$E16_OFFICIAL_EXE" != 1 ] && ram_copy
+  grep -q " $S/run tmpfs" /proc/mounts || mount -t tmpfs -o size=128m,mode=0755 tmpfs $S/run 2>/dev/null
+  t0=$(date +%s)
+  say "start $E16_ID@$E16_SOURCE: $EXE"
+  state "app $E16_ID"
+  (
+    cd "$E16_DIR" 2>/dev/null || cd /tmp
+    export BOOTMENU_STICK="$F" BOOTMENU_APP_ID="$E16_ID" BOOTMENU_APP_DIR="$E16_DIR" BOOTMENU_UNIT=sp16 HOME="$DATA_DIR"
+    [ -n "$DISPLAY" ] || export DISPLAY=:0
+    # <id>.conf in the session folder: key=value -> <PREFIX><KEY>
+    if [ -f "$F/$E16_CONF" ]; then
+      while IFS='=' read -r k v; do
+        case "$k" in ''|\#*) continue;; *[!a-z0-9_]*) continue;; esac
+        export "$E16_PREFIX$(echo "$k" | tr a-z A-Z)=$v"
+      done < "$F/$E16_CONF"
+    fi
+    # env= lines from app.ini; ${STICK} / ${APP_DIR} replaced
+    if [ -n "$E16_ENV" ]; then
+      echo "$E16_ENV" | while IFS= read -r l; do echo "$l"; done > $S/env.$$
+      while IFS= read -r l; do
+        l=$(echo "$l" | sed "s#\${STICK}#$F#g; s#\${APP_DIR}#$E16_DIR#g")
+        case "$l" in *=*) export "$l";; esac
+      done < $S/env.$$; rm -f $S/env.$$
+    fi
+    # preload= (e.g. STOCK + CAPTURE's libsp16tap.so): copied to RAM, loaded first
+    if [ -n "$E16_PRELOAD" ] && [ -f "$E16_PRELOAD" ]; then
+      pl=$S/run/$(basename "$E16_PRELOAD")
+      cp "$E16_PRELOAD" "$pl" 2>/dev/null || pl=$E16_PRELOAD
+      export LD_PRELOAD="$pl"
+    fi
+    exec $EXE $E16_ARGS < /dev/null
+  ) &
+  c=$!
+  echo $c > $S/child.pid
+  wait $c; rc=$?
+  rm -f $S/child.pid
+  undo_mounts
+  secs=$(( $(date +%s) - t0 ))
+  say "$E16_ID ended: rc=$rc after ${secs}s"
+  # crash on start: counted; 3 in a row -> the official software (user 2026-12-08)
+  if [ $rc -ne 0 ] && [ $secs -lt 10 ]; then
+    n=$(( $(cat $S/crashes 2>/dev/null || echo 0) + 1 )); echo $n > $S/crashes
+    MSG="$E16_NAME STOPPED AT ONCE (CODE $rc): SEE bootmenu.log"
+    [ $n -ge 3 ] && { say "3 crashes on start in a row: the official software"; NEXT=official; return 0; }
+  else echo 0 > $S/crashes; MSG=""; fi
+  NEXT=menu_list
+}
+
+# ---- requests (ctl) ----
+take_request() {
+  [ -f $S/request ] || return 1
+  read -r verb arg < $S/request; rm -f $S/request
+  say "request: $verb $arg"
+  case "$verb" in
+    menu) NEXT=menu_list;;
+    run) NEXT=run; SPEC=$arg;;
+    official|stock) NEXT=official;;
+    stop) NEXT=idle;;
+    *) say "unknown request $verb"; return 1;;
+  esac
+  return 0
+}
+
+# ---- the loop ----
+say "Ember16 boot runner $$: folder $F"
+# at power-on a stick's image can run before stock has started: wait until stock holds the front panel (the internal
+# hook's own signal), else stock would start later and fight the app for the screen and panel
+up=$(cut -d. -f1 /proc/uptime)
+if [ "$up" -lt 120 ]; then
+  say "boot (uptime ${up}s): waiting for the official software to take the panel"
+  i=0
+  while [ $i -lt 60 ]; do
+    for p in $(stock_pids); do ls -l /proc/$p/fd 2>/dev/null | grep -q subucom_spi0 && i=99; done
+    [ $i -ge 99 ] && break; sleep 1; i=$((i+1))
+  done
+  sleep 1
+fi
+watch_stick
+NEXT=menu_cold; MSG=""
+while :; do
+  [ -f $S/stick_gone ] && break
+  take_request
+  case "$NEXT" in
+    menu_cold|menu_list)
+      state menu
+      rm -f $S/choice.sh
+      extra=""; [ "$NEXT" = menu_list ] && extra=--always-menu
+      $S/bin/ember16boot menu --folder "$F" --embedded $S/apps --choice $S/choice.sh $extra ${MSG:+--message "$MSG"} &
+      echo $! > $S/child.pid; wait $!; mrc=$?; rm -f $S/child.pid; MSG=""
+      [ $mrc -eq 6 ] && { touch $S/stick_gone; break; }
+      take_request && continue
+      if [ -f $S/choice.sh ]; then . $S/choice.sh; [ "$E16_KIND" = official ] && NEXT=official || NEXT=app
+      else say "menu: no choice (rc=$mrc)"; NEXT=official; fi
+      ;;
+    run)
+      state run
+      if $S/bin/ember16boot resolve --folder "$F" --embedded $S/apps --choice $S/choice.sh "$SPEC"; then
+        . $S/choice.sh; [ "$E16_KIND" = official ] && NEXT=official || NEXT=app
+      else say "run $SPEC: not found"; NEXT=idle; fi
+      ;;
+    app) run_app || NEXT=menu_list;;
+    official) state official; restore_stock; NEXT=idle;;
+    idle) state idle; sleep 1;;
+  esac
+done
+# ---- session end ----
+touch $S/done
+undo_mounts
+restore_stock
+rm -f $S/runner.pid $S/state
+say "session ended"; sync
