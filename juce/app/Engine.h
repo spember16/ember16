@@ -136,6 +136,7 @@ public:
     // the CDJ's tempo: the SP-16 then bridges Pro DJ Link tempo into Link).
     void setTempo (double bpm)
     {
+        if (linkFollow.load()) return;                     // [linkfollow] in a Link session the session's tempo rules
         bpm = juce::jlimit (20.0, 300.0, bpm);
         if (auto* a = ableton.load(); bpm != tempo.load() && a != nullptr) a->requestTempo (bpm);
         tempo.store (bpm);
@@ -240,6 +241,8 @@ public:
         const double t0 = juce::Time::getMillisecondCounterHiRes();             // [pads] CPU meter
         e->pool.beginBlock (n / 44100.0);                                       // [multicore] deadline, early wake-up
         e->capture.beginBlock (n);                                              // [integrate] the one pull of the block
+        if (e->vbanTap.load (std::memory_order_relaxed) != nullptr)             // [netbus] FX return of this block (mixPiece fills)
+        { std::fill (e->vbFxL, e->vbFxL + juce::jmin (n, mix::kMaxBlock), 0.0f); std::fill (e->vbFxR, e->vbFxR + juce::jmin (n, mix::kMaxBlock), 0.0f); }
         if (e->capture.available())
         {
             if (auto* d = e->inputBpm.load (std::memory_order_relaxed)) d->feed (e->capture.left(), e->capture.right(), n);   // [integrate] AUDIO INPUT BPM (a copy, only while shown)
@@ -332,6 +335,8 @@ public:
         vb->pushBlock (L, R, outs, kOuts, n);
     }
     void setVbanTap (vban::Tap* t) { vbanTap.store (t, std::memory_order_release); }
+    // [metertheme] EMBERLINE is on and sending (not asleep after its silence time)
+    bool emberlineSending() const { auto* t = vbanTap.load (std::memory_order_acquire); return t != nullptr && ! t->sleeping(); }
     void setDiagRecorder (DiagRecorder* d) { diagRec.store (d, std::memory_order_release); }   // [diagrec] unit builds      // [vban] (nullptr = off; keep the old one alive two blocks)
     bool isPreviewing() const { return previewBuf.load() != nullptr && ! previewDone.load(); }
     int previewFrame() const { return isPreviewing() ? pvShown.load (std::memory_order_relaxed) : -1; }   // [pbplay] -1 none
@@ -550,6 +555,11 @@ public:
         {
             const float g = e->mixBus->phonesGain();
             for (int i = 0; i < n && i < cn; ++i) { phL[i] += c[i] * g; phR[i] += c[i] * g; }
+        }
+        if (auto* vb = e->vbanTap.load (std::memory_order_acquire))             // [netbus] EMBERLINE SP16-BUSES: FX return,
+        {                                                                       // PHONES before the pot, the dry input
+            const bool in = e->capture.available() && n <= ain::kMaxBlock;
+            vb->pushBuses (e->vbFxL, e->vbFxR, phL, phR, in ? e->capture.left() : nullptr, in ? e->capture.right() : nullptr, n);
         }
         // [phonesknob] the output-volume pot as stock's device output unit (mix/OutVol.h): PHONES (cue + BROWSE preview +
         // click, after the HEADPHONES level) x the pot's gain, MAIN silent at level 0, OUT 3-8 in outs()
@@ -1355,6 +1365,12 @@ private:
             while (pr > o && ! trackPeakR[t].compare_exchange_weak (o, pr)) {}
         }
         mixBus->finish (busL, busR, n);                                              // [mixout] send FX, master
+        if (vb != nullptr)                                                           // [netbus] EMBERLINE FX RETURN
+        {
+            const int oat = procAt + pieceAt;
+            if (oat >= 0 && oat + n <= mix::kMaxBlock)
+            { std::memcpy (vbFxL + oat, mixBus->returnL(), sizeof (float) * (size_t) n); std::memcpy (vbFxR + oat, mixBus->returnR(), sizeof (float) * (size_t) n); }
+        }
     }
     // [multicore] stage 1 of mixPiece for track t (any core): voices, analog filter insert, FX chain, NaN guard, volume /
     // pan and the send tap into job[t]; reads the piece context pc* (set before the hand-off) and only track t's state
@@ -1454,6 +1470,13 @@ private:
     std::atomic<bool> linkSynced { false }, waitDownbeat { false }, startNow { false };
     std::atomic<int> linkMode { 2 }, startPos { 0 };
     std::atomic<LinkSync*> ableton { nullptr };
+public:
+    // [linkfollow] set by the UI while the Ableton Link session has peers: the SP-16 follows (Live leads the tempo,
+    // user 2026-12-16), nothing here (encoder, TAP, scene / section tempos) pushes a tempo into the session
+    void setLinkFollow (bool on) { linkFollow.store (on); }
+    bool isLinkFollowing() const { return linkFollow.load(); }
+private:
+    std::atomic<bool> linkFollow { false };
     std::atomic<midi::Link*> midiLink { nullptr };                           // [midi]
     std::atomic<uint32_t> blocksDone { 0 };
     motion::Player motionPlay;                                           // [motionrec]
@@ -1514,6 +1537,7 @@ private:
     int pieceAt = 0, blockAt = 0;
     // [testerfix] OUT 3-8 (logical outputs 0..5 = DAC slots 0-1 .. 10-11, audio.c) + routes / HP CUE
     float outBuf[kOuts][mix::kMaxBlock] {};
+    float vbFxL[mix::kMaxBlock] {}, vbFxR[mix::kMaxBlock] {};             // [netbus] the block's send return (EMBERLINE)
     int procAt = 0;
     bool outsAny = false;
     mix::OutVol outVol;                                                    // [phonesknob]

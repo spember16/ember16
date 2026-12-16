@@ -6,6 +6,7 @@
  *  - MIXER (f_1_p2520_mixer) is a plain picture, no button and no handler: a signal-flow marker, dim by design.
  *    [mixtile] ours: a tile (TM_MIXER, walk_mixer_tile): tap = this track's mixer dock, again = the MIXER page.
  *  - The FX tile label pictures come from TrackMenuFxImageParts (17 types, p2101.. FX1 / p2118.. FX2). */
+#include "home.h"
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
@@ -1144,6 +1145,7 @@ static uint32_t mixt_col(int col)                        /* the MIXER strip's co
 {
     const uint32_t g = skin_color(31), y = skin_color(32), r = skin_color(33);
     const float t = (float)col / (float)MIXT_MW;
+    if (g_meter_body && t < 0.92f) return meter_theme_col(g_meter_body, t / 0.92f);   /* [metertheme] */
     uint32_t a, b;
     float f;
     if (t < 0.6f) return g;

@@ -206,8 +206,39 @@ void meter_step(float *bar, float *peak, float target, float dt)
     if (*peak < 0.5f) *peak = 0.0f;
 }
 
-static uint32_t meter_col(float h)
+/* [metertheme] the level meters show who leads and where the audio goes (user 2026-12-16): 0 = the normal green ->
+ * yellow ramp, 1 = Ableton Link (following Live): deep -> light blue, 2 = EMBERLINE sending: dark ember -> the
+ * EMBERLINE orange (the Bridge's gradient). Both on: the bar is EMBERLINE, the peak marker Ableton blue. Red above
+ * 0 dB stays in every theme (clipping must still warn). */
+int g_meter_body, g_meter_peak;
+void meter_theme_set(int body, int peak) { g_meter_body = body; g_meter_peak = peak; }
+int meter_theme_key(void) { return g_meter_body * 3 + g_meter_peak; }
+uint32_t meter_theme_col(int theme, float t)                 /* t = 0 (bottom) .. 1 (0 dB) */
 {
+    static const uint32_t ramp[3][3] = {
+        {0, 0, 0},
+        {0x1a3fa8u, 0x2f7bffu, 0x8fd0ffu},                   /* Ableton Link blue */
+        {0x5a2a16u, 0xe8622cu, 0xffb27au},                   /* EMBERLINE ember */
+    };
+    uint32_t a, b;
+    float f;
+    int c, out = 0;
+    if (t < 0) t = 0;
+    if (t > 1) t = 1;
+    if (theme < 1 || theme > 2) theme = 2;
+    if (t < 0.6f) { a = ramp[theme][0]; b = ramp[theme][1]; f = t / 0.6f; }
+    else { a = ramp[theme][1]; b = ramp[theme][2]; f = (t - 0.6f) / 0.4f; }
+    for (c = 0; c < 3; c++) {
+        const int sa = (int)(a >> (16 - 8 * c) & 255), sb = (int)(b >> (16 - 8 * c) & 255);
+        out |= (int)(sa + (sb - sa) * f + 0.5f) << (16 - 8 * c);
+    }
+    return 0xff000000u | (uint32_t)out;
+}
+
+static uint32_t meter_col_theme(float h, int theme)
+{
+    if (theme && h <= 218.0f) return meter_theme_col(theme, h / 218.0f);
+    {
     float r, g, b, t;
     if (h > 218.0f) { r = 1.0f; g = 0.15f; b = 0.1f; }
     else {
@@ -215,7 +246,9 @@ static uint32_t meter_col(float h)
         r = 0.1f + 0.9f * t; g = 0.95f - 0.10f * t; b = 0.35f - 0.25f * t;
     }
     return 0xff000000u | (uint32_t)(r * 255.0f + 0.5f) << 16 | (uint32_t)(g * 255.0f + 0.5f) << 8 | (uint32_t)(b * 255.0f + 0.5f);
+    }
 }
+static uint32_t meter_col(float h) { return meter_col_theme(h, g_meter_body); }
 
 static void walk_meter(const home_model_t *m, emit_fn emit, void *ectx)
 {
@@ -225,7 +258,7 @@ static void walk_meter(const home_model_t *m, emit_fn emit, void *ectx)
         if (h > METER_H) h = METER_H;
         for (row = 0; row < h; row++)                                    /* bottom up, one colour per row */
             fill(emit, ectx, x, METER_BOTTOM - 1 - row, METER_W, 1, meter_col((float)row));
-        if (ph >= 2) fill(emit, ectx, x, METER_BOTTOM - ph, METER_W, 2, meter_col((float)ph));   /* peak marker */
+        if (ph >= 2) fill(emit, ectx, x, METER_BOTTOM - ph, METER_W, 2, meter_col_theme((float)ph, g_meter_peak));   /* peak marker */
     }
 }
 

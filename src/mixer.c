@@ -4,6 +4,7 @@
  *  - strip meters: c031 green / c032 yellow / c033 red gradient, 2-dot peak hold (layout comment); SEND meter c013;
  *    MASTER meter = the HOME master meter (same scale, same look as our HOME)
  *  - S / P dial values need rotation in stock (p1072 / p1071 rotated); we draw the arc and the marker as dots. */
+#include "home.h"
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
@@ -70,7 +71,13 @@ float mixer_meter_px(float pk)
     return meter_px(mdb) * (float)MIX_METER_H / 238.0f;
 }
 
-static uint32_t strip_col(int row, int h)                      /* c031 green -> c032 yellow -> c033 red */
+static uint32_t strip_col_plain(int row, int h);
+static uint32_t strip_col_theme(int row, int h, int theme)      /* [metertheme] themed below the red top 8 % */
+{
+    if (theme && (float)row / (float)h < 0.92f) return meter_theme_col(theme, (float)row / (float)h / 0.92f);
+    return strip_col_plain(row, h);
+}
+static uint32_t strip_col_plain(int row, int h)                /* c031 green -> c032 yellow -> c033 red */
 {
     const uint32_t g = skin_color(31), y = skin_color(32), r = skin_color(33);
     const float t = (float)row / (float)h;
@@ -91,8 +98,8 @@ static void bar(emit_fn emit, void *ectx, int x, int bottom, int h, float v, flo
     if (n > h) n = h;
     if (p > h) p = h;
     if (solid) fill(emit, ectx, x, bottom - n, 4, n, skin_color(13));
-    else for (row = 0; row < n; row++) fill(emit, ectx, x, bottom - 1 - row, 4, 1, strip_col(row, h));
-    if (p >= 2) fill(emit, ectx, x, bottom - p, 4, 2, solid ? skin_color(13) : strip_col(p - 1, h));
+    else for (row = 0; row < n; row++) fill(emit, ectx, x, bottom - 1 - row, 4, 1, strip_col_theme(row, h, g_meter_body));
+    if (p >= 2) fill(emit, ectx, x, bottom - p, 4, 2, solid ? skin_color(13) : strip_col_theme(p - 1, h, g_meter_peak));
 }
 
 /* [opt A5] what bar() draws for one strip meter channel, packed: bar rows and peak row (0 = no peak drawn). Two
@@ -113,7 +120,8 @@ void mixer_strip_keys(const mixer_model_t *m, int keys[16])
     int t;
     for (t = 0; t < 16; t++)
         if (m->midi[t]) keys[t] = 1 << 30 | mvel_px(m->mvel[t]) | mheld_n(m->mheld[t]) << 8 | (m->mstuck[t] ? 1 : 0) << 14;   /* [midimixer] */
-        else keys[t] = bar_key(MIX_METER_H, m->meter[t][0], m->peak[t][0]) | bar_key(MIX_METER_H, m->meter[t][1], m->peak[t][1]) << 16;
+        else keys[t] = (bar_key(MIX_METER_H, m->meter[t][0], m->peak[t][0]) | bar_key(MIX_METER_H, m->meter[t][1], m->peak[t][1]) << 16)
+                       ^ meter_theme_key() * 0x2545F491;                                  /* [metertheme] a new theme redraws */
 }
 
 /* a dial value as dots on its ring: 270 degrees from 7:30 to 4:30; centre cx,cy */

@@ -141,6 +141,7 @@ struct AppContext
     // encoder writes when the scene has none: we keep the scene at 0 = "follow the project").
     void editBpm (double bpm)
     {
+        if (engine.isLinkFollowing()) return;              // [linkfollow] the BPM is greyed: Ableton Live sets it
         manualBpm = juce::jlimit (20.0, 300.0, std::round (bpm * 100.0) / 100.0);
         engine.setTempo (manualBpm);
         if (project == nullptr) return;

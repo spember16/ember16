@@ -46,7 +46,12 @@ void home_draw(canvas_t *c, home_model_t *m);
 void home_walk(home_model_t *m, emit_fn emit, void *ectx);
 void home_decide(void *ctx, const char *path, const part_t *p, choice_t *ch);    /* HOME's part rules (ctx = home_model_t) */
 void home_walk_header(home_model_t *m, emit_fn emit, void *ectx);                  /* BPM digits + sync text over the header */
-void home_walk_meter(home_model_t *m, emit_fn emit, void *ectx);                  /* [trackmenu] the master meter alone */
+void home_walk_meter(home_model_t *m, emit_fn emit, void *ectx);
+/* [metertheme] level-meter colours: 0 normal, 1 Ableton Link blue, 2 EMBERLINE ember (bar body, peak marker) */
+extern int g_meter_body, g_meter_peak;
+void meter_theme_set(int body, int peak);
+int meter_theme_key(void);                                         /* changes when the theme does (cache keys) */
+uint32_t meter_theme_col(int theme, float t);                      /* t 0..1 below 0 dB */                  /* [trackmenu] the master meter alone */
 /* [mixermotion] MOTION mark: a filled badge x,y w,h with a dark "M" (text size `size`); st 1 / 2 a lane (cyan; 2 = being
  * recorded: the caller adds the red dot beside it), 3 lane OFF (grey), 4 taken over by the knob (dim teal). Used by the
  * docks, the HOME tile badge and the MIXER / OUTPUT strips. */

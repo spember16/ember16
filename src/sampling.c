@@ -11,6 +11,7 @@
  *  -1,-1), progress bar frame c182 (idle) / c181 (recording) at tile +8,+37 153x14, fill c181, tick picture
  *  p2701..p2704 (10,39); rec frame lines p1434 / p1435 (y 96 / 387); UNLOAD p1446 / SAVE p1447 on genbtn 726,108 /
  *  726,318 56x64; IN / OUT meters x 734 / 768, rows 203..305 (103 px), scale p1009_masterdiv02. */
+#include "home.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -103,6 +104,7 @@ static void decide503(void *vctx, const char *path, const part_t *p, choice_t *c
 
 static uint32_t meter_colour(float h)                          /* UNVERIFIED stock ramp: c031 green / c032 yellow / c033 red */
 {
+    if (g_meter_body && h <= 218.0f) return meter_theme_col(g_meter_body, h / 218.0f);   /* [metertheme] */
     return h > 218.0f ? skin_color(33) : h > 168.0f ? skin_color(32) : skin_color(31);
 }
 
@@ -332,6 +334,7 @@ static void text_at(emit_fn emit, void *ectx, const char *s, int x, int y, int w
  * c032 yellow (row 69, about -12 dB) -> c033 red (row 102, about +3 dB); the peak hold is 2 rows in the colour of its row */
 static uint32_t ls_meter_colour(int row)
 {
+    if (g_meter_body && row < 102) return meter_theme_col(g_meter_body, (float)row / 102.0f);   /* [metertheme] */
     const uint32_t a = row <= 69 ? skin_color(31) : skin_color(32), b = row <= 69 ? skin_color(32) : skin_color(33);
     const float t = row <= 69 ? (float)row / 69.0f : (float)(row - 69) / 33.0f;
     const float u = t < 0 ? 0 : t > 1 ? 1 : t;

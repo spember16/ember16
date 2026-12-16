@@ -842,10 +842,29 @@ private:
         app.engine.bus().collect();                                                  // [mixout]
         mixtree::tick (app);                                                         // [mixout] analog filter controls
         panelprobe::tick (app.nowSec());                                             // [dsfprobe]
-        if (app.ableton != nullptr && ticks % 200 == 0)
+        {   // [metertheme] meters: Ableton blue while following Link, EMBERLINE ember while sending; both = ember bar +
+            // blue peak marker
+            const bool following = app.engine.isLinkFollowing(), ember = app.engine.emberlineSending();
+            const int body = ember ? 2 : following ? 1 : 0, peak = following ? 1 : body;
+            if (body != g_meter_body || peak != g_meter_peak) { meter_theme_set (body, peak); repaint(); }
+        }
+        if (app.ableton != nullptr && ticks % 50 == 0)
         {
             const auto np = app.ableton->peers();
-            if (np != lastPeers) { lastPeers = np; logLine ("Ableton Link: " + juce::String ((int) np) + " peer(s)"); }
+            if (np != lastPeers)
+            {
+                lastPeers = np;
+                logLine ("Ableton Link: " + juce::String ((int) np) + " peer(s)" + (np > 0 ? ", following the session's tempo" : ""));
+                app.engine.setLinkFollow (np > 0);                                 // [linkfollow] Live leads
+                app.model.bpm_dim = (np > 0 || app.model.link_sync != 0) ? 1 : 0;  // greyed like stock's outside tempo
+                repaint (bpmArea());
+            }
+        }
+        else if (app.ableton == nullptr && app.engine.isLinkFollowing())
+        {   // SYNC SOURCE moved away from Ableton Link mid-session: the BPM is ours again (not greyed)
+            app.engine.setLinkFollow (false); lastPeers = 0;
+            app.model.bpm_dim = app.model.link_sync != 0 ? 1 : 0;
+            repaint (bpmArea());
         }
         if (gpu) gpuTick();                                                          // [gpu]
         if (++ticks % 2000 == 0)
@@ -1480,7 +1499,7 @@ private:
         if (synced != (m.link_sync != 0))
         {
             m.link_sync = synced ? 1 : 0;
-            m.bpm_dim = synced ? 1 : 0;                                   // stock greys the BPM when it comes from outside
+            m.bpm_dim = (synced || app.engine.isLinkFollowing()) ? 1 : 0; // stock greys the BPM when it comes from outside
             if (f == nullptr || ! f->drivesTransport) app.engine.setLinkSynced (synced);   // else it starts/stops us itself
             if (! synced)
             {
@@ -1494,6 +1513,11 @@ private:
         int blink = 0;
         if (synced && now < app.flashUntil) blink = (int) ((app.flashUntil - now) / 0.15) % 2 == 1;
         if (blink != m.sync_blink) { m.sync_blink = blink; repaint (bpmArea()); }
+        // [linkbpm] Ableton Link: the engine plays the session's tempo (LinkSync), so the header shows it and the BPM
+        // edits start from it (manualBpm followed it), not from the tempo set before Link joined (unit 2026-12-16:
+        // the SP-16 played Live's 120 while the header still said 123)
+        if (! synced && app.ableton != nullptr)
+            if (const double lt = std::round (app.engine.getTempo() * 100.0) / 100.0; lt > 0.0 && std::abs (lt - app.manualBpm) >= 0.01) app.manualBpm = lt;
         const double shown = std::round ((synced ? f->bpm.load() : app.manualBpm) * 100.0) / 100.0;
         if (shown != m.bpm) { m.bpm = shown; repaint (bpmArea()); }
     }

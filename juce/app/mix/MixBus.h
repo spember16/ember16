@@ -228,6 +228,8 @@ public:
     // add one track's send tap (post volume, post mute, pre pan) - g = the per-sample-ramped send gain is the
     // caller's; n <= kMaxBlock; at = offset of this piece inside the block
     float* sendL() { return sL; }
+    const float* returnL() const { return rtL; }                 // [netbus] the send return of the last finish() (n frames;
+    const float* returnR() const { return rtR; }                 // zeros when the effect is on the master or idle)
     float* sendR() { return sR; }
     void clearSend (int n) { std::memset (sL, 0, sizeof (float) * (size_t) n); std::memset (sR, 0, sizeof (float) * (size_t) n); sendAny = false; }
     void markSend() { sendAny = true; }
@@ -236,6 +238,7 @@ public:
     void finish (float* L, float* R, int n)
     {
         if (n > kMaxBlock) n = kMaxBlock;
+        std::memset (rtL, 0, sizeof (float) * (size_t) n); std::memset (rtR, 0, sizeof (float) * (size_t) n);   // [netbus]
         const float tg = returnTarget.load (std::memory_order_relaxed);
         const float g0 = retGain, dg = (tg - g0) / (float) n;
         retGain = tg;
@@ -374,11 +377,13 @@ private:
         if (runFx) runEffect (s, u, w, live, S, SR, n);
         if (! sendAny && ! runFx) return;
         float pl = 0.0f, pr = 0.0f, g = g0;
+        const bool tap = live && &s == &slot[kMain];                // [netbus] the send return, for EMBERLINE's FX RETURN
         for (int i = 0; i < n; ++i)
         {
             g += dg;
             const float a = S[i] * g, b = SR[i] * g;
             L[i] += a; R[i] += b;
+            if (tap) { rtL[i] = a; rtR[i] = b; }
             pl = std::max (pl, std::fabs (a)); pr = std::max (pr, std::fabs (b));
         }
         if (live) { raise (sendPkL, pl); raise (sendPkR, pr); }
@@ -425,6 +430,7 @@ private:
     float retGain = sendReturnGain (100), mGain = 1.0f, phGain = 1.0f;
     bool sendAny = false;
     float sL[kMaxBlock] {}, sR[kMaxBlock] {}, dL[kMaxBlock] {}, dR[kMaxBlock] {};
+    float rtL[kMaxBlock] {}, rtR[kMaxBlock] {};                                         // [netbus] last finish()'s send return
     float aL[kMaxBlock] {}, aR[kMaxBlock] {}, tL[kMaxBlock] {}, tR[kMaxBlock] {};       // [busfx] cross-fade copies (slots run in turn)
     std::atomic<uint32_t> nanCount { 0u };
 };

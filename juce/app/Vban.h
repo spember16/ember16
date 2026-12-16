@@ -8,6 +8,9 @@
 //   OUTPUTS  one stream "SP16-OUTS": MAIN L, MAIN R, OUT 3 .. OUT 8 (what the rear jacks carry)
 //   TRACKS   "SP16-MASTER" (2 ch) + "SP16-T01-04" .. "SP16-T13-16" (8 ch each: four tracks, L R L R ...),
 //            each track post volume / pan / mute, pre master (as the RENDER AUDIO stems)
+//            + "SP16-BUSES" (6 ch, [netbus] 2026-12-15): FX RETURN L R (the send effect's return as it enters the master),
+//            PHONES L R (the headphone mix before the volume pot), INPUT L R (the dry converter input) = 40 channels
+// Every stream sends 48-sample packets (~1.1 ms; [netbus] the master was 224 = ~5 ms).
 // The audio thread only copies samples into lock-free FIFOs (Tap::trackPiece / pushBlock, as rnd::Tap); a sender
 // thread packs and sends, so the audio never waits on the network. A full FIFO drops (counted).
 #pragma once
@@ -55,7 +58,7 @@ inline void put24 (uint8_t* p, float v)              // -1 .. 1 -> 24-bit little
     p[0] = (uint8_t) s; p[1] = (uint8_t) (s >> 8); p[2] = (uint8_t) (s >> 16);
 }
 // samples per packet for a channel count: as many as fit (<= 256), a multiple of 16
-inline int samplesPerPacket (int channels) { int n = kMaxData / (3 * channels); n = n > 256 ? 256 : n; return n - n % 16; }
+inline int samplesPerPacket (int channels) { int n = kMaxData / (3 * channels); n = n > 48 ? 48 : n; return n - n % 16; }   // [netbus] <= 48: ~1 ms
 
 // [aes67] the RTP side (AES67 style; the PTP clock comes later): RTP v2, payload type 96 = L24 (24-bit big endian),
 // 48 samples a packet (1.09 ms at 44.1 kHz), the RTP timestamp = the stream's sample count, one multicast group per
@@ -152,6 +155,7 @@ public:
         {
             add ("SP16-MASTER", 2);
             add ("SP16-T01-04", 8); add ("SP16-T05-08", 8); add ("SP16-T09-12", 8); add ("SP16-T13-16", 8);
+            add ("SP16-BUSES", 6);                                        // [netbus] FX return, phones, input
         }
         tracksMode = mode == Tracks;
         socket = std::make_unique<juce::DatagramSocket> (true);           // broadcast allowed
@@ -170,7 +174,7 @@ public:
         }
         dest = host;
         startThread();
-        logLine (juce::String (rtp ? "aes67: RTP " : "vban: sending ") + (mode == Outputs ? "OUTPUTS (SP16-OUTS, 8 ch)" : "TRACKS (SP16-MASTER + 4 x 8 ch)")
+        logLine (juce::String (rtp ? "aes67: RTP " : "vban: sending ") + (mode == Outputs ? "OUTPUTS (SP16-OUTS, 8 ch)" : "TRACKS (SP16-MASTER + 4 x 8 ch + SP16-BUSES 6 ch)")
                  + " to " + (rtp ? st[0].group + (nst > 1 ? " .." : "") : host) + ":" + juce::String (udpPort) + ", 44.1 kHz 24-bit");
     }
     ~Tap() override { open.store (false); stopThread (2000); }
@@ -192,6 +196,7 @@ public:
     // audio thread, after the block: the master (MAIN L / R) and OUT 3-8 (outs[0..5])
     void pushBlock (const float* L, const float* R, const float* const* outs, int nOuts, int n)
     {
+        blockLive = false;                                                       // [netbus] pushBuses follows this block
         if (! open.load (std::memory_order_relaxed)) return;
         n = juce::jmin (n, kBlock);
         if (asleep.load (std::memory_order_relaxed))                             // [vbanidle] wake on sound
@@ -213,11 +218,23 @@ public:
         }
         ch[0] = L; ch[1] = R;
         push (0, ch, n);
+        blockLive = true;
         for (int s = 0; s < 4; ++s)
         {
             for (int k = 0; k < 4; ++k) { ch[2 * k] = tb[s * 4 + k][0]; ch[2 * k + 1] = tb[s * 4 + k][1]; }
             push (1 + s, ch, n);
         }
+    }
+    // [netbus] audio thread, after pushBlock for the same frames (Engine::aux): FX return, PHONES, INPUT (nullptr =
+    // silence). Pushed only when pushBlock pushed this block, so every stream keeps the same sample count (aligned).
+    void pushBuses (const float* fxL, const float* fxR, const float* phL, const float* phR, const float* inL, const float* inR, int n)
+    {
+        if (! tracksMode || ! blockLive) return;
+        blockLive = false;
+        n = juce::jmin (n, kBlock);
+        const float* ch[6] = { fxL != nullptr ? fxL : zeros, fxR != nullptr ? fxR : zeros, phL != nullptr ? phL : zeros,
+                               phR != nullptr ? phR : zeros, inL != nullptr ? inL : zeros, inR != nullptr ? inR : zeros };
+        push (5, ch, n);
     }
     std::atomic<int> dropped { 0 };
     // [vbanidle] SLEEP WHEN SILENT (user 2026-12-14): no packets after `secs` below -70 dBFS on every stream (0 = never);
@@ -243,8 +260,9 @@ private:
         std::unique_ptr<juce::AbstractFifo> fifo;
     };
     static constexpr int kCap = 8192;
+    double clockT0 = -1.0;                             // [oneclock] sender thread: when the shared send clock started (s)
     static constexpr double kLead = 96.0;              // pacing: samples sent ahead of the clock (~2 ms)                  // frames per stream (~186 ms)
-    Stream st[5];
+    Stream st[6];
     int nst = 0;
     bool tracksMode = false;
     juce::String host;
@@ -255,6 +273,7 @@ private:
     std::atomic<double> idleSec { 0.0 };                                         // [vbanidle]
     std::atomic<bool> asleep { false };
     bool wakeReq = false;                                                        // audio thread only
+    bool blockLive = false;                                                      // [netbus] audio thread only
     double lastLoud = -1.0;                                                      // sender thread
     bool wasAsleep = false;
     static bool loud (const float* L, const float* R, int n, float thr)
@@ -324,6 +343,7 @@ private:
                 if (asleep.load (std::memory_order_relaxed))
                 {
                     for (int i = 0; i < nst; ++i) { auto& s = st[i]; s.fifo->finishedRead (s.fifo->getNumReady()); s.t0 = -1.0; s.sentSamples = 0; }
+                    clockT0 = -1.0;
                     route();
                     wait (20);
                     continue;
@@ -337,9 +357,13 @@ private:
                 auto& s = st[i];
                 const int ready = s.fifo->getNumReady();
                 if (ready < s.nbs) continue;
-                if (s.t0 < 0) s.t0 = now;
-                double due = (now - s.t0) * 44100.0 + kLead;
-                if (due - (double) s.sentSamples > 2.0 * kBlock) { s.t0 = now - ((double) s.sentSamples - kLead) / 44100.0; due = (double) s.sentSamples + kLead; }   // audio was late
+                // [oneclock] one send clock for every stream, anchored to the first (the master / OUTS): each stream had
+                // its own, and after a late block they re-anchored apart (measured 2026-12-16: the master went out ~8 ms
+                // after the tracks, so a receiver aligning them had to hold the tracks 8 ms longer, or the master ran dry).
+                // Every stream gets the same samples per block, so the same clock fits all; the master goes first per turn.
+                if (clockT0 < 0) clockT0 = now;
+                double due = (now - clockT0) * 44100.0 + kLead;
+                if (i == 0 && due - (double) s.sentSamples > 2.0 * kBlock) { clockT0 = now - ((double) s.sentSamples - kLead) / 44100.0; due = (double) s.sentSamples + kLead; }   // audio was late
                 if ((double) (s.sentSamples + s.nbs) > due && ready < kBlock + 2 * s.nbs) continue;   // not due yet (unless piling up)
                 {
                     int a, as, b, bs;

@@ -7,6 +7,17 @@
 //  - start/stop sync: PLAY/STOP here start/stop the session; a peer's start/stop starts/stops us, on the bar
 // Everything below process() runs on the audio thread; the setters are lock-free requests from the UI thread.
 #pragma once
+// [linkwire] On the unit's eglibc 2.13 (ARM), htons / htonl are macros whose value is an int, and Link serialises
+// "the size of what htons returns": every uint16 (the discovery header's group id, the measurement endpoint's port)
+// went out as 4 bytes, so Ableton Live could not parse our announcements (peers never measured, "0 Links"; captured
+// 2026-12-16). The plain functions have the exact uint16_t / uint32_t types.
+#if defined (__linux__)
+ #include <netinet/in.h>
+ #undef htons
+ #undef ntohs
+ #undef htonl
+ #undef ntohl
+#endif
 #include <ableton/Link.hpp>
 #include <atomic>
 #include <chrono>
