@@ -18,7 +18,7 @@ LOG="$F/bootmenu.log"
   [ -f $S/end.log ] && { echo "---- previous session's end:"; cat $S/end.log; rm -f $S/end.log; }
   # left-over global mounts of a runner that died: undo each once, lazily
   if [ -f $S/mounts ]; then mv -f $S/mounts $S/mounts.undo; while read -r m; do [ -n "$m" ] && umount -l "$m" 2>/dev/null && echo "autoexec: undid $m"; done < $S/mounts.undo; rm -f $S/mounts.undo; fi
-  rm -f $S/request $S/choice.sh $S/child.pid $S/state $S/stick_gone $S/done $S/crashes
+  rm -f $S/request $S/choice.sh $S/child.pid $S/state $S/stick_gone $S/done $S/crashes $S/release_log $S/log_moved $S/log_moved.watch $S/watcher.pid $S/runner.caps
   mkdir -p $S/bin $S/apps $S/run
   cp "$IMG/ember16boot" $S/bin/ember16boot && chmod 755 $S/bin/ember16boot || { echo "autoexec: cannot copy the menu program"; exit 0; }
   cp "$IMG/runner.sh" "$IMG/ctl.sh" $S/ && chmod 755 $S/runner.sh $S/ctl.sh

@@ -12,6 +12,21 @@ echo $$ > $S/runner.pid
 say() { echo "[runner $(date '+%H:%M:%S')] $*"; }
 state() { echo "$*" > $S/state; }
 
+# ---- USB STOP: let go of the stick (user report 2026-12-16) ----
+# This script and its stick watcher keep <stick>/bootmenu.log open for writing, and Linux refuses to make a stick
+# read-only while any file on it is open for writing: so the app's USB STOP always said "still in use". The app now
+# creates $S/release_log first (only if this file says release-log); the runner and the watcher each move their
+# output to RAM and answer with log_moved / log_moved.watch. The official software started later in such a session
+# writes nowhere (it is chatty, and the RAM log must stay small).
+RAMLOG=$S/run/session.log
+rm -f $S/release_log $S/log_moved $S/log_moved.watch $S/watcher.pid
+echo release-log > $S/runner.caps
+log_to_ram() {   # $1 = the acknowledgement file ($S/run is the RAM disk run_app mounted before the app started)
+  exec >> $RAMLOG 2>&1
+  LOG=$RAMLOG; echo $RAMLOG > $S/log.path
+  touch "$1"
+}
+
 # ---- stock: SIGKILL only ----
 stock_pids() {   # live (not zombie) EP085_Main_R processes
   for d in /proc/[0-9]*; do
@@ -32,8 +47,9 @@ restore_stock() {   # after every redirect is undone; once per session end (lock
   mkdir $S/restore.lock 2>/dev/null || return 0
   $S/bin/ember16boot screen-off 2>/dev/null           # never leave our picture over the official software
   say "stock: starting the official software"
-  ( cd /root/pdj && exec setsid $STOCK < /dev/null >> "$LOG" 2>&1 ) &
-  $S/bin/ember16boot cursor-off 25 >> "$LOG" 2>&1 &   # no X pointer cross over it (its own start-up never shows one)
+  out=$LOG; [ -f $S/log_moved ] && out=/dev/null     # USB STOP: the stick may be read-only, our log is in RAM
+  ( cd /root/pdj && exec setsid $STOCK < /dev/null >> "$out" 2>&1 ) &
+  $S/bin/ember16boot cursor-off 25 >> "$out" 2>&1 &   # no X pointer cross over it (its own start-up never shows one)
   sleep 1; rmdir $S/restore.lock 2>/dev/null; sync
 }
 
@@ -62,6 +78,7 @@ watch_stick() {
   dev=$(awk -v f="$F" '$2 == f { print $1 }' /proc/mounts | head -1)
   [ -n "$dev" ] || { say "session folder is not a mount point: no stick watcher"; return; }
   ( while [ ! -f $S/done ]; do
+      [ -f $S/release_log ] && [ ! -f $S/log_moved.watch ] && log_to_ram $S/log_moved.watch
       if [ ! -e "$dev" ] || ! awk -v f="$F" '$2 == f { found = 1 } END { exit !found }' /proc/mounts; then
         touch $S/stick_gone
         { echo "[watch] the stick is gone"
@@ -75,6 +92,7 @@ watch_stick() {
       fi
       sleep 1
     done ) &
+  echo $! > $S/watcher.pid
 }
 
 # ---- the app ----
@@ -125,6 +143,13 @@ run_app() {
   ) &
   c=$!
   echo $c > $S/child.pid
+  # polled, not a plain wait: a USB STOP request must reach this shell while the app runs
+  while [ -d /proc/$c ] && [ "$(sed -n 's/^State:[[:space:]]*\(.\).*/\1/p' /proc/$c/status 2>/dev/null)" != Z ]; do
+    if [ -f $S/release_log ] && [ ! -f $S/log_moved ]; then
+      log_to_ram $S/log_moved; say "USB STOP: this log is in RAM now ($RAMLOG), the stick can go read-only"
+    fi
+    sleep 1
+  done
   wait $c; rc=$?
   rm -f $S/child.pid
   undo_mounts

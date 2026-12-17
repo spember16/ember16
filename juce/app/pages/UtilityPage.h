@@ -589,8 +589,8 @@ private:
         if (const auto rule = bootmenu::massStorageRule (bootmenu::active(), sys::onUnit()); rule != bootmenu::MassStorage::allowed)
         {
             pop.kind = POP_MESSAGE; pop.title = "USB MASS STORAGE MODE";
-            pop.lines[0] = "Not available in SP-16 APP yet.";
-            pop.lines[1] = "Quit SP-16 APP and use";
+            pop.lines[0] = "Not available in EMBER16 yet.";
+            pop.lines[1] = "Quit EMBER16 and use";
             pop.lines[2] = "USB MASS STORAGE MODE on stock.";
             pop.buttons[0] = "OK";
             logLine (juce::String ("USB mass storage: refused, ") + bootmenu::massStorageWhy (rule));

@@ -1271,6 +1271,14 @@ private:
         // [sp16boot] our log is closed only when it lives on one of these sticks (boot menu on the eMMC: it stays open)
         bool logThere = false;
         for (auto& t : sticks) logThere = logThere || (o.bm && standby::holdsLog (t.dir, o.logFile));
+        // [usbstop] the boot menu's runner holds bootmenu.log on the stick: ask it to move that log to RAM first
+        if (bootmenu::active())
+        {
+            std::vector<std::string> dirs;
+            for (auto& t : sticks) dirs.push_back (t.dir);
+            const int r = bootmenu::releaseRunnerLog (dirs);
+            logLine (juce::String ("USB STOP: boot menu log ") + (r > 0 ? "released (or not on the stick)" : r == 0 ? "NOT released in time" : "not released: an older boot image"));
+        }
         const bool closed = logThere && o.closeLog();
         auto note = [&] (const std::string& t) { if (closed) o.lateNote (t); else logLine (juce::String (t)); };
         o.syncAll();
@@ -1284,7 +1292,7 @@ private:
             mixtree::lampState().usbStopped = true;                         // stock: the USB lamp goes off
             usbPop.lines[0] = "The USB stick can be removed now.";
             usbPop.lines[1] = "Nothing can be saved to it any more.";
-            usbPop.lines[2] = bootmenu::onStick() ? "SP-16 APP stops when you remove it." : "";   // [sp16boot] not on the eMMC
+            usbPop.lines[2] = bootmenu::onStick() ? "EMBER16 stops when you remove it." : "";   // [sp16boot] not on the eMMC
             if (! closed) logLine ("USB STOP:" + list + " read-only, safe to pull");
         }
         else

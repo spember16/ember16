@@ -26,6 +26,7 @@
 #include <vector>
 #include <fcntl.h>
 #include <poll.h>
+#include <signal.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
@@ -49,6 +50,36 @@ inline std::string appId() { const char* v = env ("BOOTMENU_APP_ID"); return v !
 inline bool sessionOnStick (const char* stick) { return stick != nullptr && std::strncmp (stick, "/media/", 7) == 0; }
 inline bool sessionOnEmmc (const char* stick) { return stick != nullptr && std::strncmp (stick, "/mnt/emmc/", 10) == 0; }
 inline bool onStick() { return sessionOnStick (env ("BOOTMENU_STICK")); }
+
+// [usbstop] Ember16 boot's runner and its stick watcher keep the session log (<stick>/bootmenu.log) open for writing,
+// and a stick with a file open for writing cannot be made read-only: USB STOP always said "still in use" (user report
+// 2026-12-16). Runners that know it (runner.caps "release-log") move that log to RAM when release_log appears and
+// answer with log_moved (the runner) and log_moved.watch (the watcher, when there is one). Only asked when the log is
+// on one of `dirs`. 1 = released (or nothing to release), 0 = no answer within waitMs, -1 = an older runner.
+inline int releaseRunnerLog (const std::vector<std::string>& dirs, int waitMs = 3000, const char* base = "/tmp/bootmenu")
+{
+    auto readLine = [] (const std::string& path) {
+        std::string l;
+        if (FILE* f = std::fopen (path.c_str(), "r")) { char b[512]; if (std::fgets (b, sizeof b, f) != nullptr) l = b; std::fclose (f); }
+        while (! l.empty() && (l.back() == '\n' || l.back() == '\r')) l.pop_back();
+        return l;
+    };
+    auto exists = [] (const std::string& path) { struct stat st {}; return ::stat (path.c_str(), &st) == 0; };
+    const std::string b (base), log = readLine (b + "/log.path");
+    bool there = false;
+    for (auto& d : dirs) there = there || (! log.empty() && log.rfind (d + "/", 0) == 0);
+    if (! there) return 1;
+    if (readLine (b + "/runner.caps").find ("release-log") == std::string::npos) return -1;
+    if (FILE* f = std::fopen ((b + "/release_log").c_str(), "w")) std::fclose (f);
+    const std::string w = readLine (b + "/watcher.pid");
+    const bool watcher = ! w.empty() && ::kill (std::atoi (w.c_str()), 0) == 0;
+    for (int t = 0; t <= waitMs; t += 50)
+    {
+        if (exists (b + "/log_moved") && (! watcher || exists (b + "/log_moved.watch"))) return 1;
+        ::usleep (50 * 1000);
+    }
+    return 0;
+}
 inline bool onEmmc() { return sessionOnEmmc (env ("BOOTMENU_STICK")); }
 // The one-line note about the session's "stick" at start ("" = nothing to say)
 inline std::string stickNote (const char* stick)

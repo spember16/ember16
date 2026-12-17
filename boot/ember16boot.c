@@ -35,7 +35,7 @@
 #endif
 #include "wordmark.h"
 
-#define E16_VERSION "0.1.0"
+#define E16_VERSION "0.1.1"
 #define E16_MODE_RUN 5                   /* samples in a row (10 ms apart) MODE must read held */
 #define E16_MODE_MS 500                 /* user 2026-12-08: hold MODE until the boot screen shows; checked this long */
 #define E16_MAX_APPS 32
