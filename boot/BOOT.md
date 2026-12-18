@@ -83,6 +83,8 @@ folder). When the app exits, the menu comes back.
 with the target unit's own device key, which is read from the file named by `E16_KEYFILE`. That key is never stored
 in this repo and must not be shared: every builder uses their own unit's key.
 
+The shared contract all SP-16 apps are meant to follow (draft) is in [BOOT-CONTRACT.md](BOOT-CONTRACT.md).
+
 ## 6. Linux 6.12 apps (in progress)
 
 The developer group agreed that every app will run on mainline Linux 6.12, still picked in this menu and still
