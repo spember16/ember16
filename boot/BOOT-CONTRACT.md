@@ -261,11 +261,12 @@ Decided in 0.2:
 7. **USB device identity on 6.12:** the stock ids, "PIONEER DJ TSP-16 MIDI", for every app, so computers and DAWs
    see the same device whatever runs. An optional `app.ini` override may come later.
 
+8. **Repo and licence:** the shared menu moves to a neutral organisation with all three teams as maintainers. The
+   contract and the menu are **MIT** (so every app can use them, whatever its own licence); the kexec loader stays
+   **GPL-2.0**, as the Linux kernel requires.
+
 Still open:
-1. **Repo and licence** of the shared menu: a neutral organisation with all three teams as maintainers. Proposed:
-   MIT for the contract and the menu (so every app can use it, whatever its own licence), GPL-2.0 for the kexec
-   loader (as the Linux kernel requires). To be confirmed by the menu code's owner.
-2. **Switching between 6.12 apps without a restart** (6.6, later).
+1. **Switching between 6.12 apps without a restart** (6.6, later).
 
 ## Changes since 0.1
 - 1.1 also forbids raw eMMC writes; files on the eMMC FAT volume are allowed.
@@ -277,4 +278,4 @@ Still open:
 - 6.4: the watchdog keeper is step 1; `k612.boots` is reset by 6.12 after a good start.
 - 6.5 / 6.6: storage read-write on 6.12; the restart on 6.12 is `reboot -f` or a 1 s watchdog.
 - 7.1: telnet only with `telnet=1`; HTTP monitor design.
-- Section 9 resolved except the repo and licence.
+- Section 9 resolved: MIT for the contract and the menu, GPL-2.0 for the kexec loader, a neutral repo.
