@@ -25,8 +25,8 @@ still open is in section 9.
    - **USB stick:** stock's own `autoexec.bin` mechanism, which needs no change to the unit;
    - **internal:** the same image on the eMMC, started by a hook in stock's start script that was installed once.
 3. The menu MUST wait until stock's application has taken the front panel before it draws or reads the panel.
-4. MODE held at power-on: the menu is shown. Otherwise **the last app the user ran** (`bootmenu.last`) starts at
-   once. If there is no last app (first boot), or it is gone, or it was the stock software and `show_official=0`,
+4. MODE held at power-on: the menu is shown. Then, if `bootmenu.next` exists (2.3), it is followed once. Otherwise
+   **the last app the user ran** (`bootmenu.last`) starts at once. If there is no last app (first boot), or it is gone, or it was the stock software and `show_official=0`,
    the menu is shown.
    - `bootmenu.last` is written every time the user picks an app in the menu (and by `ctl run`). It is not written
      when an app starts because of a crash fallback.
@@ -55,6 +55,18 @@ still open is in section 9.
 | USB stick | the stick's root, `/media/usb1/sda1` | `usb` |
 | internal | `/mnt/emmc/sp16boot` | `emmc` |
 
+### 2.3 Quitting to the menu, and `bootmenu.next`
+- **Every app SHOULD quit to the menu on SHIFT + BACK held for 2 seconds** (asking to save first if the project
+  changed). The same combo in every app makes switching feel the same whatever runs.
+- A stock-kernel app simply exits; the menu comes back at once.
+- A 6.12 app cannot return to the stock-side menu without a restart. Before restarting, 6.12's startup writes
+  `<session folder>/bootmenu.next` and syncs. After the restart the menu reads it once, deletes it (and syncs), and:
+  - `menu`: shows the menu (so quitting a 6.12 app lands in the menu, not back in the same app);
+  - `<id>`: starts that app, as if picked by hand (for "switch to app X");
+  - anything else, or an unknown id: shows the menu.
+- `bootmenu.next` is one line, at most 64 bytes. A stock-kernel app MAY write it too before exiting, for the same
+  effect.
+
 ## 3. Folder layout
 
 ```
@@ -62,6 +74,7 @@ still open is in section 9.
   autoexec.bin            the menu image
   bootmenu.conf           menu settings (optional)
   bootmenu.last           last choice, one line "<id>@<source>"
+  bootmenu.next           one-shot request for the next start: `menu` or `<id>` (2.3)
   bootmenu.log            the menu's log (the menu MUST cap its size)
   k612.boots              automatic 6.12 starts not yet confirmed (2, item 4)
   kernel/                 shared 6.12 files (section 6.1)
@@ -190,7 +203,8 @@ The menu MUST log each step to RAM, and to its log before step 5. It MUST NOT ke
 5. Start `exe` with `args`, the same environment as in section 5 (paths as seen on 6.12) plus
    `BOOTMENU_KERNEL=6.12`.
 6. Once the app is running well, reset `<session folder>/k612.boots` to `0` and sync.
-7. When the app exits, or if it cannot be started: back to stock (6.6).
+7. When the app exits, or if it cannot be started: write `bootmenu.next` (`menu`, or the id the app asked for),
+   sync, then back to stock (6.6).
 
 ### 6.5 Storage on 6.12
 - 6.12's startup mounts the eMMC FAT volume (`/dev/mmcblk0p1`) and the stick **read-write**.
@@ -280,4 +294,6 @@ Still open:
 - 6.4: the watchdog keeper is step 1; `k612.boots` is reset by 6.12 after a good start.
 - 6.5 / 6.6: storage read-write on 6.12; the restart on 6.12 is `reboot -f` or a 1 s watchdog.
 - 7.1: telnet only with `telnet=1`; HTTP monitor design.
+- 2.3: SHIFT + BACK held 2 s quits to the menu in every app; `bootmenu.next` (`menu` or `<id>`) so quitting a
+  6.12 app lands in the menu after the restart.
 - Section 9 resolved: each app keeps its own copy of the menu; MIT for the contract and the menu, GPL-2.0 for the kexec loader.
