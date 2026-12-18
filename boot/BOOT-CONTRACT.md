@@ -1,17 +1,19 @@
-# SP-16 shared boot contract (draft 0.1, 2026-12-17)
+# SP-16 shared boot contract (draft 0.2, 2026-12-17)
 
-A proposal for the SP-16 app developers (EMBER16, SP16:LIVE, DriftOS). It says what a boot menu does and what an
-app can rely on, so that any app works with any menu that follows it. The words MUST, SHOULD and MAY are used as in
-RFC 2119. Everything here is open for discussion; open questions are in section 9.
+What a boot menu does and what an app can rely on, so that any SP-16 app (EMBER16, SP16:LIVE, DriftOS) works with any
+menu that follows it. MUST, SHOULD and MAY are used as in RFC 2119. Changes since 0.1 are listed at the end; what is
+still open is in section 9.
 
 ## 1. Principles
 
 1. **Never write NAND.** Stock U-Boot, the stock kernel, the stock root file system and the environment stay
-   untouched. A menu, an app or an installer MUST NOT write to `/dev/mtd*`, `/dev/mtdblock*` or `/dev/ubi*`.
+   untouched. A menu, an app or an installer MUST NOT write to `/dev/mtd*`, `/dev/mtdblock*` or `/dev/ubi*`, nor to the
+   raw eMMC (`/dev/mmcblk0`, `boot0`, `boot1`). Writing files inside the eMMC FAT volume (`/dev/mmcblk0p1`) is
+   allowed (6.5).
 2. **A power cycle always gives stock plus the menu.** Nothing an app or the menu does may survive a power cycle
    in a way that stops the unit from booting stock.
-3. **One folder per app.** An app owns its folder and its data folder, and never writes into another app's folder.
-   Installing or removing an app means copying or deleting its folder.
+3. **One folder per app.** An app owns its folder and its data folder, and never writes into another app's folder
+   or into stock's `PIONEER DJ SAMPLER/` folder. Installing or removing an app means copying or deleting its folder.
 4. **No app is special.** The menu lists every app the same way, and the unit starts whatever the user ran last.
 5. **Every app runs on Linux 6.12** (the newkernel project), started from the menu. Apps for the stock kernel stay
    possible during the move (`kernel=stock`).
@@ -19,7 +21,7 @@ RFC 2119. Everything here is open for discussion; open questions are in section 
 ## 2. The boot chain
 
 1. Stock U-Boot loads the stock 3.0.101 kernel; stock's start script runs.
-2. The menu is started from its session folder (2.1) by one of:
+2. The menu is started from its session folder (2.2) by one of:
    - **USB stick:** stock's own `autoexec.bin` mechanism, which needs no change to the unit;
    - **internal:** the same image on the eMMC, started by a hook in stock's start script that was installed once.
 3. The menu MUST wait until stock's application has taken the front panel before it draws or reads the panel.
@@ -28,16 +30,30 @@ RFC 2119. Everything here is open for discussion; open questions are in section 
    the menu is shown.
    - `bootmenu.last` is written every time the user picks an app in the menu (and by `ctl run`). It is not written
      when an app starts because of a crash fallback.
+   - **6.12 apps:** before an automatic start the menu shows a 5-second notice ("Starting <name> (Linux 6.12) -
+     press any button for the menu"). It also counts automatic 6.12 starts in `<session folder>/k612.boots`: at 3 or
+     more the menu is shown instead. A manual pick resets it to 0, and **6.12's startup resets it to 0 once the app
+     has started well** (6.4). This stops a broken 6.12 app from restarting the unit for ever.
    - Old menus used a fixed `default=` in `bootmenu.conf`. A menu MAY still honour it as an override ("always start
      this app"), but the normal behaviour is the last app.
 5. The menu starts the chosen app (section 5 for stock-kernel apps, section 6 for 6.12 apps).
 
-### 2.1 Session folders
+### 2.1 What the screen shows
+1. **Power-on:** the Pioneer DJ / TORAIZ screens from stock, unchanged.
+2. **The boot menu:** a neutral SP-16 screen. No app's branding, and every app is listed the same way. The 5-second
+   notice before a 6.12 auto-start uses the same neutral look.
+3. **The selected app's splash** (`splash=` in its `app.ini`; without one, a neutral "Starting <name>" screen). The
+   menu draws it right after the choice. For a 6.12 app the 6.12 startup shows the same file again as early as it can
+   (`sp16_splash=` on the command line), so the switch shows the app's splash and not debug output. 6.12's colour
+   progress bands appear only on test devices.
+4. **The app itself.**
 
-| Session folder | Where |
-|---|---|
-| USB stick | the stick's root, `/media/usb1/sda1` on stock |
-| internal | `/mnt/emmc/sp16boot` |
+### 2.2 Session folders
+
+| Session folder | Where (on stock) | `sp16_source=` |
+|---|---|---|
+| USB stick | the stick's root, `/media/usb1/sda1` | `usb` |
+| internal | `/mnt/emmc/sp16boot` | `emmc` |
 
 ## 3. Folder layout
 
@@ -47,22 +63,28 @@ RFC 2119. Everything here is open for discussion; open questions are in section 
   bootmenu.conf           menu settings (optional)
   bootmenu.last           last choice, one line "<id>@<source>"
   bootmenu.log            the menu's log (the menu MUST cap its size)
+  k612.boots              automatic 6.12 starts not yet confirmed (2, item 4)
   kernel/                 shared 6.12 files (section 6.1)
-  apps/<id>/              one folder per app; <id> = folder name: [a-z0-9_-], 1-32 characters
+  ssh/authorized_keys     test devices only (7.1)
+  devaccess.conf          test devices only (7.1)
+  apps/<id>/              one folder per app
     app.ini               the manifest (section 4)
     <exe>                 the app's program
   data/<id>/              the app's data, unless app.ini says otherwise
 ```
 
+**App ids:** `<id>` is the folder name and MUST match `^[a-z0-9_-]{1,32}$`. A menu MUST skip a folder whose name
+doesn't match, and 6.12's startup MUST check `sp16_app=` against the same pattern before it touches any path.
+
 ## 4. `app.ini`
 
 ### 4.1 Syntax
-- UTF-8 text, one `key=value` per line. Spaces around `=` are ignored. `\r` is removed.
+- UTF-8 text, one `key=value` per line. Spaces around `=` are ignored. A BOM and `\r` are removed.
 - Blank lines and lines starting with `#` are ignored.
 - Keys are lower-case letters, digits and `_`. Unknown keys MUST be ignored, so a newer app.ini works with an older
   menu.
 - A key given twice: the last one wins, except `env`, which is repeatable.
-- Values are at most 255 bytes.
+- Values are at most 255 bytes; a longer line skips the app (with a log line), never a cut value.
 
 ### 4.2 Keys
 
@@ -73,17 +95,19 @@ These keys match the format the community boot menu already uses, so existing ap
 | `name` | yes | Shown in the menu. |
 | `description` | no | One line under the name. |
 | `version` | no | Shown in the menu. |
-| `exe` | yes | The program: a file name in the app folder (no `/`), a shell script ending in `.sh`, or `official` for the stock software. |
-| `args` | no | Command-line arguments. |
+| `exe` | yes | The program, a path inside the app folder (`driftos`, `bin/driftos`). It MUST NOT start with `/` or contain `..`. A shell script ends in `.sh`. `official` means the stock software. |
+| `args` | no | Command-line arguments for `exe`. |
 | `kernel` | no | `stock` (default) or `6.12`. |
-| `image` | no | 6.12 only: a kernel image in the app folder. Default: the shared `kernel/` image. |
+| `image` | no | 6.12 only: a kernel image in the app folder, overriding the shared one (for development or pinning). |
+| `cmdline` | no | 6.12 only: extra kernel command-line words (letters, digits and `._,:=/+-`), e.g. `maxcpus=1`. |
 | `data` | no | The data folder, relative to the session folder. Default `data/<id>`. `none` = no data folder. |
 | `run_from` | no | `ram` (default): copied to RAM before it runs. `stick`: run in place. |
 | `env` | no | `NAME=value`, repeatable. `${STICK}` and `${APP_DIR}` are replaced. |
 | `conf`, `prefix` | no | A `<id>.conf` file whose `key=value` lines become `<PREFIX><KEY>` variables. |
 | `preload` | no | A library in the app folder for `LD_PRELOAD` (stock kernel only). |
 | `hidden` | no | `1` = not listed; still startable by id. |
-| `needs` | no | Comma list of what the app uses, for the menu to check and show: `network`, `usb-host`, `usb-device`, `midi-din`, `audio`, `panel`, `display`, `filter`. Informational in 0.1. |
+| `splash` | no | An 800x480 image in the app folder (24-bit BMP), shown while the app starts (2.1). |
+| `needs` | no | Comma list of what the app uses: `network`, `usb-host`, `usb-device`, `midi-din`, `audio`, `panel`, `display`, `filter`. Informational in 0.2. |
 
 ### 4.3 Example
 
@@ -91,11 +115,13 @@ These keys match the format the community boot menu already uses, so existing ap
 name=DriftOS
 description=Sampler and groovebox
 version=0.9.2
-exe=driftos
+exe=bin/driftos
 kernel=6.12
-data=data/driftos
+splash=splash.bmp
 needs=audio,panel,display,midi-din,usb-host
 ```
+
+An app that already keeps its data elsewhere says so, e.g. EMBER16: `data=sp16app-data`.
 
 ## 5. Starting a stock-kernel app (`kernel=stock`)
 
@@ -119,21 +145,24 @@ Environment given to the app:
 ## 6. Starting a 6.12 app (`kernel=6.12`)
 
 ### 6.1 Files
-- `kernel/zImage-sp16-dtb` is the shared 6.12 image (zImage with the DTB appended), and `kernel/kexec_ram.ko` is the
-  loader for the stock kernel. Each has a `<file>.sha256` beside it.
-- An app MAY ship its own image (`image=`). The loader stays the shared one.
+- `kernel/zImage-sp16-dtb` is the shared 6.12 image (zImage with the DTB appended), built and released by the
+  newkernel project's CI. `kernel/kexec_ram.ko` is the loader for the stock kernel (GPL-2.0). Each has a
+  `<file>.sha256` beside it.
+- An app MAY ship its own image (`image=`) for development or pinning. The loader is always the shared one.
 
 ### 6.2 What the menu does (in this order)
 1. Check: SHA-256 of the image and the loader; stock kernel release `3.0.101*`.
 2. Build the command line (6.3).
-3. Stop the current app and stock's application (SIGKILL), clear the menu's screen, `sync`.
-4. Make every mounted eMMC and stick file system read-only (or unmount it). If one stays writable: abort and go back
-   to the menu, while the network is still up.
-5. Take CPUs 1-3 offline and check that only CPU 0 is online.
-6. Take `eth0` down, then load the loader with the image path, `atags_addr=0`, the command line and
+3. **Mute the analog outputs** (the front panel's hard-mute) before anything is stopped, so nothing pops.
+4. Stop the current app and stock's application (SIGKILL), draw the app's splash (2.1), write and close
+   `bootmenu.last` and `bootmenu.log`, `sync`.
+5. Make every mounted eMMC and stick file system read-only (or unmount it). If one stays writable: abort, unmute and
+   go back to the menu, while the network is still up.
+6. Take CPUs 1-3 offline and check that only CPU 0 is online.
+7. Take `eth0` down, then load the loader with the image path, `atags_addr=0`, the command line and
    `wdt_timeout_sec=60`.
 
-The menu MUST log each step to RAM and to its log before step 4. It MUST NOT keep any value it reads on the unit
+The menu MUST log each step to RAM, and to its log before step 5. It MUST NOT keep any value it reads on the unit
 (address, MAC) in files.
 
 ### 6.3 Command line given to 6.12
@@ -143,38 +172,52 @@ The menu MUST log each step to RAM and to its log before step 4. It MUST NOT kee
 | `nohz_full=3 rcu_nocbs=3` | real-time isolation of core 3 |
 | `panic=10` | reboot 10 s after a panic (back to stock) |
 | `sp16_app=<id>` | the app to start |
-| `sp16_folder=<path>` | the session folder as stock saw it (`/mnt/emmc/sp16boot` or the stick) |
+| `sp16_source=emmc\|usb` | where the session folder is (2.2), so 6.12 doesn't depend on stock's mount paths |
+| `sp16_folder=<path>` | the session folder, relative to the root of that volume (`sp16boot`, or empty for a stick root) |
 | `sp16_ip=<addr>/<prefix>` | stock's current eth0 address, if any |
 | `fec.macaddr=0x..,..` | stock's eth0 MAC, read at launch |
-| `sp16_contract=0.1` | the contract version |
-| `sp16_dev=ssh,telnet,http` | test devices only: the remote services 6.12 brings up (section 7.1) |
+| `sp16_contract=0.2` | the contract version |
+| `sp16_splash=<path>` | the app's splash, relative to the session folder (if it has one) |
+| `sp16_dev=ssh,telnet,http` | test devices only: the remote services 6.12 brings up (7.1) |
 
 ### 6.4 What 6.12's startup does (the newkernel init)
-1. Bring up the unit as today (console, network from `sp16_ip=`, SSH if configured).
-2. Mount the session folder's device (6.5) and find `apps/<sp16_app>/app.ini`.
-3. Start `exe` with `args`, the same environment as in section 5 (paths as seen on 6.12) plus
+1. **Take over the watchdog first:** open `/dev/watchdog` and keep feeding it, before anything else, because the
+   loader armed it for 60 s. A hang before this point resets the unit back to stock.
+2. Show `sp16_splash=` if given; colour bands only with `sp16_dev=`.
+3. Bring up the console and network (`sp16_ip=`), and on test devices the remote services (7.1).
+4. Check `sp16_app=` against `^[a-z0-9_-]{1,32}$`, mount the volume named by `sp16_source=` (6.5), and read
+   `apps/<sp16_app>/app.ini`.
+5. Start `exe` with `args`, the same environment as in section 5 (paths as seen on 6.12) plus
    `BOOTMENU_KERNEL=6.12`.
-4. When the app exits, or if it cannot be started: return to stock (6.6).
+6. Once the app is running well, reset `<session folder>/k612.boots` to `0` and sync.
+7. When the app exits, or if it cannot be started: back to stock (6.6).
 
-### 6.5 Storage on 6.12 (open question 1)
-Apps need to save their projects. Proposal: the eMMC FAT volume and the stick are mounted read-write by 6.12's
-startup, the app writes only inside its own data folder, and everyone stops and syncs before a restart.
+### 6.5 Storage on 6.12
+- 6.12's startup mounts the eMMC FAT volume (`/dev/mmcblk0p1`) and the stick **read-write**.
+- An app writes only inside its own data folder (and its own app folder if it must). Never into another app's
+  folders, never into `PIONEER DJ SAMPLER/`, never to the raw eMMC or NAND (1.1).
+- Before any restart: stop the app, `sync`, then remount read-only or unmount.
 
 ### 6.6 Back to stock
-- An app that wants to quit to the menu asks 6.12's startup to restart the unit.
-- **Restart = a watchdog reset**: open `/dev/watchdog` and stop feeding it. On a real unit that restarts cleanly in
-  about 75 s. Stock's `reboot` and `reboot -f` can hang the unit and MUST NOT be used.
+- An app that wants to quit to the menu exits; 6.12's startup then restarts the unit.
+- **On 6.12** the restart is `reboot -f` (the 6.12 `imx2_wdt` restart handler asserts the watchdog reset at once) or
+  the watchdog with a 1 s timeout. Expected round trip back to the menu: about 12-15 s (to be confirmed on hardware).
+- **On stock 3.0.101**, `reboot` and `reboot -f` can hang the unit and MUST NOT be used. A restart from stock is a
+  watchdog reset (open `/dev/watchdog`, stop feeding it; about 75 s with stock's 60 s timeout).
 - Before a restart: stop the app, `sync`, unmount (or make read-only) every writable file system.
+- **Later:** on 6.12, switching from one 6.12 app to another may skip the restart entirely, by having 6.12's startup
+  (or a small supervisor) start the next app directly.
 
 ## 7. Safety rules (every app and menu)
-- **NAND:** never written (1.1).
-- **Restart:** a watchdog reset only, after stop + sync + read-only.
+- **NAND and raw eMMC:** never written (1.1).
+- **Restart:** as in 6.6, always after stop + sync + read-only.
+- **Audio:** mute the analog outputs before stopping an app that plays audio, or before a switch.
 - **GPIO:** never read the pins on the forbidden list (the newkernel project's H-05 list; pin 93 cuts the power).
   Only the owner of a pin drives it.
 - **Front panel:** respect the panel protocol's limits (LED values, sync byte). Never write the panel's chip select 0.
 - **Logs:** cap their size; never keep a file open across a restart.
 
-## 7.1 Remote access on test devices
+### 7.1 Remote access on test devices
 
 Test devices (the developers' own units) MUST keep remote access through every stage: the menu on stock, the
 switch, and the app on 6.12. Users' units have none of it unless they turn it on.
@@ -183,43 +226,58 @@ switch, and the app on 6.12. Users' units have none of it unless they turn it on
 |---|---|---|
 | **SSH** | Dropbear, keys only, port 22 | Dropbear, keys only, port 22 |
 | **Telnet** | `telnetd`, port 23 | `telnetd` (BusyBox), port 23 |
-| **HTTP monitor** | a small HTTP server with status pages (log tail, menu state, the running app) | the same pages: kernel log, app log, CPU / temperature, audio xruns |
+| **HTTP monitor** | status pages (log tail, menu state, the running app) | BusyBox `httpd` + a read-only CGI (below) |
 
 Rules:
-- **Turned on by the unit, not the build.** A flag file in the session folder turns them on:
-  - `devaccess` turns on all three;
-  - `devaccess.conf` turns them on one by one: `ssh=1`, `telnet=1`, `http=1`, `http_port=8080`.
-  
-  Without the flag file, nothing listens. The same release image works on test devices and users' units.
-- **Keys:** `<session folder>/ssh/authorized_keys` (one file per unit, never inside an app or the image). A RAM-only
-  host key is fine; a kept one lives in `<session folder>/ssh/`.
-- **Across the switch to 6.12:** the menu stops its own listeners before making storage read-only (they keep files
-  open). It passes `sp16_dev=ssh,telnet,http` on the 6.12 command line, and copies the keys into the 6.12 command
-  line or a RAM file the loader can hand over. 6.12's startup then brings the same services up again on the same
-  address, before it starts the app.
-- **The HTTP monitor is read-only:** it shows state and logs, and never changes settings or starts things.
-  Control stays on SSH / telnet (`ctl`).
-- **Telnet has no password.** It is only for test devices on a trusted network, and is never on by default.
+- **Turned on by the unit, not the build.** `devaccess.conf` in the session folder: `ssh=1`, `http=1`,
+  `http_port=8080`, `telnet=1`. A bare `devaccess` file turns on **SSH and HTTP only**. **Telnet needs an explicit
+  `telnet=1`.** Without either file, nothing listens. The same release image works on test devices and users' units.
+- **SSH keys:** `<session folder>/ssh/authorized_keys`, one file per unit. Never on the command line, never inside an
+  image. On 6.12 the startup reads the same file from the mounted session folder. A RAM-only host key is fine.
+- **Across the switch:** the menu stops its own listeners at the read-only step (they keep files open) and passes
+  `sp16_dev=` to 6.12, which brings the same services up again on the same address before it starts the app.
+- **HTTP monitor on 6.12:**
+  - 6.12's startup writes system status to `/run/sp16-status.json` (tmpfs): uptime, CPU, temperature, kernel log
+    tail.
+  - An app MAY write `/run/sp16-app-status.json`: version, audio xruns, DSP load, its own log tail.
+  - BusyBox `httpd` with a small read-only CGI serves both. No extra programs.
+  - It only shows state and logs, never changes settings or starts things. Control stays on SSH / telnet (`ctl`).
+- **Telnet has no password:** test devices on a trusted network only.
 
 ## 8. Versioning
-- This contract has a version (`sp16_contract=`). A menu MUST ignore unknown `app.ini` keys and unknown command-line
-  items.
+- This contract has a version (`sp16_contract=`). A menu MUST ignore unknown `app.ini` keys and 6.12 MUST ignore
+  unknown command-line items.
 - An incompatible change raises the major number.
 
-## 9. Open questions
-1. **Writing the eMMC on 6.12.** The newkernel rules say 6.12 must not write the internal eMMC (RAM or USB only).
-   Apps need to save their projects somewhere. eMMC FAT read-write, a stick, or a separate data partition?
-2. **Back to the menu from 6.12.** A watchdog reset takes about 75 s. Is there a faster clean restart, and is the
-   wait acceptable?
-3. **The menu itself on 6.12.** Today the menu runs on stock before the switch. A menu on 6.12 needs the panel driver
-   there first.
-4. **Image encryption.** `autoexec.bin` must be encrypted for the units; how is one shared menu image built and
-   released without sharing any unit's key?
-5. **Repo and licence** of the shared menu: a neutral organisation, and a common licence (GPL-3.0 or MIT?).
-6. **Shared kernel versions.** One `kernel/` image for all apps, or per app (`image=`)? Who builds and releases it?
-7. **Handing SSH keys over to 6.12.** The keys can go on the command line, in a RAM file, or the image can carry
-   them. Which one?
-8. **The HTTP monitor:** who writes it, and which pages every app should feed (a status file in RAM that the monitor
-   reads?).
-9. **USB device identity on 6.12:** the stock ids ("PIONEER DJ TSP-16 MIDI") for every app, as proposed by the
-   EMBER16 side.
+## 9. Decided, and still open
+
+Decided in 0.2:
+1. **Saving on 6.12:** the eMMC FAT volume is read-write on 6.12; apps write only in their own folders (6.5).
+2. **Back to the menu:** `reboot -f` / a 1 s watchdog on 6.12, about 12-15 s (6.6). To be measured on hardware.
+3. **The menu stays on stock** until the panel and display drivers are solid on 6.12.
+4. **The menu image:** stock only runs an `autoexec.bin` encrypted for it. Releases ship a ready-made image built by
+   the release maintainer (as EMBER16 releases do today). The key is never published, never committed, never put in
+   a release.
+5. **Shared kernel:** one `kernel/` image from newkernel CI; `image=` for development and pinning.
+6. **SSH keys:** read from the session folder by 6.12 itself (7.1).
+7. **HTTP monitor:** status files in `/run` + BusyBox `httpd` (7.1).
+8. **USB device identity on 6.12:** the stock ids, "PIONEER DJ TSP-16 MIDI", for every app, so computers and DAWs
+   see the same device whatever runs. An optional `app.ini` override may come later.
+
+Still open:
+1. **Repo and licence** of the shared menu: a neutral organisation with all three teams as maintainers. Proposed:
+   MIT for the contract and the menu (so every app can use it, whatever its own licence), GPL-2.0 for the kexec
+   loader (as the Linux kernel requires). To be confirmed by the menu code's owner.
+2. **Switching between 6.12 apps without a restart** (6.6, later).
+
+## Changes since 0.1
+- 1.1 also forbids raw eMMC writes; files on the eMMC FAT volume are allowed.
+- App ids are `^[a-z0-9_-]{1,32}$`, checked by the menu and by 6.12.
+- `exe=` may be a path inside the app folder (no leading `/`, no `..`).
+- Default data folder is `data/<id>`.
+- 6.2: mute before stopping, close `bootmenu.last` too, draw the splash.
+- 6.3: `sp16_source=emmc|usb`; `sp16_folder=` is relative to that volume.
+- 6.4: the watchdog keeper is step 1; `k612.boots` is reset by 6.12 after a good start.
+- 6.5 / 6.6: storage read-write on 6.12; the restart on 6.12 is `reboot -f` or a 1 s watchdog.
+- 7.1: telnet only with `telnet=1`; HTTP monitor design.
+- Section 9 resolved except the repo and licence.
