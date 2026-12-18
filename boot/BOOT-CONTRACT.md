@@ -187,7 +187,7 @@ The menu MUST log each step to RAM, and to its log before step 5. It MUST NOT ke
 | `sp16_app=<id>` | the app to start |
 | `sp16_source=emmc\|usb` | where the session folder is (2.2), so 6.12 doesn't depend on stock's mount paths |
 | `sp16_folder=<path>` | the session folder, relative to the root of that volume (`sp16boot`, or empty for a stick root) |
-| `sp16_ip=<addr>/<prefix>` | stock's current eth0 address, if any |
+| `sp16_ip=<addr>/<prefix>` | stock's current eth0 address, if any: a fallback, 6.12 tries DHCP first (6.4) |
 | `fec.macaddr=0x..,..` | stock's eth0 MAC, read at launch |
 | `sp16_contract=0.2` | the contract version |
 | `sp16_splash=<path>` | the app's splash, relative to the session folder (if it has one) |
@@ -197,7 +197,10 @@ The menu MUST log each step to RAM, and to its log before step 5. It MUST NOT ke
 1. **Take over the watchdog first:** open `/dev/watchdog` and keep feeding it, before anything else, because the
    loader armed it for 60 s. A hang before this point resets the unit back to stock.
 2. Show `sp16_splash=` if given; colour bands only with `sp16_dev=`.
-3. Bring up the console and network (`sp16_ip=`), and on test devices the remote services (7.1).
+3. Bring up the console and the network: **DHCP on eth0 first** (BusyBox `udhcpc`, a few seconds), and only if that
+   gets no lease, the address in `sp16_ip=` (or the link-local fallback). A unit that powers on straight into a 6.12
+   app never ran DHCP on stock, so `sp16_ip=` may only be stock's fixed boot address. On test devices, start the remote
+   services (7.1) on whatever address eth0 ended up with.
 4. Check `sp16_app=` against `^[a-z0-9_-]{1,32}$`, mount the volume named by `sp16_source=` (6.5), and read
    `apps/<sp16_app>/app.ini`.
 5. Start `exe` with `args`, the same environment as in section 5 (paths as seen on 6.12) plus
@@ -294,6 +297,7 @@ Still open:
 - 6.4: the watchdog keeper is step 1; `k612.boots` is reset by 6.12 after a good start.
 - 6.5 / 6.6: storage read-write on 6.12; the restart on 6.12 is `reboot -f` or a 1 s watchdog.
 - 7.1: telnet only with `telnet=1`; HTTP monitor design.
+- 6.4: DHCP on eth0 first, `sp16_ip=` only as the fallback.
 - 2.3: SHIFT + BACK held 2 s quits to the menu in every app; `bootmenu.next` (`menu` or `<id>`) so quitting a
   6.12 app lands in the menu after the restart.
 - Section 9 resolved: each app keeps its own copy of the menu; MIT for the contract and the menu, GPL-2.0 for the kexec loader.
