@@ -255,13 +255,10 @@ Decided in 0.2:
 1. **Saving on 6.12:** the eMMC FAT volume is read-write on 6.12; apps write only in their own folders (6.5).
 2. **Back to the menu:** `reboot -f` / a 1 s watchdog on 6.12, about 12-15 s (6.6). To be measured on hardware.
 3. **The menu stays on stock** until the panel and display drivers are solid on 6.12.
-4. **The menu image:** stock only runs an `autoexec.bin` encrypted for it. Releases ship a ready-made image built by
-   the release maintainer (as EMBER16 releases do today). The key is never published, never committed, never put in
-   a release.
-5. **Shared kernel:** one `kernel/` image from newkernel CI; `image=` for development and pinning.
-6. **SSH keys:** read from the session folder by 6.12 itself (7.1).
-7. **HTTP monitor:** status files in `/run` + BusyBox `httpd` (7.1).
-8. **USB device identity on 6.12:** the stock ids, "PIONEER DJ TSP-16 MIDI", for every app, so computers and DAWs
+4. **Shared kernel:** one `kernel/` image from newkernel CI; `image=` for development and pinning.
+5. **SSH keys:** read from the session folder by 6.12 itself (7.1).
+6. **HTTP monitor:** status files in `/run` + BusyBox `httpd` (7.1).
+7. **USB device identity on 6.12:** the stock ids, "PIONEER DJ TSP-16 MIDI", for every app, so computers and DAWs
    see the same device whatever runs. An optional `app.ini` override may come later.
 
 Still open:
