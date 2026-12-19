@@ -17,3 +17,13 @@ observing the unit; comments mark what matches stock and how it was checked.
 
 - hdslave: touch-draggable EQ handles, PLUGIN tracks (CLAP hosting).
 - labestiaroot: testing and contributions to the 1.0 release.
+
+## DJS-1000 port: sources and thanks
+
+No code from these projects is included. Their documentation and test tools are what the DJS-1000 plan
+(`docs/DJS_PORT_PLAN.md`) and capture kit (`tools/djs_capture/`) are built on:
+
+- Commit Collective: the DJS-1000 emulator (github.com/commit-collective/djs1000-emulator, GPL-2.0): the DJS panel
+  protocol, audio and update-format notes, and the test bench.
+- The freesp16 project: the boot menu (GPL-3.0) that runs on both units, and the first DJS-1000 app port (PR #32).
+- DriftOS (hdslave, AGPL-3.0): the DJS-1000 profile notes.
