@@ -1,5 +1,5 @@
 build/
-private/
+/private/
 __pycache__/
 *.pyc
 toolchain/*.log
