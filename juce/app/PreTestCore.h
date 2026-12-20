@@ -154,6 +154,10 @@ inline void copyUnitData()
     auto& r = copyResult();
     if (r.tried) return;
     r.tried = true;
+#ifdef SP16_UNIT_DJS1000
+    r.how = "DJS test build: the unit's internal data is not read";   // [djs-test]
+    return;
+#endif
 #ifdef __linux__
     ::mkdir (kCopyDir, 0700);
     for (auto* f : kFiles) (void) ::unlink ((std::string (kCopyDir) + "/" + f).c_str());   // nothing from an earlier run

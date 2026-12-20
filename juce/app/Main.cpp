@@ -20,6 +20,9 @@
 #include "sync/ProDjLinkListener.h"
 #include "sync/DjLinkKeyFinder.h"                       // [djkey]
 #include "sync/MidiClockIn.h"
+#ifdef SP16_UNIT_DJS1000
+#include "units/djs1000/DjsTest.h"                // [djs-test] the DJS-1000 smoke-test build only
+#endif
 
 class Sp16App final : public juce::JUCEApplication
 {
@@ -42,6 +45,9 @@ public:
             std::abort();
         });
         bootMenuStart();                                                      // [bootmenu]
+#ifdef SP16_UNIT_DJS1000
+        djstest::startTimer ([] { juce::MessageManager::callAsync ([] { juce::JUCEApplication::quit(); }); });   // [djs-test]
+#endif
         mod::listHide() = (feat::on (feat::ExtraFxMod) ? 0u : mod::HideExtraFx)          // [package] destination lists
                         | (feat::on (feat::GrainMod) ? 0u : mod::HideGrain);
         skin_header_xy = feat::on (feat::ModMatrix) ? 1 : 0;                           // [modmatrix] the XY header icon
@@ -84,6 +90,9 @@ public:
             int mode = 0;
             if (x != nullptr) for (int i = 0; i < 3; ++i) if (x->getStringAttribute ("gpuGraphics") == MachineSettings::gpuGraphicsName (i)) mode = i;
             gpuFb = x != nullptr && x->getIntAttribute ("gpuFb", 1) == 0 ? 0 : 1;
+#ifdef SP16_UNIT_DJS1000
+            mode = 2;                                // [djs-test] GPU GRAPHICS OFF: no probe, no galcore, no fb1
+#endif
             // TEST ONLY, emulator only: a file sp16_gpu_stub on the stick ("ok" / "error N" / "hang N") runs the whole
             // GPU path on a stand-in driver (gpufb_open_stub) - the emulator has no GPU; the unit never looks for it
             const juce::File stubFile ("/media/usb1/sda1/sp16_gpu_stub");
@@ -114,9 +123,17 @@ public:
                          + (wantGpu ? "" : " -> normal drawing"));
             }
         }
+#ifdef SP16_UNIT_DJS1000
+        if (wantGpu) logLine ("gpu: off in the DJS test build (X11 drawing only)");                         // [djs-test]
+        wantGpu = false; gpuStub = juce::String();
+#endif
         // [splash] Ember16 splash on the overlay plane + the pad lamps while the rest loads (Splash.h; unit only, after
         // the GPU probe has finished with fb1; any failure = no splash)
+#ifdef SP16_UNIT_DJS1000
+        Splash::get().start (false /* [djs-test] no overlay-plane splash */, tf, "build " + juce::String (__DATE__).replace ("  ", " "),
+#else
         Splash::get().start (sys::onUnit() && gpuStub.isEmpty(), tf, "build " + juce::String (__DATE__).replace ("  ", " "),
+#endif
                              feat::package().present ? feat::package().name : juce::String());
         const bool panel = panel_open() == 0, audio = audio_open() == 0;
         if (panel) Splash::get().panelReady();                                   // [splash]
@@ -575,6 +592,9 @@ int main (int argc, char* argv[])
         return rc;
     }
     if (argc >= 3 && std::strcmp (argv[1], "--clap-probe") == 0) return plug::probeChild (argv[2]);   // [plugintrack] PluginRack scan
+#ifdef SP16_UNIT_DJS1000
+    djstest::early();                                // [djs-test] unit check + read-only internal storage, before any thread
+#endif
     juce::JUCEApplicationBase::createInstance = &juce_CreateApplication;
     return juce::JUCEApplicationBase::main (argc, (const char**) argv);
 }

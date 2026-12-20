@@ -25,6 +25,7 @@ who owns what and how the code is split.
 | A read-only capture kit for a DJS owner, tested in the emulator | `tools/djs_capture/` |
 | An unchanged EMBER16 SP-16 build started in the emulator on DJS 1.22. It drew and read the panel; audio, the panel map and the skin are missing (plan §3.0) | test only, no code |
 | The hardware boundary `src/plat/` (plat_panel, plat_audio, plat_display, plat_storage, plat_board, plat_midi, plat_gpio, plat_dsf, plat_power), with a `stock` (Linux 3.0.101) and a `mainline` (Linux 6.12) backend | `src/plat/` |
+| A first test build for a real unit: `SP16_UNIT=djs1000` (panel read-only, no sound, stock kernel only) and its kit | `docs/DJS_TEST.md`, `tools/djs_test/` |
 | EMBER16's own UI assets (OWN mode, no `/root/gui`) | in progress; published when complete |
 
 **Note:** `src/plat/` is in this tree, but the public `src/panel.c`, `src/audio.c` and `juce/app/` don't use it yet.

@@ -49,6 +49,33 @@ static const struct { const char *name; uint8_t byte, bit; } BTN[] = {
 };
 #define NBTN ((int)(sizeof BTN / sizeof BTN[0]))
 
+#ifdef SP16_UNIT_DJS1000
+/* [djs-test] DJS-1000 smoke-test build (docs/DJS_TEST.md). RX only: no TX frame is ever sent, no driver setting is
+ * changed, the touch strip is not opened. The field map is from the DJS-1000 emulator's panel-protocol.md (CONFIRMED in
+ * the emulator, NOT yet on a unit): little-endian 16-bit words, buttons in bytes 1-6, encoders 1-6 at 0x08-0x12,
+ * SELECT at 0x14, touch at 0x5e / 0x60. Same ids and order as BTN above; byte 0 = this control is not on the DJS.
+ * Pads, pots, the tempo slider and the DJ keys are logged raw only (no sound: audio is off in this build). */
+static const struct { uint8_t byte, bit; } DJS_BTN[] = {
+    {1, 1} /* selector push */, {1, 2} /* back */, {1, 3} /* home */, {0, 0} /* track: none on the DJS */,
+    {1, 4} /* mute */, {1, 6} /* slice */, {1, 7} /* scale */,
+    {2, 0} /* shift */, {2, 1} /* rec */, {2, 2} /* stop */, {2, 3} /* play */, {2, 4} /* hold */, {2, 5} /* mode */,
+    {2, 6} /* scene */, {2, 7} /* pattern */,
+    {3, 0}, {3, 1}, {3, 2}, {3, 3}, {3, 4}, {3, 5}, {3, 6}, {3, 7},  /* step 1-8 */
+    {4, 0}, {4, 1}, {4, 2}, {4, 3}, {4, 4}, {4, 5}, {4, 6}, {4, 7},  /* step 9-16 */
+    {5, 0}, {5, 1}, {5, 2}, {5, 3},                                  /* bar 1-4 */
+    {0, 0} /* power: NOT mapped in the test build (standby needs a TX frame) */, {0, 0} /* active */,
+    {1, 0} /* usb_stop */,
+};
+typedef char djs_btn_table_matches[(sizeof DJS_BTN / sizeof DJS_BTN[0]) == NBTN ? 1 : -1];
+/* DJS-only keys: logged by name, not bound to anything yet */
+static const struct { const char *name; uint8_t byte, bit; } DJS_EXTRA[] = {
+    {"hot_slice", 1, 5}, {"power", 5, 4}, {"project", 5, 5}, {"sampling", 5, 6}, {"fx_select", 5, 7},
+    {"switch_b6b0", 6, 0}, {"nudge_plus", 6, 1}, {"nudge_minus", 6, 2}, {"tempo_reset", 6, 3}, {"tempo_range", 6, 4},
+    {"sync", 6, 5}, {"master", 6, 6}, {"fx_on_off", 6, 7},
+};
+#define DJS_NEXTRA ((int)(sizeof DJS_EXTRA / sizeof DJS_EXTRA[0]))
+#endif
+
 /* mono lamp channel -> (byte, bit) */
 static const uint8_t MONO[35][2] = {
     {99, 4}, {99, 1}, {99, 2}, {99, 3}, {99, 7}, {99, 6}, {99, 5}, {100, 4}, {100, 6}, {100, 5}, {99, 0}, {100, 1},
@@ -136,6 +163,9 @@ static uint16_t crc16_x25(const uint8_t *b, size_t n)
 }
 
 static int be16(const uint8_t *p) { return p[0] << 8 | p[1]; }
+#ifdef SP16_UNIT_DJS1000
+static int le16(const uint8_t *p) { return p[0] | p[1] << 8; }
+#endif
 
 /* [unitfix] reader pacing (both readers) */
 typedef struct { volatile long reads, frames, bad, timeouts, paced, errors; double last; } rd_stats_t;
@@ -172,6 +202,89 @@ static ssize_t paced_read(int fd, void *buf, size_t len, rd_stats_t *st)
     return n;
 }
 
+#ifdef SP16_UNIT_DJS1000
+/* [djs-test] one DJS frame: state for the app + a log line per change (the tester sends bootmenu.log back) */
+static uint8_t g_djs_prev[128];
+static int g_djs_have;
+static int g_djs_logged[8];                              /* pots / slider / touch, last logged value */
+static double g_djs_enc_log;
+static const char *const ENC_NAME[7] = {"knob1", "knob2", "knob3", "knob4", "knob5", "knob6", "select"};
+static int g_djs_enc_acc[7];
+static void djs_frame(const uint8_t *f)
+{
+    char msg[512];
+    int n = 0, i;
+    const double now = mono_s();
+    pthread_mutex_lock(&g_mx);
+    g_st.ok++;
+    if (g_probe_on) pp_frame(&g_probe, f);
+    for (i = 0; i < NBTN; i++) g_st.buttons[i] = DJS_BTN[i].byte ? (f[DJS_BTN[i].byte] >> DJS_BTN[i].bit) & 1 : 0;
+    for (i = 0; i < 16; i++) { g_st.pad_pressure[i] = le16(f + 0x16 + 2 * i); g_st.pad_contact[i] = le16(f + 0x36 + 2 * i); g_st.pad_on[i] = 0; }
+    for (i = 0; i < 3; i++) g_st.pots[i] = 0;            /* no pot is bound in the test build (no volume / filter moves) */
+    if (g_st.n_touch < 16) {
+        g_st.touch[g_st.n_touch].x = (uint16_t)le16(f + 0x5e);
+        g_st.touch[g_st.n_touch].y = (uint16_t)le16(f + 0x60);
+        g_st.n_touch++;
+    }
+    for (i = 0; i < 7; i++) {
+        int16_t v = (int16_t)le16(f + 0x08 + 2 * i);
+        const int d = g_enc_have ? (int16_t)(v - g_enc_last[i]) : 0;
+        g_st.enc_delta[i] += d;
+        { const int a = encaccel_frame(&g_accel[i], d); g_st.enc_fast[i] += a; if (a != 0) g_st.enc_fast_n[i]++; }
+        g_enc_last[i] = v;
+        g_djs_enc_acc[i] += d;
+    }
+    g_enc_have = 1;
+    pthread_mutex_unlock(&g_mx);
+    if (!g_djs_have) {
+        n += snprintf(msg + n, sizeof msg - n, "[djs] first frame: b1-6 %02x %02x %02x %02x %02x %02x", f[1], f[2], f[3], f[4], f[5], f[6]);
+        for (i = 0; i < 4; i++) g_djs_logged[i] = le16(f + 0x56 + 2 * i);
+        g_djs_logged[4] = 0;
+    } else {
+        for (i = 0; i < NBTN; i++) if (DJS_BTN[i].byte) {
+            const int a = (g_djs_prev[DJS_BTN[i].byte] >> DJS_BTN[i].bit) & 1, b = (f[DJS_BTN[i].byte] >> DJS_BTN[i].bit) & 1;
+            if (a != b && n < (int)sizeof msg - 64) n += snprintf(msg + n, sizeof msg - n, "%s[djs] key %s %s", n ? "\n" : "", BTN[i].name, b ? "down" : "up");
+        }
+        for (i = 0; i < DJS_NEXTRA; i++) {
+            const int a = (g_djs_prev[DJS_EXTRA[i].byte] >> DJS_EXTRA[i].bit) & 1, b = (f[DJS_EXTRA[i].byte] >> DJS_EXTRA[i].bit) & 1;
+            if (a != b && n < (int)sizeof msg - 64) n += snprintf(msg + n, sizeof msg - n, "%s[djs] key %s %s (not bound)", n ? "\n" : "", DJS_EXTRA[i].name, b ? "down" : "up");
+        }
+        for (i = 0; i < 16; i++) {                           /* pad contact word: held above 59 (emulator) */
+            const int a = le16(g_djs_prev + 0x36 + 2 * i) > 59, b = le16(f + 0x36 + 2 * i) > 59;
+            if (a != b && n < (int)sizeof msg - 64)
+                n += snprintf(msg + n, sizeof msg - n, "%s[djs] pad %d %s force %d contact %d (no sound in this build)", n ? "\n" : "", i + 1,
+                              b ? "down" : "up", le16(f + 0x16 + 2 * i), le16(f + 0x36 + 2 * i));
+        }
+        {   static const char *nm[4] = {"tempo_ref", "tempo_wiper", "fx_level", "phones_level"};
+            for (i = 0; i < 4; i++) {
+                const int v = le16(f + 0x56 + 2 * i);
+                if ((v - g_djs_logged[i] > 32 || g_djs_logged[i] - v > 32) && n < (int)sizeof msg - 64) {
+                    n += snprintf(msg + n, sizeof msg - n, "%s[djs] %s %d", n ? "\n" : "", nm[i], v);
+                    g_djs_logged[i] = v;
+                }
+            }
+        }
+        {   const int x = le16(f + 0x5e), y = le16(f + 0x60);
+            const int in = x >= 87 && x <= 940 && y >= 72 && y <= 866;
+            if (in != g_djs_logged[4] && n < (int)sizeof msg - 64) {
+                n += snprintf(msg + n, sizeof msg - n, "%s[djs] touch %s raw x %d y %d", n ? "\n" : "", in ? "down" : "up", x, y);
+                g_djs_logged[4] = in;
+            }
+        }
+        if (now - g_djs_enc_log > 0.25) {
+            for (i = 0; i < 7; i++) if (g_djs_enc_acc[i] && n < (int)sizeof msg - 64) {
+                n += snprintf(msg + n, sizeof msg - n, "%s[djs] %s %+d", n ? "\n" : "", ENC_NAME[i], g_djs_enc_acc[i]);
+                g_djs_enc_acc[i] = 0;
+            }
+            g_djs_enc_log = now;
+        }
+    }
+    memcpy(g_djs_prev, f, 128);
+    g_djs_have = 1;
+    if (n) fprintf(stderr, "%s\n", msg);
+}
+#endif
+
 static void *rx_loop(void *arg)
 {
     uint8_t f[128];
@@ -183,6 +296,10 @@ static void *rx_loop(void *arg)
         if (n != 128) { if (n > 0) g_rxs.bad++; continue; }
         if (f[0] != 0x01 || crc16_x25(f, 124) != (uint16_t)(f[124] | f[125] << 8)) { g_rxs.bad++; continue; }
         g_rxs.frames++;
+#ifdef SP16_UNIT_DJS1000
+        djs_frame(f);                                    /* [djs-test] */
+        continue;
+#endif
         pthread_mutex_lock(&g_mx);
         g_st.ok++;
         if (g_probe_on) pp_frame(&g_probe, f);             /* [dsfprobe] */
@@ -241,6 +358,10 @@ static void tx_send_locked(void)
 {
     struct spi_msg m;
     uint16_t c;
+#ifdef SP16_UNIT_DJS1000
+    g_tx_dirty = 0;                                      /* [djs-test] never: the SP-16 lamp layout is wrong for the DJS */
+    return;
+#endif
     g_tx[0] = 0x02; g_tx[0x6e] = g_level; g_tx[0x77] = 0xaa;   /* [system] 0x6e = brightness */
     c = crc16_x25(g_tx, 124);
     g_tx[124] = (uint8_t)c; g_tx[125] = (uint8_t)(c >> 8);
@@ -327,6 +448,28 @@ int panel_stats_line(char *buf, int len)
     return r;
 }
 
+#ifdef SP16_UNIT_DJS1000
+/* [djs-test] take over the link the boot menu left running, as it is: read-only open, the driver's settings are only
+ * read (the _IOR twins of the config ioctls) and logged. No timer, interval, word size or endian change, no TX frame:
+ * the boot menu's last frame (all lamps off, outputs MUTED) stays what the panel MCU gets. */
+int panel_open(void)
+{
+    uint32_t timer = 0, interval = 0, bits = 0, bytes = 0;
+    int a, b, c, d;
+    g_fd = open(PANEL_DEV, O_RDONLY);
+    if (g_fd < 0) { perror("[sp16-mod] app: open panel"); return -1; }
+    a = ioctl(g_fd, (IOC_WR_TIMER & ~0xc0000000UL) | 0x80000000UL, &timer);
+    b = ioctl(g_fd, (IOC_WR_INTERVAL & ~0xc0000000UL) | 0x80000000UL, &interval);
+    c = ioctl(g_fd, (IOC_WR_BPW & ~0xc0000000UL) | 0x80000000UL, &bits);
+    d = ioctl(g_fd, (IOC_WR_RXBYTES & ~0xc0000000UL) | 0x80000000UL, &bytes);
+    fprintf(stderr, "[djs] panel: read-only take-over, driver timer=%u%s interval=%u ms%s bits=%u%s rx bytes=%u%s; no TX, strip not opened\n",
+            timer & 0xff, a ? "(?)" : "", interval, b ? "(?)" : "", bits & 0xffff, c ? "(?)" : "", bytes, d ? "(?)" : "");
+    memset(g_tx, 0, sizeof g_tx);
+    g_run = 1;
+    pthread_create(&g_thr, NULL, rx_loop, NULL);
+    return 0;
+}
+#else
 int panel_open(void)
 {
     uint8_t off = 0, on = 1, endian = 1;
@@ -348,6 +491,7 @@ int panel_open(void)
     cdc_open();                                          /* [tracktypes] touch strip (optional: the panel works without) */
     return 0;
 }
+#endif
 
 void panel_take(panel_state_t *out)
 {
@@ -420,6 +564,11 @@ void panel_set_mono_level(int ch, int level)
 void panel_close(void)
 {
     if (g_fd < 0) return;
+#ifdef SP16_UNIT_DJS1000
+    g_run = 0;                                           /* [djs-test] nothing sent, the link is left running as found */
+    fprintf(stderr, "[djs] panel: closed (no TX sent, link left as found)\n");
+    return;
+#endif
     if (g_standby) { fprintf(stderr, "[sp16-mod] app: panel: close skipped (standby asked: frames go on until the power goes)\n"); return; }   /* [grainpower] */
     pthread_mutex_lock(&g_mx);
     memset(g_tx, 0, sizeof g_tx);                        /* all lamps off */
@@ -457,6 +606,10 @@ void panel_set_brightness(int level)
 void panel_request_hard_mute(unsigned magic)
 {
     if (magic != PANEL_STANDBY_MAGIC || g_fd < 0) return;
+#ifdef SP16_UNIT_DJS1000
+    fprintf(stderr, "[djs] panel: panel_request_hard_mute ignored (the DJS bits differ; not in the test build)\n");
+    return;
+#endif
     pthread_mutex_lock(&g_mx);
     g_tx[0x66] |= 1;
     g_tx_dirty = 1;
@@ -467,6 +620,10 @@ unsigned panel_tx_frames(void) { return __atomic_load_n(&g_tx_sent, __ATOMIC_ACQ
 void panel_request_standby(unsigned magic)
 {
     if (magic != PANEL_STANDBY_MAGIC || g_fd < 0) return;
+#ifdef SP16_UNIT_DJS1000
+    fprintf(stderr, "[djs] panel: panel_request_standby ignored (the DJS bits differ; not in the test build)\n");
+    return;
+#endif
     pthread_mutex_lock(&g_mx);
     g_tx[0x67] |= 1;
     g_tx_dirty = 1;

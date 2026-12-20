@@ -162,6 +162,9 @@ public:
         if (w == last.load (std::memory_order_relaxed) && ! resend) return false;
         last.store (w, std::memory_order_relaxed);
         if (! en) return false;
+#ifdef SP16_UNIT_DJS1000
+        dacFailed = true;                           // [djs-test] the DJS has no filter DAC: never opened
+#endif
         if (dac < 0 && ! dacFailed)
         {
             dac = ::open ("/dev/dac_spi4.0", O_WRONLY);
@@ -195,6 +198,9 @@ public:
 private:
     void line (int n, unsigned char level)
     {
+#ifdef SP16_UNIT_DJS1000
+        gpioFailed = true;                          // [djs-test] no board line is ever written on the DJS (lines unknown)
+#endif
         if (gpio < 0 && ! gpioFailed)
         {
             gpio = ::open ("/dev/gpiodrv", O_WRONLY);

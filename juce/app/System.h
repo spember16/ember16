@@ -39,6 +39,9 @@ public:
     {
         if (level == current) return;
         current = level;
+#ifdef SP16_UNIT_DJS1000
+        fd = -1;                                    // [djs-test] the DJS backlight is not driven by the test build
+#endif
         if (fd == -2) fd = ::open ("/dev/backlight", O_RDWR);
         int raw = backlightRaw (level);
         const bool ok = fd >= 0 && ::ioctl (fd, 0x40047000UL, &raw) == 0;
@@ -121,6 +124,10 @@ inline bool onUnit() { return ! inEmulator() && juce::File ("/root/pdj/usb_gadge
 // 3..8 are not explained by it). The child only execs or _exits. Not run anywhere today (the unit refuses the row).
 inline int runShell (const juce::String& cmd)
 {
+#ifdef SP16_UNIT_DJS1000
+    logLine ("shell: NOT run in the DJS test build: " + cmd);   // [djs-test] no unmount, gadget or system command
+    return -1;
+#endif
     logLine ("shell: " + cmd);
     const char* c = cmd.toRawUTF8();
     const pid_t pid = ::vfork();

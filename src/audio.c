@@ -915,6 +915,13 @@ int audio_open(void)
     unsigned rate = RATE;
     unsigned long period = PERIOD, buffer = 2 * PERIOD;
     pthread_attr_t at;
+#ifdef SP16_UNIT_DJS1000
+    /* [djs-test] no sound device is opened in the DJS test build: the DJS has no ak4458audio, and its
+     * hw:ak4452audio,1 is the MAIN output (on the SP-16 it is the filter loop). The boot menu's mute stays on. */
+    (void)rate; (void)period; (void)buffer; (void)at;
+    fprintf(stderr, "[djs] audio: off in the DJS test build (no PCM opened; outputs stay muted)\n");
+    return -1;
+#endif
     if (main_configure(0, &rate, &period, &buffer) != 0) return -1;   /* [pretest] shared with the reopen */
     fprintf(stderr, "[sp16-mod] app: audio: rate %u period %lu buffer %lu\n", rate, period, buffer);
     abtap_init("ours"); abtap_config(ABT_MAIN, 2, CH, 3, rate, "hw:ak4458audio,0");   // [abcapture] (S16_LE, interleaved)
@@ -1080,6 +1087,10 @@ static int cap_configure(int quiet, unsigned *rate_out, unsigned long *period_ou
 static volatile int g_cap_opened;            /* [pretest] g_cap is NULL while the capture thread reopens it */
 int audio_capture_open(void)
 {
+#ifdef SP16_UNIT_DJS1000
+    fprintf(stderr, "[djs] audio: LINE IN capture off in the DJS test build\n");
+    return -1;
+#endif
     unsigned rate = RATE;
     unsigned long period = PERIOD, buffer = 2 * PERIOD;
     pthread_attr_t at;
