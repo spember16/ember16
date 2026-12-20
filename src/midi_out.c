@@ -14,6 +14,10 @@ static int g_dest[2][2] = { { -1, -1 }, { -1, -1 } };   /* port kind -> connecte
 
 int midi_out_open(void)
 {
+#ifdef SP16_UNIT_DJS1000
+    fprintf(stderr, "[djs] MIDI out: off in the DJS test build (nothing is sent on DIN or USB)\n");   /* [djs-test] */
+    return -1;
+#endif
     if (snd_seq_open(&g_out, "default", SND_SEQ_OPEN_OUTPUT, 0) < 0) { g_out = NULL; return -1; }
     snd_seq_set_client_name(g_out, "sp16-app-out");
     g_ports[0] = snd_seq_create_simple_port(g_out, "DIN OUT", SND_SEQ_PORT_CAP_READ | SND_SEQ_PORT_CAP_SUBS_READ,
@@ -99,6 +103,10 @@ int midi_out_send(int port, const unsigned char *b, int n)
 
 int midi_out_set_through(int on)
 {
+#ifdef SP16_UNIT_DJS1000
+    (void)on;                                       /* [djs-test] the DJS DIN THRU switch is left as the unit set it */
+    return -1;
+#endif
     FILE *f = fopen("/proc/midi_through", "w");
     if (!f) return -1;
     fprintf(f, "%d\n", on ? 1 : 0);
