@@ -10,6 +10,7 @@
 //    {0xD0|ch, v}, poly pressure {0xA0|ch, note, v}; MidiHub::trackChannel (t) gives the track's OUT channel.
 //  - MIDI in -> engine: link.toEngine (InEvent: note on/off with cents, all-off, pitch bend, pressure, CC).
 #pragma once
+#include <cstring>                                        // [testerfix] memset
 #include <JuceHeader.h>
 #include "MidiCore.h"
 #include "../mfx/Core.h"                         // [midifx]
@@ -92,7 +93,7 @@ public:
         project = p;
         bool wasMidi[16];
         for (int t = 0; t < 16; ++t) wasMidi[t] = link.tracks[t].isMidi.load();
-        if (! same) link.out.uiPanic();
+        if (! same) panic();
         link.cfg.bendReset.fetch_add (1);                                  // [midiincc] no MIDI IN bend carried over
         auto& c = link.cfg;
         if (! same)
@@ -132,7 +133,7 @@ public:
         }
         if (same)                                                       // [scenecut] a track that stopped being MIDI
             for (int t = 0; t < 16; ++t)
-                if (wasMidi[t] && ! link.tracks[t].isMidi.load()) { link.out.uiPanic(); break; }
+                if (wasMidi[t] && ! link.tracks[t].isMidi.load()) { panic(); break; }
         logLine ("MIDI: project settings in " + describe (0) + ", out " + describe (1) + ", " + juce::String (midiTracks) + " MIDI track(s)");
     }
 
@@ -160,7 +161,7 @@ public:
         if (project != nullptr)                                                             // saved with the project
             project->tree.getOrCreateChildWithName ("MidiSettingData", nullptr)
                 .getOrCreateChildWithName (dir ? "Output" : "Input", nullptr).setProperty (kSwitch[i], on, nullptr);
-        if (dir == 1 && i == 2 && ! on) link.out.uiPanic();
+        if (dir == 1 && i == 2 && ! on) panic();
     }
     bool haveProject() const { return project != nullptr; }
     int trackChannel (int t) const { return link.cfg.chOut[t].load(); }
@@ -168,11 +169,18 @@ public:
     // pad on a MIDI track (UI thread): true = handled here
     bool pad (int track, float velocity, bool down)
     {
-        if (track < 0 || track > 15 || ! link.tracks[track].isMidi.load()) return false;
-        if (down && silent (track)) return true;                            // [midimixer] muted: no new notes
+        if (track < 0 || track > 15) return false;
+        if (! down)
+        {   // [testerfix] the release ends what the press started, by the path it took, also when the track stopped
+            // being MIDI meanwhile (TRACK TYPE changed while held: the press's notes would hang)
+            if (fxRoute != nullptr && padVia[track][128]) { padNote (track, -1, 0, false); return true; }
+            if (link.out.uiNoteOff (track)) return true;
+            return link.tracks[track].isMidi.load();
+        }
+        if (! link.tracks[track].isMidi.load()) return false;
+        if (silent (track)) return true;                                    // [midimixer] muted: no new notes
         if (padNote (track, -1, juce::jlimit (1, 127, (int) std::lround (velocity * 127.0f)), down)) return true;   // [midifx]
-        if (down) link.out.uiNoteOn (track, juce::jlimit (1, 127, (int) std::lround (velocity * 127.0f)));
-        else link.out.uiNoteOff (track);
+        link.out.uiNoteOn (track, juce::jlimit (1, 127, (int) std::lround (velocity * 127.0f)));
         return true;
     }
 
@@ -193,14 +201,42 @@ public:
     // [midimixer] MUTE / SOLO gate for live notes (the engine publishes Link::silent every block)
     bool silent (int track) const { return track >= 0 && track < 16 && (link.silent.load (std::memory_order_relaxed) >> track & 1u) != 0; }
     // [midimixer] a SCALE / DRUM MAP pad's note on a MIDI track (vel 0 = off): MIDI FX, MUTE gate, track-tagged out
+    // [testerfix] the off ends exactly the (channel, key) its on sent: TRANSPOSE / CHANNEL changed while the pad is held no
+    // longer move the off (it was recomputed: stuck notes, tester report). liveOut[track][key as passed] = ((channel + 1) << 8 |
+    // key sent) + 1, liveCnt = presses of that key still held. UI thread; cleared with the panic (forgetLive).
     void liveNote (int track, int note, int vel, bool fromMidiIn = false)
     {
-        if (track >= 0 && track < 16) note += link.tracks[track].transpose.load();   // [stockgaps] TRANSPOSE (on and off alike)
-        if (note < 0 || note > 127) return;
-        if (padNote (track, note, vel, vel > 0)) return;                    // [midifx] through the track's MIDI FX
-        if (vel > 0 && silent (track)) return;
-        link.out.uiNote (track, trackChannel (track), note, vel, fromMidiIn);
+        if (track < 0 || track > 15 || note < 0 || note > 127) return;
+        uint16_t& mem = liveOut[track][note];
+        if (vel <= 0)
+        {
+            int out, ch;
+            if (mem != 0) { out = (mem - 1) & 0x7f; ch = (((mem - 1) >> 8) & 31) - 1; if (liveCnt[track][note] > 0 && --liveCnt[track][note] == 0) mem = 0; }
+            else { out = note + link.tracks[track].transpose.load(); ch = trackChannel (track); if (out < 0 || out > 127) return; }   // never pressed here: as before
+            if (padNote (track, out, 0, false)) return;                     // [midifx] the path its press took (padVia)
+            link.out.uiNote (track, ch, out, 0, fromMidiIn);
+            return;
+        }
+        const int out = note + link.tracks[track].transpose.load();         // [stockgaps] TRANSPOSE
+        if (out < 0 || out > 127) return;
+        const int ch = trackChannel (track);
+        const uint16_t want = (uint16_t) ((((ch + 1) & 31) << 8 | out) + 1);   // channel -1 (routed) .. 15
+        if (mem != 0 && mem != want) liveNote (track, note, 0, fromMidiIn);   // the same key held with an old TRANSPOSE: end it
+        if (padNote (track, out, vel, true)) { remember (track, note, want); return; }   // [midifx] through the track's MIDI FX
+        if (silent (track)) return;
+        link.out.uiNote (track, ch, out, vel, fromMidiIn);
+        remember (track, note, want);
     }
+    void remember (int track, int note, uint16_t want)
+    {
+        uint16_t& mem = liveOut[track][note];
+        if (mem == want) { if (liveCnt[track][note] < 255) ++liveCnt[track][note]; }
+        else { mem = want; liveCnt[track][note] = 1; }
+    }
+    void forgetLive() { std::memset (liveOut, 0, sizeof liveOut); std::memset (liveCnt, 0, sizeof liveCnt); }
+    void panic() { forgetLive(); link.out.uiPanic(); }
+    uint16_t liveOut[16][128] {};
+    uint8_t liveCnt[16][128] {};
     bool inVia[16][128] {};
     midi::MidiTrackInGate midiGate;                     // [stockgaps2] MIDI-in thread                             // MIDI-in thread: which notes went through the chain
     bool uiVia[16][128] {};                             // [quantfx3] MIDI-in thread: which notes went to the UI thread

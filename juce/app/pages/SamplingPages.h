@@ -1179,6 +1179,7 @@ private:
             logLine ("LIVE SAMPLING: " + juce::String (lenText (lenIndex)) + " at " + juce::String (tempo, 1) + " BPM is "
                      + juce::String (len / (double) smp::kRate, 1) + " s: stops at the " + juce::String (prj::sampleLimitSec(), 0) + " s sample limit");
         s->tap.rec.setBeatFrames (15.0 / juce::jmax (20.0, tempo) * smp::kRate);   // [sampling2] a 1/16 step
+        s->tap.rec.setLatency (smp::roundTripFrames (smp::outPeriod(), smp::outPeriods()));   // [testerfix] round trip (Sampler.h)
         const bool lim = app.project != nullptr && (bool) app.project->tree.getProperty ("bSoftLimitter", false);   // [sampling2] the one SOFT LIMITER
         if (! s->tap.rec.start (smp::Recorder::LineIn, smp::kThrOff, len, lim, true)) return;
         recTrack = t; app.model.selected = t;

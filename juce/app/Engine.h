@@ -873,7 +873,7 @@ private:
         // the START of the audio block holding the step; a lock takes effect at the step's sample. Only a hit that
         // surely plays (a PROBABILITY / LFO PROB-MUTE step may not: its restore waits for its noteOn)
         for (int i = 0; i < ne; ++i)
-            if (events[i].params->flags != 8 && ! events[i].retrig)
+            if (! seq::stepNoteless (events[i].params->flags) && ! events[i].retrig)   // [testerfix] HALF / PARAM: no hit
             {   // [locks] a VOLUME / PAN lock in LATCH mode: later unlocked hits keep it (its next lock decides again)
                 const auto& ev = events[i]; const int t = ev.track & 15;
                 const bool vl = ev.params->lock[0xd] != seq::kNoLock, pl = ev.params->lock[0xe] != seq::kNoLock;
@@ -915,7 +915,19 @@ private:
             if (i < ne)
             {
                 const auto& ev = events[i];
-                if (ev.params->flags == 8) { fx->stepLocks (ev.track, ev.params->fxLane, ev.params->modeBits); continue; }   // [tidy3] PARAM step: no trigger [locks] modes
+                if (seq::stepNoteless (ev.params->flags))                         // [tidy3] PARAM [testerfix] + HALF: no trigger
+                {
+                    // any word 2) and a MIDI track's CC ids (0x80.., +0x204 / +0x244). The playing voice keeps playing.
+                    // 0x4 is clear) and HALF's bit 0x1 re-arms an envelope softly when a track setting (+0x46) is on.
+                    fx->stepLocks (ev.track, ev.params->fxLane, ev.params->modeBits);
+                    const int lt = ev.track & 15;
+                    voices->latchHit (lt, ev.params->lock[0xd] != seq::kNoLock ? juce::jlimit (0, 127, (int) ev.params->lock[0xd]) : -1,
+                                      ev.params->lock[0xe] != seq::kNoLock ? juce::jlimit (-64, 64, (int) ev.params->lock[0xe]) : INT_MIN);
+                    const uint32_t nmu = muteMask.load(), nso = soloMask.load();
+                    if (ml != nullptr && ! (nmu >> lt & 1u) && (nso == 0 || (nso >> lt & 1u)))   // (as a hit's: not while muted / soloed out)
+                        ml->out.stepLocks (at, ev.track, ev.params->lock, seq::kNoLock, ev.params->fxLane);   // [midiguides] CC / NRPN locks
+                    continue;
+                }
                 if (int st = skipStep[ev.track & 15].load (std::memory_order_relaxed); st >= 0 && ! ev.retrig && ev.step == st   // [quantfx3] a
                     && std::fabs (monoBlk0 + at * runTempo() / (44100.0 * 15.0) - skipMono[ev.track & 15].load()) < 1.5)       // live hit REC'd
                 { skipStep[ev.track & 15].compare_exchange_strong (st, -1); ++liveSkipCount; continue; }                   // here: no 2nd sound
@@ -1011,6 +1023,7 @@ private:
     std::unique_ptr<mfx::Host> mfxHost { new mfx::Host() };
     mfx::MidiHeld mfxMidi;
     uint32_t mfxLiveId[16][128] {};                                  // live (pad / MIDI in) held notes by key -> chain id
+    uint8_t padKeys[16][4] {}, padKeyN[16] {};                       // [testerfix] a held PLAY pad's resolved keys (audio thread)
     uint8_t mfxInKey[16][128] {};                                    // MIDI in: incoming note -> the key it played
     uint32_t mfxRun = 0, mfxShifted = 0, mfxLiveIds = 0x10000000u;
     bool mfxFired[seq::Clock::kMaxEvents] {};
@@ -1051,7 +1064,19 @@ private:
     {
         uint8_t keys[4]; int k = 0;
         if (key >= 0 && key < 128) keys[k++] = (uint8_t) key;
-        else if (! ml->out.trackNoteList (t, keys, k)) return;
+        else if (! on)
+        {   // [testerfix] a PLAY pad's release (key -1): the keys its press resolved, not the track's notes now (NOTE /
+            // PITCH / CHORD changed while held = offs for keys never pressed, the pressed ones stuck)
+            k = padKeyN[t]; for (int i = 0; i < k; ++i) keys[i] = padKeys[t][i];
+            padKeyN[t] = 0;
+            if (k == 0) return;
+        }
+        else
+        {
+            if (padKeyN[t] > 0) mfxLiveNote (ml, t, -1, 0, false);          // pressed again before its release
+            if (! ml->out.trackNoteList (t, keys, k)) return;
+            padKeyN[t] = (uint8_t) k; for (int i = 0; i < k; ++i) padKeys[t][i] = keys[i];
+        }
         const bool chain = (mfxRun >> t & 1u) != 0;
         for (int i = 0; i < k; ++i)
         {
@@ -1079,6 +1104,7 @@ private:
         if (me.type == midi::InAllOff)
         {
             for (int k = 0; k < 128; ++k) mfxLiveId[t][k] = 0;
+            padKeyN[t] = 0;                                                  // [testerfix]
             mfxHost->flushTrack (t); mfxMidi.releaseAll (ml->out, t, 0);
             return;
         }
@@ -1118,7 +1144,7 @@ private:
             const auto& ev = events[i];
             const int t = ev.track & 15;
             mfxFired[i] = false;
-            if (! (mfxRun >> t & 1u) || ev.params->flags == 8 || mfxDry (ev)) continue;   // [freeze] a dry pattern: the plain path
+            if (! (mfxRun >> t & 1u) || seq::stepNoteless (ev.params->flags) || mfxDry (ev)) continue;   // [testerfix] HALF too   // [freeze] a dry pattern: the plain path
             const bool fire = (ev.retrig ? stepFired[t] : true) && voices->bus.stepGate (t, ev.retrig ? 100 : ev.probPct);
             if (! ev.retrig) stepFired[t] = fire;
             mfxFired[i] = fire;

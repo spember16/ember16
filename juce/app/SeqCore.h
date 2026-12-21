@@ -267,6 +267,9 @@ inline void stepInit (int32_t* w)
     for (int k = 26; k < kWords; ++k) w[k] = (int32_t) (0x3f800000u | (uint32_t) ((k - 26) % 6));   // FX lanes, as most stock saves
 }
 inline void stepSetOn (int32_t* w, int track, int pos) { w[0] = track; w[1] = pos; }
+// MIDI CC ids to their units for every word 2). 0 = our own writers that never set word 2 (generators, imports): a
+// note, as before (stock's 0 means "no trigger", but no stock-made ON step carries 0).
+inline bool stepNoteless (int32_t flags) { return flags != 0 && (flags & 4) == 0; }
 inline void stepSetOff (int32_t* w) { w[0] = kEmptyTrack; w[1] = kEmptyPos; }
 
 // UNVERIFIED (emulator check: hold a step on TRACK MENU > SEQUENCE and turn knob 3 through every value).
@@ -737,7 +740,8 @@ private:
         const int pc = sp.prob >= 1 && sp.prob <= 7 ? pads::kProbPct[sp.prob - 1] : 100;
         if (pc == 100 && sp.prob != 0 && ! pads::probFires (sp.prob, loops - passBase, rng.next())) return;
         if (ne < kMaxEvents) ev[ne++] = { t, sampleAt (at, b0, sampleBase, spb), &sp.params, pc, false, false, step };
-        r.left = sp.retrigCount - 1; r.interval = sp.retrigBeats; r.next = at + sp.retrigBeats; r.params = &sp.params;
+        r.left = stepNoteless (sp.params.flags) ? 0 : sp.retrigCount - 1;
+        r.interval = sp.retrigBeats; r.next = at + sp.retrigBeats; r.params = &sp.params;
     }
 
     static int sampleAt (double at, double b0, double sampleBase, double spb)

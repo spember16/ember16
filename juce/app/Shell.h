@@ -156,6 +156,10 @@ public:
         pages[PageId::FxFull2] = std::make_unique<FxPage> (app, 1, true);
         pages[PageId::FxFull3] = std::make_unique<FxPage> (app, 2, true);
         fxtree::pushAll (app);                                                        // [fxframe] project's FX slots
+        // [testerfix] the startup project's MIDI FX (ARP, HARMONIZER, QUANTIZER, STRUM, HUMANIZE, CHANCE, ... every
+        // slot of every scene + MASTER KEY) into the engine. Only OPEN (tracksChanged) and the MIDI FX page pushed them, so
+        // a resumed project's saved ARP stayed NONE in the engine until its row was touched (tester report 2026-12-21).
+        mfxui::pushAll (app);
         pages[PageId::AtSetting] = std::make_unique<AtSettingPage> (app);             // [mod]
         pages[PageId::App] = std::make_unique<AppHostPage> (app);                     // [fxapps]
         pages[PageId::RenderAudio] = std::make_unique<RenderAudioPage> (app);         // [files]

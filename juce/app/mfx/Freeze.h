@@ -133,7 +133,7 @@ inline RenderOut render (const RenderIn& in)
         for (int i = 0; i < ne; ++i)
         {
             const auto& e = ev[i];
-            if ((e.track & 15) != t || e.params->flags == 8) continue;   // (no chain: the inputs pass as they are = dry)
+            if ((e.track & 15) != t || seq::stepNoteless (e.params->flags)) continue;   // [testerfix] HALF too (no chain: the inputs pass as they are = dry)
             const bool fire = e.retrig ? fired : true;               // MIDI tracks: no percentage / condition
             if (! e.retrig) fired = fire;
             if (! fire) continue;

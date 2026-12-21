@@ -3,7 +3,7 @@
 set -e
 cd "$(dirname "$0")/.."
 ./tools/gen_registry.sh                     # [fxapps] one-file FX / app include lists
-mkdir -p build && python3 -I tools/gen_appinfo.py build/appinfo.c "1.1.1+$(git rev-parse --short HEAD 2>/dev/null || echo dev)"   # [bootmenu]
+mkdir -p build && python3 -I tools/gen_appinfo.py build/appinfo.c "1.1.2+$(git rev-parse --short HEAD 2>/dev/null || echo dev)"   # [bootmenu]
 docker run --rm -e EXTRA_DEFS="${EXTRA_DEFS:-}" -v "$PWD":/w -v "$HOME/code/juce-9/modules":/juce:ro -v "$HOME/code/freetype-2.13.3":/ftsrc:ro -v "$HOME/code/ableton-link":/link:ro sp16-app-tc:native sh -c '
 set -e
 CXX=arm-linux-gnueabi-g++

@@ -718,18 +718,31 @@ public:
     void uiSend (const uint8_t* b, int n) { push (uiQ, 0.0, b, n, Own); }
     // [midiguides] one slot value (CC / 14-bit CC / NRPN group / bend / pressure), sent as one unbroken group
     void uiSlot (int ch, uint32_t w, int v) { slotPush (uiQ, 0.0, ch, w, v); }
-    void uiNoteOn (int track, int velocity)               // pad down on a MIDI track
+    // [testerfix] pad down / up on a MIDI track (PLAY mode). The off ends exactly what the on sent: the (channel, notes)
+    // are remembered per track at the press, so NOTE / PITCH / CHORD / CHANNEL changed while the pad is held no longer
+    // send the off to another key or channel (tester report: stuck notes). Before, uiNoteOff recomputed both.
+    void uiNoteOn (int track, int velocity)
     {
+        if (track < 0 || track > 15) return;
+        if (uiHeld[track].n > 0) uiNoteOff (track);                // pressed again before its release: end the last first
         uint8_t notes[4]; int k = 0; const int ch = cfg.chOut[track].load();
         if (ch < 0 || ! trackNotes (track, notes, k)) return;
-        for (int i = 0; i < k; ++i) { const uint8_t m[3] { (uint8_t) (0x90 | ch), notes[i], (uint8_t) velocity }; push (uiQ, 0.0, m, 3, Own, OutRaw, 0, track); }
+        auto& h = uiHeld[track];
+        h.ch = (int8_t) ch; h.n = (uint8_t) k;
+        for (int i = 0; i < k; ++i) { h.notes[i] = notes[i]; const uint8_t m[3] { (uint8_t) (0x90 | ch), notes[i], (uint8_t) velocity }; push (uiQ, 0.0, m, 3, Own, OutRaw, 0, track); }
     }
-    void uiNoteOff (int track)                            // pad up
+    bool uiNoteOff (int track)                            // pad up: true = it had notes to end
     {
-        uint8_t notes[4]; int k = 0; const int ch = cfg.chOut[track].load();
-        if (ch < 0 || ! trackNotes (track, notes, k)) return;
-        for (int i = 0; i < k; ++i) { const uint8_t m[3] { (uint8_t) (0x80 | ch), notes[i], 0 }; push (uiQ, 0.0, m, 3, Own, OutRaw, 0, track); }
+        if (track < 0 || track > 15 || uiHeld[track].n == 0) return false;
+        auto& h = uiHeld[track];
+        for (int i = 0; i < h.n; ++i) { const uint8_t m[3] { (uint8_t) (0x80 | h.ch), h.notes[i], 0 }; push (uiQ, 0.0, m, 3, Own, OutRaw, 0, track); }
+        h.n = 0;
+        return true;
     }
+    // [testerfix] a project / scene change: end every held pad's notes (as they went out) and forget them
+    void uiReleaseHeld() { for (int t = 0; t < 16; ++t) uiNoteOff (t); }
+    struct UiHeld { int8_t ch = -1; uint8_t n = 0; uint8_t notes[4] {}; };
+    UiHeld uiHeld[16];                                    // UI thread only
     // [midimixer] a SCALE / DRUM MAP pad note of a MIDI track (vel 0 = off), tagged with its track
     void uiNote (int track, int ch, int note, int vel, bool fromMidiIn = false)
     {
@@ -744,7 +757,7 @@ public:
         const uint8_t m[3] { (uint8_t) (0xA0 | ch), 0, (uint8_t) (v & 0x7f) };
         push (uiQ, 0.0, m, 3, Own, OutPolyTrack, (uint32_t) mode, track);
     }
-    void uiPanic() { OutEvent e {}; e.kind = OutAllNotesOff; e.origin = Own; uiQ.push (e); notify (0.0); }
+    void uiPanic() { for (auto& h : uiHeld) h.n = 0; OutEvent e {}; e.kind = OutAllNotesOff; e.origin = Own; uiQ.push (e); notify (0.0); }   // [testerfix] + forget held pads
     // [mididetect] UI thread: send one SysEx (F0 .. F7, up to 32 bytes) on port 0 DIN / 1 USB; false = the last one is
     // still waiting. The sender thread sends it (the ALSA handle is only used there).
     bool uiSysex (int port, const uint8_t* b, int n)

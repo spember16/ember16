@@ -25,7 +25,7 @@ class Sp16App final : public juce::JUCEApplication
 {
 public:
     const juce::String getApplicationName() override    { return "sp16-app"; }
-    const juce::String getApplicationVersion() override { return "1.1.1"; }
+    const juce::String getApplicationVersion() override { return "1.1.2"; }
 
     void initialise (const juce::String&) override
     {
@@ -119,6 +119,7 @@ public:
         Splash::get().start (sys::onUnit() && gpuStub.isEmpty(), tf, "build " + juce::String (__DATE__).replace ("  ", " "),
                              feat::package().present ? feat::package().name : juce::String());
         const bool panel = panel_open() == 0, audio = audio_open() == 0;
+        smp::outPeriod() = audio_period(); smp::outPeriods() = audio_periods();   // [testerfix] LIVE SAMPLING latency
         if (panel) Splash::get().panelReady();                                   // [splash]
         Splash::get().step ("audio and panel", 0.15f);
         logLine (juce::String ("panel ") + (panel ? "ok" : "MISSING") + ", audio " + (audio ? "ok" : "MISSING")

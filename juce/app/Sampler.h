@@ -33,6 +33,29 @@ inline int blockLevelDb (float peak) { return peak < 1.0e-4f ? -80 : (int) std::
 inline long barsToFrames (int bars, double bpm) { if (bars <= 0) return 0; bpm = bpm < 30.0 ? (bpm <= 0 ? 120.0 : 30.0) : bpm; return std::lround (bars * 4.0 * 60.0 * kRate / bpm); }
 // LIVE SAMPLING REC LENGTH (beats num/den) -> frames; den 0 or num 0 = MANUAL (0)
 inline long beatsToFrames (int num, int den, double bpm) { if (num <= 0 || den <= 0 || bpm < 0.001) return 0; return std::lround (60.0 / bpm * num / den * kRate); }
+// [testerfix] LIVE SAMPLING input latency (tester 2026-12-21: "captures audio late, never a seamless loop"). A beat our
+// clock renders at output frame B is heard OUT frames later, played / looped back into LINE IN and reaches the
+// recorder IN frames after that: the take window must open at input frame B + OUT + IN, not at B. Before this, every
+// take started that round trip early, so the beat sat a few hundred frames into the take.
+//   OUT = periods x period: the main out's ALSA buffer, kept full (src/audio.c g_nper x g_period)
+//   IN  = the capture ring as primed: period + SUB_BLOCK frames (audio_capture_pull; SUB_BLOCK = min (period, 64))
+// NOT counted (so this is a LOWER bound): the capture / playback period phase (0..1 capture period, different at every
+// start: the two PCMs are not linked) and the converters' group delay (DAC + ADC, kCodecFrames, unmeasured = 0).
+// Undershoot leaves the onset that many frames into the take (the old error, smaller); overshoot would cut the attack
+// and put the next downbeat's onset at the take's end (a click at the loop point), so the bound errs low on purpose.
+// 64 x 2 = 128 + 128 = 256 frames (5.8 ms); 48 x 2 = 96 + 96 = 192; 32 x 3 = 96 + 64 = 160; 32 x 2 = 64 + 64 = 128.
+// UNVERIFIED on the unit: docs/HW_TEST_PLAN.md 12.18 TF1 measures the remainder (set kCodecFrames from it). Stock links
+// compensates anywhere else).
+constexpr int kCodecFrames = 0;
+// the ALSA period / periods as granted (Main sets them at audio open; 64 x 2 until then)
+inline int& outPeriod() { static int v = 64; return v; }
+inline int& outPeriods() { static int v = 2; return v; }
+inline int roundTripFrames (int period, int periods)
+{
+    period = period > 0 ? period : 64; periods = periods >= 2 ? periods : 2;
+    const int sub = period < 64 ? period : 64;
+    return periods * period + (period + sub) + kCodecFrames;
+}
 
 // stock's SOFT LIMITER (AmplifierBypass, position in the chain UNVERIFIED): ours = transparent below -6 dBFS, then a
 // tanh knee that never exceeds 1.0
@@ -76,6 +99,8 @@ public:
     void setPreroll (float* l, float* r, int cap) { if (pcap.load() == 0) { pl = l; pr = r; pcap.store (cap, std::memory_order_release); } }
     void setPrerollOn (bool on) { prerollOn.store (on); }
     void setBeatFrames (double f) { beatFrames.store (f); }        // the boundary length (0 = framesToBeat as given)
+    void setLatency (int f) { latency.store (f < 0 ? 0 : f > 4096 ? 4096 : f); }   // [testerfix] round trip, frames
+    int latencyFrames() const { return latency.load(); }
     void stop() { stopReq.store (true); }                // audio thread ends the take at its next block
     void reset() { if (st.load() == Done) st.store (Idle); }   // after the UI took the take
     void cancel() { stopReq.store (true); cancelReq.store (true); }
@@ -108,8 +133,16 @@ public:
                 {
                     const double bf = beatFrames.load (std::memory_order_relaxed);           // [sampling2] boundary
                     const double toB = bf > 0 ? std::fmod (framesToBeat, bf) : framesToBeat;
-                    if (delay < 0 && retro (toB)) { go = true; from = 0; }
-                    else if (delay < 0) delay = (long) std::ceil (toB);
+                    // [testerfix] the boundary's audio reaches the input `lat` frames after the boundary (roundTripFrames):
+                    // the take starts at input frame ceil (boundary + lat) of this block, in the ring when that is past
+                    const double lat = (double) latency.load (std::memory_order_relaxed);
+                    if (delay < 0)
+                    {
+                        const int r = retro (toB, lat);
+                        if (r == 1) { go = true; from = 0; }
+                        else if (r == 2) {}                                                    // delay set (this step, ahead)
+                        else delay = (long) std::ceil (toB + lat - 1e-9);                     // the next boundary
+                    }
                     if (! go && delay < nf) { go = true; from = (int) std::max (0L, delay); }
                     else if (! go) delay -= nf;
                 }
@@ -151,6 +184,7 @@ private:
     std::atomic<int> pcap { 0 };
     std::atomic<bool> prerollOn { false };
     std::atomic<double> beatFrames { 0.0 };
+    std::atomic<int> latency { 0 };                         // [testerfix] round trip (frames), 0 = none
     int pw = 0, pfill = 0;
     void ring (const float* l, const float* r, int nf)
     {
@@ -164,18 +198,23 @@ private:
         if (! playing || ! prerollOn.load (std::memory_order_relaxed)) { pfill = 0; return; }
         ring (l, r, nf);
     }
-    // a quantised take's first block while playing: in the first half of a beat and the ring holds the beat so far
-    // -> copy it as the take's start (n = frames since the beat) and record on from this block's first frame
-    bool retro (double framesToBeat)
+    // a quantised take's first block while playing: pressed in the first half of a step -> the take starts at that
+    // step's boundary. [testerfix] its audio is at input frame p = lat - since of this block: p <= 0 = already in the ring
+    // (copy the `back` frames as the take's start, record on from frame 0: returns 1); p > 0 = still to come (delay =
+    // ceil p: returns 2). 0 = second half / no ring: the caller queues the next boundary.
+    int retro (double framesToBeat, double lat)
     {
         const double bf = beatFrames.load (std::memory_order_relaxed);
         const int cap = pcap.load (std::memory_order_acquire);
-        if (bf <= 0 || cap <= 0 || ! prerollOn.load (std::memory_order_relaxed)) return false;
+        if (bf <= 0 || cap <= 0 || ! prerollOn.load (std::memory_order_relaxed)) return 0;
         double since = bf - framesToBeat;
         while (since >= bf) since -= bf;
         while (since < 0) since += bf;
-        const int back = (int) std::lround (since);
-        if (since > bf * 0.5 || back > pfill || back >= target) return false;
+        if (since > bf * 0.5) return 0;
+        const double p = lat - since;
+        if (p > 0.0) { delay = (long) std::ceil (p - 1e-9); return 2; }
+        const int back = (int) std::floor (-p + 1e-9);
+        if (back > pfill || back >= target) return 0;
         for (int i = 0; i < back; ++i)
         {
             int j = pw - back + i; if (j < 0) j += cap;
@@ -184,7 +223,7 @@ private:
             bl[i] = l; br[i] = r;
         }
         n.store (back, std::memory_order_relaxed);
-        return true;
+        return 1;
     }
     float* bl = nullptr; float* br = nullptr;
     int capacity = 0, target = 0, thr = kThrOff, startIndex = 0;

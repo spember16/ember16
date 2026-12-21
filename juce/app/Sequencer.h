@@ -1439,6 +1439,8 @@ public:
         int32_t* w = editStep (t, s);
         if (! seq::stepOn (w)) freshWords (t, s, w);                     // [testerfix] a new step is a clean step
         seq::stepSetOn (w, t, s);
+        if (seq::stepNoteless (w[2])) w[2] = seq::kNewFlags;            // [testerfix] a REC'd hit is a note: onto an old HALF /
+                                                                         // PARAM step it would stay silent (stock's REC word 2
         // velocity only when the track's AMP ENVELOPE VELOCITY switch (bVelocityEffective) is on, else "none"
         seq::paramSet (w, 4, velocityEffective (t) ? juce::jlimit (1, 127, (int) std::lround (velocity * 127.0f)) : seq::kNoLock);
         seq::paramSet (w, 10, off == 0 ? seq::kNoLock : juce::jlimit (-seq::kOffsetMax, seq::kOffsetMax, off));
