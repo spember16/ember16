@@ -17,7 +17,7 @@
 // Touches above the dock = the TRACK MENU block (tracks::trackMenuTouch: any tile opens its page, TRACK TYPE, BYPASS);
 // BACK (button or the back icon) returns to the TRACK MENU hub.
 // [touch] (docs/TOUCH_AUDIT.md) the PLAYBACK tile tapped again = the full PLAYBACK page (stock L_500): drag the S / E / L
-// handles (stock's region rules, pbd::), GRID SNAP, overview tap / drag, arrows, selector = zoom. The AMP graph's A / H /
+// handles (stock's region rules, pbd::), GRID SNAP, overview tap / drag, arrows, selector = zoom (around the S / E / L anchor), SHIFT + selector = amplitude zoom [vzoom]. The AMP graph's A / H /
 // R nodes drag like stock's L_600 handles (x only, the grab offset kept). With a step held, touch AND knobs 2-4 write
 // that step's lock (stock ids 1-3 PLAYBACK, 5-7 AMP) and the dock shows it in stock's record frame (p0631).
 #pragma once
@@ -37,8 +37,10 @@ extern "C" {
 #include "../../../src/utility.h"               // [touch2] the AMP SETTING popup (stock list-row look)
 }
 
+struct TouchTapTest;                                 // [touchtap] tools/touchtap_test.cpp reads the view / anchor
 class VoicePage final : public Page
 {
+    friend struct TouchTapTest;
 public:
     bool popupOpen() const override { return setOpen; }  // [uitweaks] a popup: no header BPM box (Shell)
     VoicePage (AppContext& c, int focus_) : Page (c), focus (focus_)
@@ -76,11 +78,12 @@ public:
             if (app.tm.plugin_track && focus != VP_LFO) { app.go (PageId::TrackMenu); return; }   // [plugintype] its own hub
             refresh(); repaintAll();
             // [integrate] a track without a sample keeps the page with the empty frame (stock scenes_pb_nosample.png)
-            dragWhat = 0;
+            dragWhat = 0;                                  // [vzoom] each track keeps its zoom anchor + amplitude zoom (stock)
         }
         if (graphOn && focus == VP_AMP && changedSinceGraph) { changedSinceGraph = false; repaintAll(); }   // [mod]
         const bool sh = app.held ("shift");                                    // [mod] SHIFT layer / held step locks
         const int hs = modui::heldStep (app.seq);
+        if (detailOn && sh != guideShift) { guideShift = sh; repaint ({ 750, 130, 50, 140 }); }   // [vzoom] the zoom guide
         if (focus != VP_PLAYBACK && (sh != lastShift || hs != lastHeld))
         { lastShift = sh; lastHeld = hs; refresh(); repaint ({ 0, 391, SCREEN_W, 89 }); changedSinceGraph = true; }   // [touch] graph: locks
         if (focus == VP_PLAYBACK && grainLayerWanted() != grainLayer)                         // [grain] SHIFT layer
@@ -240,10 +243,20 @@ public:
             }
             return;                                                                          // knobs wait (modal)
         }
-        if (detailOn && hasSample() && ps.enc_delta[6] != 0)                                  // [touch] zoom (stock: x2 per detent)
+        if (detailOn && hasSample() && ps.enc_delta[6] != 0 && app.held ("shift"))           // [vzoom] SHIFT: amplitude zoom
+        {   // stock (PLAYBACK selector turn: the SHIFT test, then a per-track index 0..4, one step a detent, as SAMPLING/EDIT)
+            auto& vz = pbVZoom[track() & 15];
+            vz = juce::jlimit (0, 4, vz + ps.enc_delta[6]);
+            logLine ("PLAYBACK amplitude zoom " + juce::String (vz));
+            repaintAll();
+        }
+        else if (detailOn && hasSample() && ps.enc_delta[6] != 0)                             // [touch] zoom (stock: x2 per detent)
         {
-            view.setZoom (view.zoom + (ps.enc_delta[6] > 0 ? 1 : -1) * std::abs (ps.enc_delta[6]), view.centre());
-            logLine ("PLAYBACK zoom " + juce::String (view.zoom));
+            // [touchtap] around the anchored handle (a tap on S / E / L, stock), else the window centre. SHIFT + turn is
+            // the amplitude zoom above (the GRAIN / WAVE SHIFT layer is knobs 1-6 only)
+            const double c = anchorTime();
+            view.setZoom (view.zoom + (ps.enc_delta[6] > 0 ? 1 : -1) * std::abs (ps.enc_delta[6]), c >= 0 ? c : view.centre());
+            logLine ("PLAYBACK zoom " + juce::String (view.zoom) + (c >= 0 ? juce::String (" around ") + (anc() == 1 ? "S" : anc() == 2 ? "E" : "L") : juce::String()));
             repaintAll();
         }
         if (focus == VP_PLAYBACK && grainLayerWanted())                                        // [grain] SHIFT layer
@@ -273,7 +286,7 @@ private:
     voicepage_model_t vm {};
     int lastTrack = -1;
     modui::Labels lab;                                   // [mod]
-    bool lastShift = false, dragging = false, changedSinceGraph = false;
+    bool lastShift = false, dragging = false, changedSinceGraph = false, guideShift = false;
     int lastHeld = -1;
 
     // [mod] the D/S node on the A-H-D-S-R graph: down near it grabs it, drag sets DECAY / SUSTAIN (1.63 dc_mouse)
@@ -505,6 +518,28 @@ private:
     std::unique_ptr<pbdetail_model_t> dm { new pbdetail_model_t() };
     pbd::View view;
     int dragWhat = 0;                       // 1 S, 2 E, 3 L, 4 the overview window, 0 none
+    // [touchtap] the zoom anchor (1 S, 2 E, 3 L, 0 none), stock (PLAYBACK view state per track, +0x48 in the
+    // when the track changes; cleared for the shown track when the page opens, when its sample changes, and L when
+    // LOOP goes off. [vzoom] the amplitude zoom index 0..4 per track (stock +0x8), reset when the sample changes.
+    int pbAnchorT[16] {}, pbVZoom[16] {};
+    const void* pbSample[16] {};
+    int& anc() { return pbAnchorT[track() & 15]; }
+    int ancOf() const { return pbAnchorT[track() & 15]; }
+    int pbAnchor() const { return ancOf(); }
+    // the anchored handle's time where it is drawn (REVERSE: S at the region end, E at its start), -1 = none
+    double anchorTime() const
+    {
+        const int pbAnchor = ancOf();
+        if (pbAnchor == 0 || app.project == nullptr || ! hasSample()) return -1;
+        const auto& tr = app.project->tracks[track()];
+        const juce::int64 frames = framesOf();
+        const auto rg = shownRegion();
+        const juce::int64 end = pbd::endOf (rg, frames);
+        if (pbAnchor == 1) return (double) (tr.reverse ? end : rg.start);
+        if (pbAnchor == 2) return (double) (tr.reverse ? rg.start : end);
+        if (! tr.loop) return -1;
+        return (double) (tr.reverse ? pbd::shownLoop (rg, frames) : rg.loopStart);
+    }
     float dragOff = 0;                      // finger x - handle x (handles) / window centre x (overview)
     juce::int64 gridF[PBD_MAX_GRID] {};
     int nGridF = 0;
@@ -551,7 +586,7 @@ private:
         // [integrate] stock opens the page without a sample too, with an empty waveform frame (emulator,
         // private/ref/stock_pages/scenes_pb_nosample.png); SET SLICE is reachable from it (scenes_setslice_nosample.png)
         if (hasSample()) view.reset (framesOf());
-        detailOn = true; dragWhat = 0; marks.clear();                                       // [grainpower]
+        detailOn = true; dragWhat = 0; anc() = 0; marks.clear();                                       // [grainpower]
         logLine ("TRACK MENU > PLAYBACK full page");
         repaintAll();
     }
@@ -597,7 +632,14 @@ private:
         m.ngrid = nGridF;
         for (int i = 0; i < nGridF; ++i) m.grid_x[i] = pbd::px (view.x ((double) gridF[i]));
         m.grid_snap = gridSnap ? 1 : 0; m.reverse = tr.reverse ? 1 : 0;
-        m.drag = dragWhat >= 1 && dragWhat <= 3 ? dragWhat : 0;
+        {   // [vzoom] a new sample: no anchor, amplitude x1 (stock resets both); LOOP off drops an L anchor (stock)
+            const int t = track() & 15;
+            const void* smp = tr.audio.raw (0);
+            if (pbSample[t] != smp) { pbSample[t] = smp; pbVZoom[t] = 0; pbAnchorT[t] = 0; }
+            if (pbAnchorT[t] == 3 && ! tr.loop) pbAnchorT[t] = 0;
+            m.vzoom = pbVZoom[t]; m.guide_v = app.held ("shift") ? 1 : 0;
+        }
+        m.drag = dragWhat >= 1 && dragWhat <= 3 ? dragWhat : anc();   // [touchtap] the anchor stays lit
         m.pressed = 0;                      // [touch2] the Shell draws stock's pressed look
         playXs (m.play_x, m.ov_play_x);                                                      // [pbplay]
     }
@@ -634,6 +676,7 @@ private:
         if (const int h = pbdetail_handle_at (dm.get(), x, y))
         {
             dragWhat = h;
+            anc() = anc() == h ? 0 : h;
             // reference = the line under the handle (S / E); L: its button edge, 1 px right of the line (stock: L
             // 344 -> 207574 vs ours 206434 with the line, emulator)
             const bool rv = app.project->tracks[track()].reverse;               // [tidy4] REVERSE: S right, E left

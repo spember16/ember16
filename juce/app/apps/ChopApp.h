@@ -250,6 +250,7 @@ public:
         {
             if (dragMoved && snapZero && doc.A) if (auto r = reader()) doc.move (doc.drag, chop::zeroCross (*r, doc.b[(size_t) doc.drag], doc.frames()));
             if (dragMoved) logLine ("chop: slice line " + juce::String (doc.drag + 1) + " moved to " + juce::String (doc.b[(size_t) doc.drag]));
+            else if (doc.drag < doc.count()) { doc.select (doc.drag); logLine ("chop: slice " + juce::String (doc.drag + 1) + " selected (zoom anchor)"); }   // [touchtap] a tap on a line = the zoom anchor
             doc.drag = -1; changed();
         }
         panning = false; scrolling = false;

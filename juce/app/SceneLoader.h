@@ -16,7 +16,7 @@
 // a non-live scene's samples are never in a voice's snapshot, and the live scene's are never evicted.
 //
 // MEMORY (sources; numbers for the 32 s limit, 44.1 kHz): the unit has MemTotal 1,016,612 kB (noturderek's live
-// snapshot 2026-10-13, sp16-research members/noturderek/notes/research/2026-10-13-toraiz-sp16-live-filesystem-snapshot.md);
+// filesystem snapshot of 2026-10-13 in the community research repo, thanks);
 // stock EP085_Main_R was 184 MB resident after ~20 min there. Pioneer: 256 slots share 256 MB of sample RAM. Ours
 // stores stereo float = 8 bytes per frame (+ 2 x that for an M.TMP sample's two bands): a 32 s sample is 11.3 MB
 // (33.9 MB with M.TMP); 256 MB = 760 s of stereo audio = 23.7 full-length samples; one scene at worst 16 x 11.3 = 181 MB.

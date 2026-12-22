@@ -21,6 +21,9 @@ public:
     virtual bool touch (int x, int y) { (void) x; (void) y; return false; }
     virtual bool touchDrag (int x, int y) { (void) x; (void) y; return false; }   // [mod] finger moved (after touch)
     virtual void touchUp() {}                                                      // [mod] finger lifted
+    // [touchtap] true = a touch landing at x, y skips the unit's tap slop and drag deadband (TouchCal.h tcal::Gesture):
+    // surfaces that must follow every pixel from the first one (the XY pad)
+    virtual bool touchFluid (int x, int y) { (void) x; (void) y; return false; }
     // [touch2] what a touch at x,y lands on (Shell, docs/TOUCH_AUDIT.md G1 / UTILITY TOUCH BUTTON RESPONSE):
     //   Down   (default) touch() runs on the down, then drags / up as before (tiles, handles, graphs, TAP, NUDGE)
     //   Button a stock IGuiButton: lit from the down until the lift (stock stays lit when slid off), touch(x, y) runs on

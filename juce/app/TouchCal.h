@@ -233,4 +233,71 @@ struct Filter
         return Move;
     }
 };
+
+// [touchtap] (2026-12-21; feed it EVERY frame's Filter event with Filter::at, tester report "faulty touchscreen: the cursor jumps", "the screen shakes") Filter's events
+// -> what the pages get. Filter (above, with its C twin ps_touch_feed in src/plat/panel_spidev_core.c) keeps every held
+// reading so drags never drop; that also passes the panel's jitter through: a still finger wobbled and a TAP arrived as
+// a tiny drag (SAMPLING/EDIT: the flag tap nudged S / E instead of only toggling the zoom anchor). This stage, in screen
+// pixels (calibrated), on the unit's touch path only (Shell: hwTouch; the emulator's X pointer is exact):
+//   - every Move point is the per-axis MEDIAN of the last 3 (one-frame wobble or spike gone, one event of lag);
+//   - SLOP: a touch is a tap until that point is more than kSlop px (either axis) from its down point; until then no
+//     Move goes out and Up reports the down point. Once past it, it is a drag and follows the finger directly;
+//   - SPEED-ADAPTIVE SMOOTHING while dragging (the "1 euro" idea): the shown point moves toward the median by a share
+//     of the gap, kMinShare for a small gap (jitter of a held finger: damped ~7x), the whole gap from kFollowPx up (a
+//     real drag: followed directly, no lag). A slow drag trails by ~3 px at most and catches up when it stops;
+//   - DEADBAND: a new point goes out only when it is >= kDeadband px (either axis) from the last one sent.
+// `fluid` (set by the page at Down, Page::touchFluid: the XY pad) skips the slop, smoothing and deadband; keeps the median.
+// Tuning: kSlop 6 = ~7 raw X / ~12 raw Y on the unit's calibration (0.83 / 0.52 px per raw); raise it if taps still
+// drag, lower it if small drags feel sticky. A held finger still shakes: lower kMinShare or raise kDeadband;
+// drags feel late: raise kMinShare / lower kFollowPx.
+struct Gesture
+{
+    static constexpr int kSlop = 6;                   // screen px: tap -> drag threshold
+    static constexpr int kDeadband = 3;               // screen px: held drag hysteresis
+    static constexpr float kMinShare = 0.15f;         // smoothing share of a small gap (jitter)
+    static constexpr float kFollowPx = 8.0f;          // a gap this large (px) is followed at once (a real drag)
+    float fx = 0, fy = 0;                             // the smoothed drag point
+    bool fluid = false;                               // set before feeding the Down's follow-ups (XY pad)
+    bool held = false, dragging = false;
+    Point down, at, h[3];
+    static int med (int a, int b, int c) { return std::max (std::min (a, b), std::min (std::max (a, b), c)); }
+    static bool beyond (Point a, Point b, int d) { return std::abs (a.x - b.x) > d || std::abs (a.y - b.y) > d; }
+    Filter::Event feed (Filter::Event e, Point p)
+    {
+        switch (e)
+        {
+            case Filter::Down:
+                held = true; dragging = false; down = at = p; h[0] = h[1] = h[2] = p;
+                return Filter::Down;
+            case Filter::None:                        // a held frame Filter did not pass on (same point, a skipped
+            case Filter::Move:                        // spike, one no-contact frame): the finger rests at p, so the
+            {                                         // smoothing keeps converging
+                if (! held) return Filter::None;
+                h[0] = h[1]; h[1] = h[2]; h[2] = p;
+                const Point m { med (h[0].x, h[1].x, h[2].x), med (h[0].y, h[1].y, h[2].y) };
+                if (fluid) { if (m.x == at.x && m.y == at.y) return Filter::None; at = m; return Filter::Move; }
+                if (! dragging)
+                {
+                    if (! beyond (m, down, kSlop)) return Filter::None;
+                    dragging = true; fx = (float) m.x; fy = (float) m.y;      // past the slop: jump to the finger
+                }
+                else
+                {
+                    auto step = [] (float& f, int target) { const float d = (float) target - f;
+                        f += d * std::min (1.0f, std::max (kMinShare, std::abs (d) / kFollowPx)); };
+                    step (fx, m.x); step (fy, m.y);
+                }
+                const Point q { (int) std::lround (fx), (int) std::lround (fy) };
+                if (! beyond (q, at, kDeadband - 1)) return Filter::None;
+                at = q;
+                return Filter::Move;
+            }
+            case Filter::Up:
+                if (! held) return Filter::None;
+                held = false;
+                return Filter::Up;                    // at = the down point (a tap) or the last point sent (a drag)
+        }
+        return Filter::None;
+    }
+};
 } // namespace tcal

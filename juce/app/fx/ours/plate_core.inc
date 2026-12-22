@@ -1,4 +1,4 @@
-/* [fxframe] OUR 1.62/1.63 insert REVERB DSP (djs_reverb.c from ~/Downloads/sp16_handoff, our own C code: Dattorro's published
+/* [fxframe] OUR 1.62/1.63 insert REVERB DSP (our djs_reverb.c from the handoff notes, our own C code: Dattorro's published
  * 1997 plate with our hardening; no Pioneer code). Included inside a C++ namespace by fx/ours/Reverb.h. Changes for the
  * app: the idle gate counts samples (LOW_BLOCKS*64) since the host hands 1..256-frame pieces; `stale` is never
  * incremented here (the app host keeps rendering a slot while it is committed, so the stale clear never fires).

@@ -94,6 +94,7 @@ public:
         }
         return y > 100 && y < 391;
     }
+    bool touchFluid (int x, int y) override { return inPad (x, y); }      // [touchtap] the pad follows from the first pixel
     bool touchDrag (int x, int y) override
     {
         if (! dragging) return false;

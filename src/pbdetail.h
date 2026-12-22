@@ -44,6 +44,9 @@ typedef struct {
     int pressed;                  /* left button held (1..4 = SET SLICE, SET SCALE, REVERSE, GRID SNAP), 0 none */
     int nosample;                 /* [integrate] no sample: only the empty frame (stock scenes_pb_nosample.png) */
     int play_x, ov_play_x;        /* [pbplay] playhead screen x (detail, overview); PBD_NO_PLAY = not playing */
+    int vzoom;                    /* [vzoom] detail amplitude zoom index 0..4: x1 .. x3, +0.5 a step (stock: SHIFT +
+                                     selector, kept per track, as SAMPLING/EDIT's); the overview is not scaled */
+    int guide_v;                  /* [vzoom] SHIFT held: the zoom guide shows the vertical arrows (p0357_guidev) */
 } pbdetail_model_t;
 #define PBD_NO_PLAY PH_NONE
 

@@ -1,4 +1,4 @@
-/* [fxframe] OUR 1.62/1.63 TAPE ECHO DSP (tape_echo.c from ~/Downloads/sp16_handoff, our own C code). Included inside a
+/* [fxframe] OUR 1.62/1.63 TAPE ECHO DSP (our tape_echo.c from the handoff notes, our own C code). Included inside a
  * C++ namespace by fx/ours/TapeEcho.h. Change for the app: the idle gate counts samples (LOW_BLOCKS*64). */
 /* tape_echo.c — TAPE ECHO insert effect for the SP-16 mod (our own DSP, no stock/DJS code).
  *

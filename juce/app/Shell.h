@@ -978,11 +978,15 @@ private:
             for (int i = 0; i < ps.n_touch; ++i)
             {
                 app.rawTouch = { ps.touch[i].x, ps.touch[i].y };
-                switch (touchFilter.feed (app.touchCal, ps.touch[i].x, ps.touch[i].y))
+                const auto fe = touchFilter.feed (app.touchCal, ps.touch[i].x, ps.touch[i].y);
+                const auto& g = touchGesture;                                  // [touchtap] median, tap slop, deadband
+                switch (touchGesture.feed (fe, touchFilter.at))
                 {
-                    case tcal::Filter::Down: pointerDown (touchFilter.at.x, touchFilter.at.y); break;
-                    case tcal::Filter::Move: pointerDrag (touchFilter.at.x, touchFilter.at.y); break;
-                    case tcal::Filter::Up:   pointerUp (touchFilter.at.x, touchFilter.at.y); break;
+                    case tcal::Filter::Down:
+                        touchGesture.fluid = current != nullptr && current->touchFluid (g.at.x, g.at.y);   // XY pad
+                        pointerDown (g.at.x, g.at.y); break;
+                    case tcal::Filter::Move: pointerDrag (g.at.x, g.at.y); break;
+                    case tcal::Filter::Up:   pointerUp (g.at.x, g.at.y); break;
                     default: break;
                 }
             }
@@ -1073,6 +1077,7 @@ private:
     sys::PowerButton power;
     int potSeen[3] {};
     tcal::Filter touchFilter;
+    tcal::Gesture touchGesture;                                 // [touchtap] TouchCal.h
     const bool hwTouch = ! sys::inEmulator();                 // the emulator delivers touches as X pointer events
     bool standingBy = false;
     const char* standbyWaiting = nullptr;
@@ -1191,6 +1196,16 @@ private:
             void requestStandby() override { if (app.havePanel) panel_request_standby (0x53544259u); }
             // [powerdown] holders of a filesystem (Standby.h): cwd off the sticks, scan by device, ours released
             void leaveDirs() override { if (::chdir ("/") != 0) logLine ("standby: chdir / failed"); }
+            // [cleanoff] the boot menu's runner keeps <folder>/bootmenu.log open for writing: on the eMMC that kept the whole drive
+            // writable at every POWER (unit log 2026-12-22: "remount read-only /mnt/emmc failed ... held by runner.sh"), so the power
+            // went away under an open file, which can leave a damaged FAT that Linux later locks read-only: "CANNOT SAVE
+            // PROJECT FILE". It moves its log to RAM when asked, as for USB STOP
+            void releaseMenuLog (const std::vector<std::string>& dirs) override
+            {
+                if (! bootmenu::active()) return;
+                const int r = bootmenu::releaseRunnerLog (dirs);
+                logLine (juce::String ("standby: boot menu log ") + (r > 0 ? "released" : r == 0 ? "NOT released in time" : "not released: an older boot image"));
+            }
             std::vector<standby::Holder> holders (const standby::Target& t) override
             {
                 struct stat st {};

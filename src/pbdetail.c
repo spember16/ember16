@@ -109,11 +109,11 @@ static void walk_detail(pbdetail_model_t *m, emit_fn emit, void *ectx)
     if (m->stereo) fill(emit, ectx, 147, 209, 596, 1, C083);                                     /* lane divider */
     if (m->wl) {                                                 /* [wavelook] */
         wl_lane_t L[2];
-        for (c = 0; c < n; c++) { L[c].y = y0[c] - PBD_LANE_Y0; L[c].h = h[c]; L[c].col = m->tdet[c]; L[c].gain = 1.0f; }
+        for (c = 0; c < n; c++) { L[c].y = y0[c] - PBD_LANE_Y0; L[c].h = h[c]; L[c].col = m->tdet[c]; L[c].gain = 1.0f + 0.5f * (float)clampi(m->vzoom, 0, 4); }   /* [vzoom] */
         m->wl(WLS_PB_DETAIL, PBD_X, PBD_LANE_Y0, PBD_W, 199, L, n, col, emit, ectx);
     } else
     for (c = 0; c < n; c++) {                                                                     /* waveform */
-        const float mid = y0[c] + h[c] * 0.5f, half = h[c] * 0.5f;
+        const float mid = y0[c] + h[c] * 0.5f, half = h[c] * 0.5f * (1.0f + 0.5f * (float)clampi(m->vzoom, 0, 4));   /* [vzoom] */
         for (x = 0; x < PBD_W; x++) {
             int a, b;
             if (!m->dhas[x]) continue;
@@ -263,7 +263,7 @@ void pbdetail_walk(pbdetail_model_t *m, emit_fn emit, void *ectx)
         walk_overview(m, emit, ectx);
     }
     pic(emit, ectx, "p0360_guidebase2", 754, 138);                                                /* zoom guide */
-    pic(emit, ectx, "p0358_guideh", 766, 172);
+    pic(emit, ectx, m->guide_v ? "p0357_guidev" : "p0358_guideh", 766, 172);                         /* [vzoom] SHIFT: vertical */
 }
 
 static int in(int x, int y, int bx, int by, int bw, int bh) { return sp16_in(x, y, bx, by, bw, bh); }   /* [touch2] records the rect */

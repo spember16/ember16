@@ -259,6 +259,8 @@ struct Ops                                                   // (virtuals, not s
     virtual void requestStandby() = 0;
     // [powerdown] before the remounts: leave the sticks (chdir "/"); per target: who holds it, release ours, wait
     virtual void leaveDirs() {}
+    // [cleanoff] the boot menu's own log is open on one of these: let it go (while our log still works)
+    virtual void releaseMenuLog (const std::vector<std::string>&) {}
     virtual std::vector<Holder> holders (const Target&) { return {}; }
     virtual int releaseOwnHolders (const std::vector<Holder>&) { return 0; }
     virtual void pauseMs (int) {}
@@ -304,6 +306,7 @@ inline int run (Ops& o)
     for (auto& t : targets) list += " " + t.dir;
     o.log ("standby: read-only next:" + (list.empty() ? std::string (" (none)") : list) + "; closing the log");
     o.leaveDirs();                                                // [powerdown] cwd off the sticks
+    { std::vector<std::string> dirs; for (auto& t : targets) dirs.push_back (t.dir); o.releaseMenuLog (dirs); }   // [cleanoff] while we can still log
     const bool closed = o.closeLog();
     auto note = [&] (const std::string& s) { if (closed) o.lateNote (s); else o.log (s); };
     o.syncAll();
