@@ -1,4 +1,4 @@
-# SP-16 shared boot contract (draft 0.2, 2026-12-17)
+# SP-16 shared boot contract (draft 0.4, 2026-12-22)
 
 What a boot menu does and what an app can rely on, so that any SP-16 app (EMBER16, SP16:LIVE, DriftOS) works with any
 menu that follows it. MUST, SHOULD and MAY are used as in RFC 2119. Changes since 0.1 are listed at the end; what is
@@ -154,6 +154,23 @@ Environment given to the app:
 | `BOOTMENU_APP_DIR` | the app folder |
 | `BOOTMENU_STICK` | the session folder |
 | `HOME` | the app's data folder |
+| `BOOTMENU_STANDBY_READY` | the path of a file that does not exist yet, in RAM (5.1). Empty or not set: the menu cannot switch the unit off |
+
+### 5.1 Switching the unit off (POWER, auto standby)
+An app MAY do the whole power-off itself (EMBER16 does). An app that does not can hand it to the menu. This is the
+handoff the community boot menu 1.3.0 has and DriftOS uses, taken over as it is, so such an app works with any menu:
+
+1. The menu sets `BOOTMENU_STANDBY_READY` to a fresh absolute path in RAM for every start.
+2. On POWER the app saves everything and checks each write. If that worked it creates that file, **empty**, stops the
+   sound and exits with status **76**. If a write failed it creates nothing and stays on.
+3. The menu needs **both** the empty file and the status. With only one of them the unit MUST stay on and the menu says why.
+4. The menu undoes the app's binds, ends what still holds the drives, syncs, and makes the internal drive and the stick
+   read-only (or unmounts them). If one cannot be closed the unit MUST stay on: everything writable again, and a message.
+5. Only then the menu asks the front panel to cut the power (hard mute first, then the standby bit).
+
+The community menu's `BOOTMENU_STANDBY_KEEP_TIMER` (a receipt that is not empty) is an option of that menu. A menu that
+does not have it MUST NOT set it and MUST treat a receipt with content as not valid.
+POWER pressed in the menu itself SHOULD do steps 4 and 5. The button's bit is active-low: read the released level first.
 
 ## 6. Starting a 6.12 app (`kernel=6.12`)
 
@@ -286,6 +303,9 @@ Decided in 0.2:
 
 Still open:
 1. **Switching between 6.12 apps without a restart** (6.6, later).
+
+## Changes since 0.2
+- 5.1: the power-off handoff (`BOOTMENU_STANDBY_READY`, status 76), and POWER in the menu. (0.3 = the menu on 6.12.)
 
 ## Changes since 0.1
 - 1.1 also forbids raw eMMC writes; files on the eMMC FAT volume are allowed.
