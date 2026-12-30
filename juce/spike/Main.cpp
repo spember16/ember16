@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // sp16-app JUCE 9 spike: can JUCE 9 run on the SP-16 software stack at all?
 // One borderless 800x480 window: a skin picture loaded from the unit, one line of the unit's own font (decker.ttf),
 // a log line the emulator exports ("[sp16-mod] ..."), and a touch log. No GL here: the emulator has no GPU.

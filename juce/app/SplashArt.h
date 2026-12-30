@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // [splash] the EMBER16 wordmark (303 x 66, straight alpha PNG), rendered on the Mac from Barlow Condensed Bold
 // (SIL Open Font License 1.1, The Barlow Project Authors): a picture of text, no font is shipped. Bone #EEEAE3 + ember
 // #E8622C (docs: Ember16 brand book). Regenerate: magick label:EMBER / label:16, pointsize 92, +append -trim.

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // [mixout] MIXER > OUTPUT SETTING (PageId::OutputSetting). Stock 1.60 (emulator, private/ref/stock_pages/mixout/
 // u_output.png, o_assign.png, o_cue.png, o_a7.png): LS_L_264 = 16 strips with the OUT ASSIGN on top ("--" = the master),
 // P dial, fader, meter; ASSIGN MODE box (list M+6ch / 8ch) and HP CUE box (list Master 3-4 5-6 7-8 3 4 5 6 7 8 in
@@ -28,6 +30,7 @@ public:
     using Page::Page;
     const char* title() const override { return "OUTPUT SETTING"; }
 
+    void treeEdited() override { if (pop.pop_open == 0) { const bool v = volEdit; enter(); volEdit = v; } repaintAll(); }   // [pushpage]
     void enter() override
     {
         mixer_model_default (&mm, &app.model);
@@ -40,7 +43,7 @@ public:
                 mm.midi[t] = trackmix::isMidi (app, t) ? 1 : 0;                                  // [mixermotion] lane PAN = wire
             }
         mm.headphones = (int) mixtree::root (app).getProperty ("headphoneVolume", 127);
-        mm.master = (int) mixtree::root (app).getProperty ("masterVolume", 100);
+        mm.master = tracks::masterVolume (app); mm.master_max = tracks::masterVolumeMax (app);   // [masterpage] in effect
         mm.assign_8ch = eight() ? 1 : 0;
         cueText = cueName (tracks::routing (app).getProperty ("headphoneOutCh", "CueMaster").toString());
         mm.hp_cue = cueText.toRawUTF8();
@@ -120,9 +123,8 @@ public:
         if (const int d = ps.enc_fast[3]) { mm.headphones = juce::jlimit (0, 127, mm.headphones + d); mixtree::setHeadphones (app, mm.headphones); ch = true; }
         if (const int d = ps.enc_fast[5])
         {
-            mm.master = juce::jlimit (0, 127, mm.master + d);
-            mixtree::root (app).setProperty ("masterVolume", mm.master, nullptr);
-            tracks::pushMaster (app);
+            tracks::nudgeMasterVolume (app, d);                          // [masterpage] stops at 0 dB while MASTER is ON
+            mm.master = tracks::masterVolume (app); mm.master_max = tracks::masterVolumeMax (app);
             ch = true;
         }
         if (ch) { updateDock(); repaintAll(); }
@@ -189,33 +191,38 @@ public:
 
     void tick() override
     {
+        if (sp16_offscreen) { if (md.update (app)) { updateDock(); repaint ({ 0, 391, SCREEN_W, 89 }); } return; }   // [pushpage]
         const double now = juce::Time::getMillisecondCounterHiRes();
-        if (now - lastMeter < 16.0) return;
+        if (now - lastMeter < tracks::kMeterMs) return;                   // [optui] 30 a second, as HOME (was 50)
         if (const uint32_t ch = strips.poll (app, mm, 2))                     // [mixermotion] only the strips that changed
             for (int t = 0; t < 16; ++t) if (ch >> t & 1u) repaint ({ MIX_STRIP_X0 + t * MIX_STRIP_W, MIX_STRIP_Y, MIX_STRIP_W, MIX_STRIP_H });
         if (md.update (app)) { updateDock(); repaint ({ 0, 391, SCREEN_W, 89 }); }
         const float dt = (float) juce::jmin (0.1, (now - lastMeter) / 1000.0);
-        bool moved = tracks::stepMasterMeter (app, lastMeter);
+        // [optui] each meter repaints the rows that changed (it was: all of 136,105 650x285 when anything moved half a pixel)
+        if (const auto mr = tracks::stepMasterMeter (app, lastMeter); ! mr.isEmpty()) repaint (mr);
+        tracks::MeterRows hr;
         float hp[2];
         app.engine.bus().takePhonesPeaks (hp[0], hp[1]);
         for (int c = 0; c < 2; ++c)
         {
-            const float b0 = mm.hp_meter[c];
+            const float b0 = mm.hp_meter[c], p0 = mm.hp_peak[c];
             meter_step (&mm.hp_meter[c], &mm.hp_peak[c], hp[c] > 1.0e-6f ? meter_px (20000.0f * std::log10 (hp[c])) : 0.0f, dt);
-            if (std::abs (mm.hp_meter[c] - b0) >= 0.5f) moved = true;
+            hr.add (b0, p0, mm.hp_meter[c], mm.hp_peak[c], 238);
         }
+        if (const auto r = hr.rect (701, 15, 378); ! r.isEmpty()) repaint (r);
         for (int t = 0; t < 16; ++t)
         {
             float pk[2];
             app.engine.takeTrackPeaks (t, pk[0], pk[1]);
+            tracks::MeterRows rows;
             for (int c = 0; c < 2; ++c)
             {
-                const float b0 = mm.meter[t][c];
+                const float b0 = mm.meter[t][c], p0 = mm.peak[t][c];
                 meter_step (&mm.meter[t][c], &mm.peak[t][c], mixer_meter_px (pk[c]), dt);
-                if (std::abs (mm.meter[t][c] - b0) >= 0.5f) moved = true;
+                rows.add (b0, p0, mm.meter[t][c], mm.peak[t][c], MIX_METER_H);
             }
+            if (const auto r = rows.rect (MIX_STRIP_X0 + t * MIX_STRIP_W + 10, 13, MIX_STRIP_Y + 250); ! r.isEmpty()) repaint (r);
         }
-        if (moved) repaint ({ 136, 105, 650, 285 });
     }
 
 private:

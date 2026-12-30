@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // Step sequencer core: plain C++ (no JUCE), shared by the engine (audio thread) and the Mac tests.
 //
 //  - StepData = 38 words (152 bytes): word 0 = track index (-127 = empty step), word 1 = step position (-126 empty),
@@ -63,7 +65,7 @@ struct Euclid
     }
 };
 constexpr int kEuclidAccent = 127, kEuclidSoft = 90, kEuclidGhost = 40;   // velocity of accented / other (ACCENT > 0) / ghost hits
-constexpr int kRollCount = 3, kRollSpeed = 6;                             // a roll = 3 hits at 1/32T (kRetrigSpeeds index)
+constexpr int kRollCount = 3, kRollSpeed = 1;                             // a roll = 3 hits at 1/32T (kRetrigSpeeds index)
 constexpr int kRollChance16[6] = { 0, 2, 4, 5, 8, 16 };                   // ROLL OFF, 1 IN 8, 1 IN 4, 1 IN 3, 1 IN 2, ALL
 constexpr const char* kRollNames[6] = { "OFF", "1 IN 8", "1 IN 4", "1 IN 3", "1 IN 2", "ALL" };
 // hit at step i of n (0 <= i < n) for k hits turned right by r: the even spread starting on step 0 (E(3,8) = x..x..x.)
@@ -187,6 +189,60 @@ inline bool genRolls (const Euclid& e, int cycle, int i)
     h ^= h >> 15; h *= 2246822519u; h ^= h >> 13;
     return (int) (h & 15u) < kRollChance16[e.roll];
 }
+// ---- [eucsq] THE EUCLIDEAN SQUEEZE (ours; docs/EUCLID_SQUEEZE.md) ------------------------------------------------
+// A second euclidean cycle beside the hits of a generated track, felt like an accent: it moves one parameter (the drum's
+// SQUEEZE, a pitch, a filter ...). Its own HITS / STEPS / ROTATE run on the track's step grid from the start (free of the
+// track's loop, so 5 in 16 against 3 in 7 keeps turning); every one of its hits takes the WALK one level on. The level
+// is a plain function of the grid index, so the same place in the song always gives the same level. A STRONG hit of the
+// track puts the parameter there BEFORE it sounds; ghosts, rests and rolls leave it where it is.
+// Stored per pattern per track in one 64-bit word (sp16appMove): bits 0..6 HITS (0 = off), 7..13 STEPS, 14..20 ROTATE,
+// 21..23 WALK, 24..31 AMOUNT (-100..100, signed), 32..47 destination + 1 (0 = AUTO); 0 = never used.
+enum Walk { kWalkOnOff = 0, kWalkTalk, kWalkUp, kWalkDown, kWalkZigzag, kWalkRandom, kNumWalks };
+constexpr const char* kWalkNames[kNumWalks] = { "ON/OFF", "TALK", "UP", "DOWN", "ZIGZAG", "RANDOM" };
+constexpr int kMoveMaxSteps = 64;
+constexpr float kGhostTop = 50.0f / 127.0f;               // a hit at or below this velocity is a ghost (as captureRhythm)
+struct Move
+{
+    uint8_t hits = 0, steps = 0, rotate = 0, walk = 0;
+    int8_t amount = 0;
+    int16_t dest = -1;                                    // mod::Dest id, -1 = AUTO
+    uint16_t seed = 0;                                    // RANDOM: the generator's SEED (filled for the player)
+    bool on() const { return hits > 0 && steps > 0 && amount != 0; }
+    static Move first() { Move m; m.hits = 3; m.steps = 7; m.walk = kWalkTalk; m.amount = 100; return m; }
+    static Move unpack (uint64_t v, int seed = 0)
+    {
+        Move m;
+        m.steps = (uint8_t) std::min ((int) (v >> 7 & 0x7f), kMoveMaxSteps);
+        m.hits = (uint8_t) std::min ((int) (v & 0x7f), (int) m.steps);
+        m.rotate = (uint8_t) (m.steps > 0 ? (int) (v >> 14 & 0x7f) % m.steps : 0);
+        m.walk = (uint8_t) ((v >> 21 & 7) % kNumWalks);
+        m.amount = (int8_t) std::max (-100, std::min (100, (int) (int8_t) (uint8_t) (v >> 24 & 0xff)));
+        m.dest = (int16_t) ((int) (v >> 32 & 0xffff) - 1);
+        m.seed = (uint16_t) seed;
+        return m;
+    }
+    uint64_t pack() const
+    {
+        if (steps == 0) return 0;
+        return (uint64_t) (hits & 0x7f) | (uint64_t) (steps & 0x7f) << 7 | (uint64_t) (rotate & 0x7f) << 14 | (uint64_t) (walk & 7) << 21
+               | (uint64_t) (uint8_t) amount << 24 | (uint64_t) (uint16_t) (dest + 1) << 32;
+    }
+};
+// the level (0..1 of AMOUNT) the walk is on at grid index k of the track (k counts from its start)
+inline float moveLevel (const Move& m, long k)
+{
+    if (! m.on() || k < 0) return 0.0f;
+    if (m.walk == kWalkOnOff) return euclidHit (m.hits, m.steps, m.rotate, (int) (k % m.steps)) ? 1.0f : 0.0f;
+    long c = k / m.steps * m.hits - 1;                                       // the walk's hits up to and with k, less one
+    for (int i = 0, n = (int) (k % m.steps); i <= n; ++i) c += euclidHit (m.hits, m.steps, m.rotate, i);
+    if (c < 0) return 0.0f;                                                   // (turned by ROTATE: at rest until its first hit)
+    static constexpr float shape[4][5] = { { 0.0f, 0.42f, 0.70f, 0.42f, 0.85f }, { 0.0f, 0.25f, 0.5f, 0.75f, 1.0f },
+                                           { 1.0f, 0.75f, 0.5f, 0.25f, 0.0f }, { 0.0f, 1.0f, 0.25f, 0.75f, 0.5f } };
+    if (m.walk < kWalkRandom) return shape[m.walk - 1][c % 5];
+    uint32_t h = (uint32_t) m.seed * 2654435761u ^ (uint32_t) c * 2246822519u;
+    h ^= h >> 15; h *= 2246822519u; h ^= h >> 13;
+    return (float) (h % 5u) * 0.25f;
+}
 // [polylong] LONG PATTERNS: a pattern holds up to kMaxSteps = 256 steps (16 bars). Steps 0..63 (bars 1-4) live in stock's
 // StepData blob (PatternWords, kStockSteps per track: the layout stock reads and writes); steps 64..255 in our own block
 // (ExtWords, allocated per used pattern in 4-bar pieces, ~150 KB each).
@@ -260,6 +316,97 @@ constexpr int kCcLaneId = 0xff;
 constexpr int32_t kCcLaneBase = 0x10000000;           // = midi::kCcLaneBase (MidiCore.h)
 inline int32_t ccLaneEncode (int32_t v) { return v == kNoLock ? kNoLock : kCcLaneBase + v; }
 inline bool isCcLane (int32_t x) { return x >= kCcLaneBase - 0x200000 && x < kCcLaneBase + 0x200000; }
+// [plugnotes] PLUGIN track note steps (ours, docs/PLUGINS.md section 2b). A PLUGIN track is a SAMPLE track to stock
+// note words (0x80 NOTE, 0x81..0x83 intervals) there would play as PITCH cents and START / LOOP / LENGTH samples. So a
+// PLUGIN note step keeps its root as a real PITCH lock (id 0, cents over the track's PITCH: root = 60 + cents / 100, the
+// key the old PLUGIN steps already played), its velocity as the stock 7-bit VELOCITY (id 4) and its OFFSET (id 10), and
+// our extras in words stock never reads on a sample track (ids 0x13..0x15: no stock reader, memory note
+// sp16-stepdata-layout), tagged with id bytes of our own. Each holds 22 bits (never the empty pattern -0x8000):
+//   id 0x13, tag 0xD3: the note-step marker + NOTE2..4 intervals (bits 0-20, 7 bits each, +64, 0 = OFF, -63..+63),
+//                      bit 21 = the CH lock (the channels below apply; none = the track's CHANNEL, sp16xPluginCh)
+//   id 0x14, tag 0xD4: bits 0-11 LENGTH in quarter steps (0 = the track's NOTE LENGTH), 12-15 / 16-19 the CLAP channel
+//                      of note 1 / 2, 20-21 the low half of FINE
+//   id 0x15, tag 0xD5: bits 0-11 velocity 1..4095 (12-bit, the plug-in's float; 0 = id 4's 7-bit value), 12-15 / 16-19
+//                      the channel of note 3 / 4, 20-21 the high half of FINE
+// FINE = -8..7 sixteenths of an OFFSET unit (1/192 beat): with OFFSET, a captured note replays within ~4 samples at 120.
+// A step without the marker is an old PLUGIN step and plays exactly as before (key 60 + its PITCH, one step / HOLD).
+constexpr int kPlugIvId = 0x13, kPlugLenId = 0x14, kPlugVelId = 0x15;
+constexpr int kPlugIvTag = 0xC0 | kPlugIvId, kPlugLenTag = 0xC0 | kPlugLenId, kPlugVelTag = 0xC0 | kPlugVelId;
+inline int32_t plugIvPack (const int8_t iv[3], bool chLock = false)
+{
+    uint32_t v = 0;
+    for (int k = 0; k < 3; ++k) v |= (uint32_t) ((iv[k] < -63 ? -63 : iv[k] > 63 ? 63 : iv[k]) + 64) << (7 * k);   // never 0: not the empty pattern
+    if (chLock) v |= 1u << 21;
+    return (int32_t) (v << 10) >> 10;
+}
+inline void plugIvUnpack (int32_t v, int8_t iv[3]) { for (int k = 0; k < 3; ++k) iv[k] = (int8_t) ((int) (((uint32_t) v >> (7 * k)) & 127u) - 64); }
+inline bool plugNoteStep (const int32_t* w) { return (w[3 + kPlugIvId] & 0xff) == kPlugIvTag && wordValue (w[3 + kPlugIvId]) != kNoLock; }
+// a PLUGIN note step's extras, as one value
+struct PlugStep
+{
+    bool note = false;
+    int8_t iv[3] { 0, 0, 0 };
+    int lenQ = 0;                         // 0 = the track's NOTE LENGTH
+    uint8_t ch[4] { 0, 0, 0, 0 };          // CLAP channel per note (root first, then NOTE2..4), used with chLock
+    bool chLock = false;                  // the step's CH lock: else every note plays on the track's CHANNEL
+    int vel12 = 0;                        // 0 = none (the 7-bit VELOCITY lock)
+    int fine = 0;                         // -8..7 sixteenths of an OFFSET unit
+    bool extras() const { return lenQ != 0 || ch[0] || ch[1] || ch[2] || ch[3] || vel12 != 0 || fine != 0; }
+};
+constexpr int32_t kPlugWordMask = 0x3fffff;
+// from the decoded values (wordValue / StepParams::lock) of ids 0x13..0x15; has = which words carry our tags (bits 0..2)
+inline PlugStep plugFrom (int32_t iv, int32_t len, int32_t vel, unsigned has)
+{
+    PlugStep p;
+    p.note = (has & 1u) != 0 && iv != kNoLock;
+    if (! p.note) return p;
+    plugIvUnpack (iv, p.iv);
+    p.chLock = ((uint32_t) iv >> 21 & 1u) != 0;
+    int f = 0;
+    if ((has & 2u) && len != kNoLock)
+    {
+        const uint32_t x = (uint32_t) len & kPlugWordMask;
+        p.lenQ = (int) (x & 0xfffu); p.ch[0] = (uint8_t) (x >> 12 & 15u); p.ch[1] = (uint8_t) (x >> 16 & 15u); f |= (int) (x >> 20 & 3u);
+    }
+    if ((has & 4u) && vel != kNoLock)
+    {
+        const uint32_t x = (uint32_t) vel & kPlugWordMask;
+        p.vel12 = (int) (x & 0xfffu); p.ch[2] = (uint8_t) (x >> 12 & 15u); p.ch[3] = (uint8_t) (x >> 16 & 15u); f |= (int) (x >> 20 & 3u) << 2;
+    }
+    p.fine = f >= 8 ? f - 16 : f;
+    return p;
+}
+inline unsigned plugTags (const int32_t* w)
+{
+    return ((w[3 + kPlugIvId] & 0xff) == kPlugIvTag ? 1u : 0u) | ((w[3 + kPlugLenId] & 0xff) == kPlugLenTag ? 2u : 0u) | ((w[3 + kPlugVelId] & 0xff) == kPlugVelTag ? 4u : 0u);
+}
+inline PlugStep plugRead (const int32_t* w)
+{
+    return plugFrom (wordValue (w[3 + kPlugIvId]), wordValue (w[3 + kPlugLenId]), wordValue (w[3 + kPlugVelId]), plugTags (w));
+}
+inline int32_t plugSigned (uint32_t x) { return (int32_t) (x << 10) >> 10; }          // 22-bit field -> signed value
+// writes the marker word always, the other two only when they hold something (an unused one is emptied, its id kept)
+inline void plugWriteWords (int32_t* w, const PlugStep& p)
+{
+    auto put = [w] (int id, int tag, int32_t v) { w[3 + id] = (int32_t) (((uint32_t) w[3 + id] & 0xc0000000u) | (((uint32_t) v & 0x3fffffu) << 8) | (uint32_t) tag); };
+    auto clear = [w] (int id) { w[3 + id] = (int32_t) (((uint32_t) w[3 + id] & 0xc0000000u) | (((uint32_t) kNoLock & 0x3fffffu) << 8) | (uint32_t) id); };
+    put (kPlugIvId, kPlugIvTag, plugIvPack (p.iv, p.chLock));
+    const uint32_t f = (uint32_t) (p.fine < -8 ? -8 : p.fine > 7 ? 7 : p.fine) & 15u;
+    const uint32_t len = (uint32_t) (p.lenQ < 0 ? 0 : p.lenQ > 4095 ? 4095 : p.lenQ);
+    const uint32_t a = len | (uint32_t) (p.ch[0] & 15) << 12 | (uint32_t) (p.ch[1] & 15) << 16 | (f & 3u) << 20;
+    const uint32_t vl = (uint32_t) (p.vel12 < 0 ? 0 : p.vel12 > 4095 ? 4095 : p.vel12);
+    const uint32_t b = vl | (uint32_t) (p.ch[2] & 15) << 12 | (uint32_t) (p.ch[3] & 15) << 16 | (f >> 2) << 20;
+    // a value equal to the empty pattern would read as "no word": only possible with LENGTH 0 + channel 8 / 15 + FINE 3
+    // (velocity 0 likewise); then the length / velocity field takes 1 / its 7-bit value instead
+    const uint32_t empty = (uint32_t) kNoLock & 0x3fffffu;
+    if (a != 0) put (kPlugLenId, kPlugLenTag, plugSigned (a == empty ? a | 1u : a)); else clear (kPlugLenId);
+    if (b != 0) put (kPlugVelId, kPlugVelTag, plugSigned (b == empty ? b | 1u : b)); else clear (kPlugVelId);
+}
+inline int32_t plugLen (const int32_t* w) { const auto p = plugRead (w); return p.note && p.lenQ > 0 ? p.lenQ : kNoLock; }
+// root note <-> PITCH lock cents (trackCents = the track's own PITCH, PlaybackData pitchCent)
+inline int plugRootOf (int32_t pitchLock, int trackCents) { return pitchLock == kNoLock ? 60 : 60 + (int) std::lround ((pitchLock - trackCents) / 100.0); }
+inline int32_t plugPitchOf (int root, int trackCents) { return trackCents + (root - 60) * 100; }
+
 inline void stepInit (int32_t* w)
 {
     w[0] = kEmptyTrack; w[1] = kEmptyPos; w[2] = kNewFlags;
@@ -272,11 +419,20 @@ inline void stepSetOn (int32_t* w, int track, int pos) { w[0] = track; w[1] = po
 inline bool stepNoteless (int32_t flags) { return flags != 0 && (flags & 4) == 0; }
 inline void stepSetOff (int32_t* w) { w[0] = kEmptyTrack; w[1] = kEmptyPos; }
 
-// UNVERIFIED (emulator check: hold a step on TRACK MENU > SEQUENCE and turn knob 3 through every value).
+// RETRIGGER SPD ([stockrates] stock 1.60, docs/STOCK_RATES.md): a step lock (id 0xc) and MIDI CC 56 hold an index into
+// fraction, so it never depended on the order. EMBER16 before 2.0 had another order (kOldRetrigSpeeds, RateFix.h); two of
+// its lengths stock does not have: entries 9 and 10 here, kept for old projects only (the knob does not reach them). A lock
+// on one is saved as stock's nearest entry (0) + PatternData sp16xRetrigLocks (Sequencer.h).
 struct RetrigSpeed { const char* name; int perBeat, beats; };
-constexpr RetrigSpeed kRetrigSpeeds[9] = { { "1/8", 2, 1 }, { "1/16", 4, 1 }, { "1/32", 8, 1 }, { "1/64", 16, 1 },
-                                           { "1/8T", 3, 1 }, { "1/16T", 6, 1 }, { "1/32T", 12, 1 }, { "1/64T", 24, 1 },
-                                           { "1/128", 32, 1 } };
+constexpr int kRetrigStock = 9, kRetrigAll = 11;
+constexpr RetrigSpeed kRetrigSpeeds[kRetrigAll] = { { "1/64", 16, 1 }, { "1/32T", 12, 1 }, { "1/32", 8, 1 }, { "1/16T", 6, 1 },
+                                                    { "1/16", 4, 1 }, { "1/8T", 3, 1 }, { "1/8", 2, 1 }, { "1/4T", 3, 2 }, { "1/4", 1, 1 },
+                                                    { "1/64T", 24, 1 }, { "1/128", 32, 1 } };
+inline int retrigStep (int i, int d)                    // the knob: stock's entries; from 1/64T or 1/128 right = 1/64
+{
+    if (i >= kRetrigStock) return d > 0 ? std::min (d - 1, kRetrigStock - 1) : i;
+    return std::max (0, std::min (kRetrigStock - 1, i + d));
+}
 // 16:16 fraction as stock stores it (retriggerSpeed, padQuantizeUnit): low half / high half = hits per beat.
 inline double fractionBeats (int32_t f)
 {
@@ -363,12 +519,14 @@ struct StepParams
     uint32_t modeBits;                                    // [locks] lock end modes (lockModeShift: 2 bits per word, 0 = STEP)
     int8_t mixLock[3];                                    // [midimixer] MIDI track MIXER locks VOLUME / PAN / SEND (wire 0..127, -1 none)
     uint8_t mixLatch;                                     // [midimixer] bit k: that lock is LATCH
+    uint8_t plugNote;                                     // [plugnotes] bits 0..2: our words 0x13 / 0x14 / 0x15 (SeqCore plugTags)
 };
 
 struct StepPlay
 {
     bool on;
     int16_t offset;                                       // OFFSET units (kOffsetBeats)
+    int8_t fine;                                          // [plugnotes] + sixteenths of an OFFSET unit (PLUGIN note steps)
     int16_t retrigCount;                                  // total hits, >= 1
     int8_t prob;                                          // [pads] 1.61 probability / condition (PadCore.h), 0 = always
     double retrigBeats;                                   // interval between hits
@@ -382,6 +540,7 @@ struct TrackPlay
     bool mute = false;
     int startStep = 0;                                    // [polylong] the track's loop = steps start .. start + length - 1
     bool mfxOff = false;                                  // [freeze] per-pattern MIDI FX OFF: this pattern's steps skip the chain
+    Move move;                                            // [eucsq] its euclidean squeeze (default: none)
 };
 
 // [scenecut] what takes effect together with a queued pattern, at its hand-over frame (Engine.h SceneHandover: the
@@ -450,13 +609,15 @@ inline void decodeTrack (const int32_t* words /* n * kWords */, const TrackSeqDe
         p.offset = (int16_t) (off == kNoLock ? d.offset : off);
         p.retrigCount = (int16_t) (cnt == kNoLock ? d.retrigCount : cnt < 1 ? 1 : cnt);
         double rb = spd == kNoLock ? fractionBeats (d.retrigSpeed)
-                  : spd >= 0 && spd < 9 ? (double) kRetrigSpeeds[spd].beats / kRetrigSpeeds[spd].perBeat : 0.125;
+                  : spd >= 0 && spd < ((w[3 + 0xc] & 0xff) == 0xc ? kRetrigAll : kRetrigStock) ? (double) kRetrigSpeeds[spd].beats / kRetrigSpeeds[spd].perBeat : 0.125;
         p.retrigBeats = rb > 0.0 ? rb : 0.125;
         p.prob = (int8_t) pads::probEffective (paramGet (w, 0x16), d.prob);      // [pads] word 25
         for (int i = 0; i < kParamIds; ++i) p.params.lock[i] = (w[3 + i] & 0xff) == (kPosHiTag | i) ? kNoLock : paramGet (w, i);   // [pcm] our hi parts are no locks
         p.params.flags = w[2];
         p.params.modeBits = 0;                                                            // [locks] filled by the sequencer
         p.params.mixLock[0] = p.params.mixLock[1] = p.params.mixLock[2] = -1; p.params.mixLatch = 0;   // [midimixer] filled by the sequencer
+        p.params.plugNote = (uint8_t) plugTags (w);                                     // [plugnotes]
+        p.fine = (int8_t) ((p.params.plugNote & 1u) ? plugRead (w).fine : 0);               // [plugnotes] FINE: sub-OFFSET time
         for (int i = 0; i < 12; ++i)                                                      // [fxframe]
             p.params.fxLane[i] = (w[26 + i] & 0xff) == kCcLaneId ? ccLaneEncode (wordValue (w[26 + i])) : wordValue (w[26 + i]);   // [midicc34]
         // passes id 4 to the voice). No value = 127.
@@ -520,7 +681,8 @@ inline double trackSwingBeats (const TrackGrid& g, int ticksPerStep, long k, dou
 // [merge] probPct = the step's percentage probability (1.61 10..90 %, 100 = none): rolled by the engine together with
 // the LFO PROBABILITY (mod::Bus::stepGate). retrig = a repeat of the step before it (follows that step's roll).
 // [patmute] fresh = collected after this block's pattern hand-over (Clock::adoptAt): it plays with the new pattern's mutes
-struct Event { int track; int sampleOffset; const StepParams* params; int probPct = 100; bool retrig = false; bool fresh = false; int step = -1; };   // [quantfx3] step index
+// [eucsq] level = where the track's euclidean squeeze stands at this step (0..1; 0 on a track without one)
+struct Event { int track; int sampleOffset; const StepParams* params; int probPct = 100; bool retrig = false; bool fresh = false; int step = -1; const Move* move = nullptr; float level = 0.0f; };   // [quantfx3] step index
 
 class Clock
 {
@@ -661,7 +823,16 @@ public:
     // The step track t is on now (its own length, rate, start and the pattern's RESET, from the one master position).
     int trackStep (const PatternSnap& p, int t) const { return trackStepAt (abs - phaseRef, p.track[t], p.length, p.resetSteps); }
 
+    // [striprows] touch strip USER rows SEQUENCE > RETRIGGER CNT / SPD on track t (-1 none), for the steps that fire while the
+    // strip is touched; count 0 / speed -1 = the step's own. Audio thread, before advance().
+    void stripRetrig (int t, int count, int spd)
+    {
+        stripTrack = count > 0 || spd >= 0 ? t : -1; stripCount = count;
+        stripBeats = spd >= 0 && spd < kRetrigStock ? (double) kRetrigSpeeds[spd].beats / kRetrigSpeeds[spd].perBeat : 0.0;
+    }
+
 private:
+    int stripTrack = -1, stripCount = 0; double stripBeats = 0.0;           // [striprows]
     double abs = 0.0;                                     // master position (beats since start / last jump)
     double passStart = 0.0;                               // where the current pass of the pattern began
     double phaseRef = 0.0;                                // where every track's step 0 is (start, jump, pattern change)
@@ -698,10 +869,10 @@ private:
                 if (! sp.on || tr.mute) continue;
                 const double grid = phaseRef + (double) k * stepBeats;
                 double rel = grid - passStart;                       // swing follows the pass (stock: pattern time)
-                double at = grid + swingBeats (rel, swing) + sp.offset * kOffsetBeats;
+                double at = grid + swingBeats (rel, swing) + (sp.offset + sp.fine / 16.0) * kOffsetBeats;   // [plugnotes] + FINE
                 if (trackShift[t] != 0.0) at += trackShift[t];                // [midifx]
                 if (at < b0 || at >= b1) continue;
-                fire (t, sp, at, b0, sampleBase, spb, ev, ne, r, s);
+                fire (t, sp, at, b0, sampleBase, spb, ev, ne, r, s, tr.move, k);
             }
             }
             else
@@ -718,10 +889,10 @@ private:
                     const StepPlay& sp = p->step[t][s];
                     if (! sp.on || tr.mute) continue;
                     const double grid = phaseRef + gt;
-                    double at = grid + trackSwingBeats (g, tr.ticksPerStep, k, grid - passStart, swing) + sp.offset * kOffsetBeats;
+                    double at = grid + trackSwingBeats (g, tr.ticksPerStep, k, grid - passStart, swing) + (sp.offset + sp.fine / 16.0) * kOffsetBeats;
                     if (trackShift[t] != 0.0) at += trackShift[t];            // [midifx]
                     if (at < b0 || at >= b1) continue;
-                    fire (t, sp, at, b0, sampleBase, spb, ev, ne, r, s);
+                    fire (t, sp, at, b0, sampleBase, spb, ev, ne, r, s, tr.move, g.local (k));
                 }
             }
             while (r.left > 0 && r.next < b1)
@@ -733,15 +904,17 @@ private:
         return ne;
     }
 
-    void fire (int t, const StepPlay& sp, double at, double b0, double sampleBase, double spb, Event* ev, int& ne, Retrig& r, int step = -1)
+    void fire (int t, const StepPlay& sp, double at, double b0, double sampleBase, double spb, Event* ev, int& ne, Retrig& r, int step, const Move& mv, long k)
     {
         // [pads] trig conditions (1ST, !1S, A:B) gate here; [merge] percentages go to the engine (one roll with
         // the LFO PROBABILITY, mod::Bus::stepGate)
         const int pc = sp.prob >= 1 && sp.prob <= 7 ? pads::kProbPct[sp.prob - 1] : 100;
         if (pc == 100 && sp.prob != 0 && ! pads::probFires (sp.prob, loops - passBase, rng.next())) return;
-        if (ne < kMaxEvents) ev[ne++] = { t, sampleAt (at, b0, sampleBase, spb), &sp.params, pc, false, false, step };
-        r.left = stepNoteless (sp.params.flags) ? 0 : sp.retrigCount - 1;
-        r.interval = sp.retrigBeats; r.next = at + sp.retrigBeats; r.params = &sp.params;
+        if (ne < kMaxEvents) ev[ne++] = { t, sampleAt (at, b0, sampleBase, spb), &sp.params, pc, false, false, step, mv.on() ? &mv : nullptr, moveLevel (mv, k) };   // [eucsq]
+        const bool sr = t == stripTrack;                                    // [striprows] the touch strip's RETRIGGER rows win
+        const double rb = sr && stripBeats > 0.0 ? stripBeats : sp.retrigBeats;
+        r.left = stepNoteless (sp.params.flags) ? 0 : (sr && stripCount > 0 ? stripCount : (int) sp.retrigCount) - 1;
+        r.interval = rb; r.next = at + rb; r.params = &sp.params;
     }
 
     static int sampleAt (double at, double b0, double sampleBase, double spb)
@@ -767,12 +940,12 @@ struct Handoff
     std::atomic<T*> retired[N] {};
     // UI: returns a snapshot that was never taken (replaced before the audio thread saw it), or nullptr
     T* publish (T* p) { return slot.exchange (p); }
-    T* take() { return slot.exchange (nullptr); }                    // audio
+    T* take() { return slot.load (std::memory_order_relaxed) == nullptr ? nullptr : slot.exchange (nullptr); }   // audio ([optaudio] a plain read while nothing came)
     bool retire (T* p)                                               // audio; false = ring full (caller keeps it)
     {
         for (auto& r : retired) { T* e = nullptr; if (r.compare_exchange_strong (e, p)) return true; }
         return false;
     }
-    template <typename F> void drain (F free) { for (auto& r : retired) if (T* p = r.exchange (nullptr)) free (p); }   // UI
+    template <typename F> void drain (F free) { for (auto& r : retired) if (r.load (std::memory_order_relaxed) != nullptr) if (T* p = r.exchange (nullptr)) free (p); }   // UI
 };
 }

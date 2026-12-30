@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="52" height="96" viewBox="0 0 52 96">
+  <g fill="none" stroke="{{fg}}" stroke-width="1.4" stroke-linecap="round"><path d="M17 36 V66 M26 36 V66 M35 36 V66"/></g>
+  <g fill="{{fg}}"><rect x="13.5" y="52" width="7" height="3.4" rx="1.2"/><rect x="22.5" y="42" width="7" height="3.4" rx="1.2"/><rect x="31.5" y="57" width="7" height="3.4" rx="1.2"/>
+  <rect x="12" y="72" width="28" height="2" rx="1"/><rect x="12" y="77" width="28" height="2" rx="1" fill-opacity="0.5"/></g>
+</svg>

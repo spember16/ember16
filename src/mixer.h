@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+/* Copyright (C) 2026 the EMBER16 authors */
 /* MIXER page (stock LS_L_260 + strips LS_L_261, private/ref/stock_pages/icon_mixer.png): 16 channel strips (S send /
  * P pan dials, fader marker, level meter, track number, selected strip framed), ANALOG FILTER SETTING, FX SETTING
  * MODE / TYPE, OUTPUT SETTING, SEND and MASTER meters; dock VOLUME PAN SEND AMOUNT | HEADPHONES SEND MASTER. */
@@ -18,6 +20,7 @@ typedef struct {
     float meter[16][2], peak[16][2];  /* strip meters in pixels 0..189, L R */
     float send_meter[2], send_peak[2];/* SEND bus meter 0..238 (no send bus yet: stays 0) */
     int master, headphones, sendvol;  /* ProjectData masterVolume / headphoneVolume / sendTrackVolume 0..127 */
+    int master_max;                   /* [masterpage] 127, or 100 (0 dB) while the MASTER chain is ON: the knob shows MAX there */
     int filter;                       /* ANALOG FILTER SETTING: -1 MASTER, 0..15 TRACK n */
     int fx_mode;                      /* FX SETTING MODE: 0 SEND, 1 MASTER */
     int fx_type;                      /* FX SETTING TYPE: index into p1311_none .. p1329_trans */
@@ -50,6 +53,7 @@ typedef struct {
 
 void mixer_model_default(mixer_model_t *m, home_model_t *home);
 void mixer_update_dock(mixer_model_t *m);           /* knob[] from the selected strip and the master values */
+const image_t *mixer_meter_picture(int theme);         /* [optui] the strip meters', theme 0..2 (as home_meter_picture) */
 void mixer_walk(mixer_model_t *m, emit_fn emit, void *ectx);
 int mixer_strip_at(int x, int y);                   /* touch -> strip 0..15, -1 */
 int mixer_hit_filter(int x, int y), mixer_hit_fx(int x, int y), mixer_hit_output(int x, int y);

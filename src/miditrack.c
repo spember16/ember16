@@ -1,9 +1,13 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+/* Copyright (C) 2026 the EMBER16 authors */
 /* [tracktypes] MIDI / TORAIZ AS-1 track pages (see miditrack.h). Places from stock LS_L_650 (full CC page); the number
  * popups follow the stock screens tt_bank2 / tt_prog2 (box 110,105 580x269, title bar 36 px, value boxes 192x96,
  * CANCEL / OK 188x50) - drawn here, the popup's own layout file was not identified (UNVERIFIED pixel match). */
 #include <stdio.h>
 #include <string.h>
 #include <math.h>
+#define PM_BASE 64                                           /* [optui] partmemo.h: the numbers of this file's questions */
+#include "partmemo.h"
 #include "sp16.h"
 #include "miditrack.h"
 #include "project.h"
@@ -30,8 +34,7 @@ static void text(emit_fn emit, void *ectx, const char *s, int x, int base, int w
     emit(ectx, &o);
 }
 /* [midicc34] MIDI CC3 / CC4 (ours: stock has CC1 / CC2 pictures only), drawn as fxpage.c draws FX3: the dock tab =
- * p0526_headcc2 with its "CC2" text (x 26..50, as the FX tabs) painted over by the tab's own background texture copied
- * from 24 px further left, then "CC3" / "CC4" as text in the picture's grey; breadcrumb = TRACK MENU (off) + joint +
+ * p0526_headcc2 with its "CC2" text painted over by the tab's own flat fill (cc_tab_blank), then "CC3" / "CC4" as text in the picture's grey; breadcrumb = TRACK MENU (off) + joint +
  * "MIDI CC3" as text in p0076_titlemidicc2_on's grey. */
 static void blit(emit_fn emit, void *ectx, const image_t *im, int x, int y)
 {
@@ -53,15 +56,21 @@ static const image_t *cc_tab_blank(void)
 {
     static image_t im;
     static uint32_t px[160 * 16];
+    static unsigned gen;                                /* [assetsday] rebuilt on a live set change */
     const image_t *src;
-    int x, y;
-    if (im.px) return &im;
+    int x, y, had = im.px != NULL;
+    if (im.px && gen == skin_generation()) return &im;
+    gen = skin_generation(); im.px = NULL;
     src = skin_picture("p0526_headcc2");
     if (!src || src->w < 60 || src->w > 160 || src->h > 16) return NULL;
     memcpy(px, src->px, (size_t)src->w * src->h * sizeof *px);
+    /* [uxleft] our tab is a flat fill: each row's text-free left column over the whole text run (x 2 .. 129; the slope
+     * starts at 143), as fxpage.c head_fx3_tab. The old 24 px copy (x 26 .. 49 from x 2 .. 25) missed our "CC2" (drawn
+     * from x 22): the PLUGIN page's empty tab showed two stray "<" marks, MOD / XY / CHORDS / CC tabs a "C" edge. */
     for (y = 0; y < src->h; y++)
-        for (x = 26; x < 50; x++) px[y * src->w + x] = src->px[y * src->w + x - 24];
+        for (x = 2; x < 130 && x < src->w; x++) px[y * src->w + x] = src->px[y * src->w + 1];
     im.w = src->w; im.h = src->h; im.px = px;
+    if (had) skin_image_dirty(&im);
     return &im;
 }
 void midi_walk_cc_tab(int page, emit_fn emit, void *ectx)
@@ -76,8 +85,9 @@ void midi_walk_cc_tab(int page, emit_fn emit, void *ectx)
 void midi_walk_dock_tab(const char *s, emit_fn emit, void *ectx)
 {
     draw_op_t o;
+    if (!s || !s[0]) return;                            /* [uxleft] no text (PLUGIN page, none chosen): no tab, as the FX
+                                                         * dock with NONE (stock tm_fx1.png: an empty dock) */
     blit(emit, ectx, cc_tab_blank(), 0, 391);
-    if (!s || !s[0]) return;
     memset(&o, 0, sizeof o);
     o.kind = OP_TEXT; o.text = s; o.x = 26; o.y = 391 + 11; o.w = 108; o.h = 10; o.clip_y = 391;
     o.size = 11; o.xscale = 100; o.argb = 0xff84868cu; o.ellipsis = 1;
@@ -100,13 +110,16 @@ static const int PX[6] = {18, 148, 278, 408, 538, 668};
  * of the box's sides */
 #define CCF_XSCALE 73
 #define CCF_TEXT 0xffcbd0dbu
-static void ccf_text(emit_fn emit, void *ectx, const char *s, int x, int base, int w)
+/* [uxleft] the CC NAME lines are CAPS (UI_STYLE 3, user 2026-12-20): at 22 px "CONTROLLERS" / "OSCILLATOR 2" ran
+ * past the 86 px box, so the names use 18 px (cap height ~ stock's 22 px lower-case ascenders), the "CC #n" line stays 22 */
+#define CCF_NAME_SIZE 18
+static void ccf_text(emit_fn emit, void *ectx, const char *s, int x, int base, int w, int size)
 {
     draw_op_t o;
     if (!s || !s[0]) return;
     memset(&o, 0, sizeof o);
     o.kind = OP_TEXT; o.text = s; o.x = x; o.y = base; o.w = w; o.h = 24; o.clip_y = base - 20;
-    o.size = 22; o.xscale = CCF_XSCALE; o.align = 1; o.argb = CCF_TEXT; o.ellipsis = 1;
+    o.size = size; o.xscale = CCF_XSCALE; o.align = 1; o.argb = CCF_TEXT; o.ellipsis = 1;
     emit(ectx, &o);
 }
 
@@ -114,40 +127,41 @@ static void decide650(void *vctx, const char *path, const part_t *p, choice_t *c
 {
     midicc_model_t *m = ((walk_ctx *)vctx)->m;
     const char *k = p->key;
-    if (strstr(path, "/ref_1_L_100/")) {
+    if (PM_HAS(path, "/ref_1_L_100/")) {
         home_decide(m->home, path, p, ch);
-        if (strstr(k, "_title") && !strstr(k, "titlebase") && !strstr(k, "titlehome")) ch->show = 0;
-        if (strstr(k, "f_1_p0051_titlejoint")) ch->show = 1;
+        if (PM_HAS(k, "_title") && !PM_HAS(k, "titlebase") && !PM_HAS(k, "titlehome")) ch->show = 0;
+        if (PM_HAS(k, "f_1_p0051_titlejoint")) ch->show = 1;
         return;
     }
-    if (strstr(path, "/ref_1_L_110_1/")) {
+    if (PM_HAS(path, "/ref_1_L_110_1/")) {
         home_decide(m->home, path, p, ch);
-        if (p->x >= 486 || strstr(k, "p0202_projecticon") || !strcmp(k, "bt_1_p0001_genbtn")) ch->show = 0;
+        if (p->x >= 486 || PM_HAS(k, "p0202_projecticon") || !strcmp(k, "bt_1_p0001_genbtn")) ch->show = 0;
         return;
     }
-    if (strstr(path, "/ref_1_L_113/")) {
+    if (PM_HAS(path, "/ref_1_L_113/")) {
         const int t = m->home->selected;
         if (p->kind == P_TEXT) {
             static char b[24];
             if (m->midi_ch > 0) snprintf(b, sizeof b, "MIDI CH.%d", m->midi_ch); else snprintf(b, sizeof b, "MIDI CH.OFF");
+            if (m->route[0]) snprintf(b, sizeof b, "%s", m->route);          /* [multitrack] */
             /* [uipolish] stock tt_cc1_full / mt_setscale: ink x 558, y 56..70, grey 206,211,222 (was 4 px left, 1 px high, white) */
             ch->text = b; ch->text_size = PJ_TEXT_SIZE; ch->text_xscale = PJ_TEXT_XSCALE; ch->text_base = 19; ch->text_inset = 4;
             ch->text_color = 0xffced3deu;
             return;
         }
-        if (strstr(k, "p0223_padno1")) { static char n[24]; snprintf(n, sizeof n, "p%04d_padno%d", 223 + t, t + 1); ch->pic = n; return; }
-        if (strstr(k, "p0222_padindicator") || strstr(k, "p0221_trackframe")) { ch->tint = m->home->track[t].color; return; }
+        if (PM_HAS(k, "p0223_padno1")) { static char n[24]; snprintf(n, sizeof n, "p%04d_padno%d", 223 + t, t + 1); ch->pic = n; return; }
+        if (PM_HAS(k, "p0222_padindicator") || PM_HAS(k, "p0221_trackframe")) { ch->tint = m->home->track[t].color; return; }
         return;
     }
-    if (strstr(path, "/ref_1_L_120/")) { ch->show = 0; return; }
+    if (PM_HAS(path, "/ref_1_L_120/")) { ch->show = 0; return; }
     if (p->kind == P_REF) return;
     if (p->kind == P_TEXT || p->kind == P_DF) { ch->show = 0; return; }
     /* CC2 has its own PARAMETER1 / 2 boxes (p5171 / p5172 + parambase 5 / 6 + bt_11 / 12); CC1 frames them (df c004) */
-    if (m->page == 1 && (strstr(k, "p5171_") || strstr(k, "p5172_") || (strstr(k, "parambase") && p->index >= 5)
+    if (m->page == 1 && (PM_HAS(k, "p5171_") || PM_HAS(k, "p5172_") || (PM_HAS(k, "parambase") && p->index >= 5)
                          || !strcmp(k, "bt_11_p0001_genbtn") || !strcmp(k, "bt_12_p0001_genbtn"))) { ch->show = 0; return; }
     /* [check2] CC2..CC4 keep p5301 / p5302 (PARAMETER1 / 2): the skin has no p5171_parameter1 / p5172_parameter2 pictures,
        and stock 1.60 draws both labels on its CC2 full page (private/ref/stock_pages/check2_cc2_full.png) */
-    if (strstr(k, "p0021_indicator")) { ch->state = m->active[p->index - 1] ? "on" : "off"; return; }
+    if (PM_HAS(k, "p0021_indicator")) { ch->state = m->active[p->index - 1] ? "on" : "off"; return; }
 }
 
 void midicc_walk(midicc_model_t *m, emit_fn emit, void *ectx)
@@ -166,8 +180,8 @@ void midicc_walk(midicc_model_t *m, emit_fn emit, void *ectx)
     home_walk_header(m->home, emit, ectx);
     for (i = 0; i < 6; i++) {
         const int cx = PX[i] + 8 + 6;                          /* [uipolish] the box 98 px inside, 6 px clear each side */
-        ccf_text(emit, ectx, m->top[i], cx, 179, 86);
-        for (l = 0; l < 3; l++) ccf_text(emit, ectx, m->name[i][l], cx, 231 + 26 * l, 86);
+        ccf_text(emit, ectx, m->top[i], cx, 179, 86, 22);
+        for (l = 0; l < 3; l++) ccf_text(emit, ectx, m->name[i][l], cx, 231 + 26 * l, 86, CCF_NAME_SIZE);
     }
 }
 
@@ -315,9 +329,9 @@ static const char *wpic(int n, int small)
 }
 static void decide640(void *vctx, const char *path, const part_t *p, choice_t *ch)
 {
-    if (strstr(path, "/ref_1_L_1")) { decide650(vctx, path, p, ch); return; }
+    if (PM_HAS(path, "/ref_1_L_1")) { decide650(vctx, path, p, ch); return; }
     if (p->kind == P_REF) return;
-    if (!strstr(p->key, "p0144_") && !strstr(p->key, "_scalenum")) ch->show = 0;
+    if (!PM_HAS(p->key, "p0144_") && !PM_HAS(p->key, "_scalenum")) ch->show = 0;
 }
 /* stock S12: NOTE = the track colour, NOTE2..4 = colour / 2 + (60, 80, 80) (red 231,52,41 -> 176,106,100), 0 = unlit */
 static uint32_t kcol(const midikbd_model_t *m, int n, uint32_t hi)
@@ -415,3 +429,4 @@ int midikbd_low_at(int x)
     const int i = (x - 51) / 10;
     return i < 7 ? 0 : i >= 63 ? 96 : wnote(i - 7);
 }
+PM_CHECK(PM_WORDS * 32);                                              /* [optui] */

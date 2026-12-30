@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+/* Copyright (C) 2026 the EMBER16 authors */
 /* [fxframe] FX pages (stock 1.60 look, skin-drawn):
  *  - the TRACK MENU with an FX tile focused + that slot's parameters in the dock (stock: first tap on FX1/FX2,
  *    private/ref/stock_pages/tm_fx1.png = FX1 NONE: empty dock);
@@ -41,11 +43,39 @@ typedef struct {
 #define FXCURVE_H 88
 #define FXCURVE_DB 24.0f          /* +-24 dB from top to bottom */
 #define FXCURVE_N (FXCURVE_W - 2) /* one value per inner column, 20 Hz .. 20 kHz (log) */
+/* [fxpic] the big picture (docs/FX_PICTURES_PLAN.md, UI_STYLE 0): one graph over the whole panel, drawn as an OP_MESH; no knob
+ * pictures (the dock's bars show the positions), the page's buttons in a flat title row. m->big = 1 on the pages that have it */
+#define FXBIG_X 18
+#define FXBIG_Y 146
+#define FXBIG_W 764
+#define FXBIG_H 230
+#define FXBIG_N 191               /* curve points, 20 Hz .. 20 kHz (log), ~4 px apart */
+#define FXBIG_ROW 110             /* the title row's buttons: y, height */
+#define FXBIG_RH 32
+#define FXSPEC_DB 72.0f           /* spec 0..1 in dB (fx/SpecTap.h) */
+#define FXSPEC_N 128              /* the sound behind the curve: columns, 20 Hz .. 20 kHz (log) */
+enum { PIC_NONE, PIC_ROOM, PIC_HALL, PIC_TAPE, PIC_TREM, PIC_PAN, PIC_CHORUS, PIC_FLANGER, PIC_PHASER, PIC_RING,
+       PIC_WAH, PIC_DIST, PIC_SAT, PIC_LOFI, PIC_IMAGER, PIC_COMP, PIC_GLUE, PIC_LIMIT, PIC_MAXI, PIC_TRANS, PIC_DUCK,
+       PIC_OWN /* [rings-fx] a loaded effect's own canvas, drawn by the app (pages/PicScreen.h) over the empty box */ };   /* [fxpic] REVERB, DELAY, TAPE ECHO .. */
+#define FXDYN_N 110               /* the compressors' columns: 27 ms each, 3 s (fx/DynTap.h) */
+#define PIC_HITS 8                /* the track's last hits a picture follows */
+#define FXEQ_MAX 5                /* [eqtouch] draggable band handles on 2 BAND EQ (2), PARAMETRIC EQ (4), CHANNEL EQ (5) */
+#define FXEQ_PAD 10               /* [eqtouch] inner edge padding so the 21x21 hot ring stays inside the curve box */
+
+typedef struct {
+    float freq_norm;              /* 0..1 (20 Hz .. 20 kHz log, matching curve columns; cut OFF slightly beyond edge) */
+    float gain_db;                /* handle vertical level in dB (band gain + output offset; 0 for 2 BAND EQ LPF / HPF) */
+    int has_gain;                 /* 1 = gain adjustable on Y, 0 = frequency-only (LPF / HPF / cuts) */
+    int active;                   /* 1 = active / on the shown knob layer (dimmed when 0) */
+    char tag[4];                  /* short badge inside the handle ("1".."4", "LC", "L", "M", "H", "HC"); "" = "1"+idx */
+} fxeq_band_t;
 
 /* [fxstock2] stock's on-page controls (in the area under the title, knobs unchanged):
  *  FXCTL_EQ   2 BAND EQ (LS_L_612): BAND1 TYPE / BAND2 TYPE boxes -> list popups
  *  FXCTL_MMF  MULTI MODE FILTER (LS_L_613_1): TYPE box + SLOPE 12dB/Oct | 24dB/Oct pair
- *  FXCTL_LOFI LO-FI (firmware-built page, measured): FILTER TYPE box + PRE | POST pair + bracket to knobs 4-5
+ *  FXCTL_LOFI LO-FI (firmware-built page, measured): FILTER TYPE box + PRE | POST pair + bracket to knobs 4-5;
+ *             [lofidust] TEXTURE box (ours) at the right edge under SELECT FX, box2_text its value; the response
+ *             picture between the bracket's legs
  *  FXCTL_COMP COMPRESSOR (LS_L_615_1): PEAK | RMS pair, SOFT KNEE, IN / GR / OUT meters (knob pictures 4-5 hidden)
  *  FXCTL_DUCK DUCKER (LS_L_614): SYNC, SOURCE box, SOURCE TRIGGER lamp, envelope graph (no knob pictures)
  *  FXCTL_LIM  [unitfix3] LIMITER (ours): the COMPRESSOR's IN / GR / OUT meters at knobs 4-5, no buttons; thr_db = where
@@ -81,7 +111,29 @@ typedef struct {
     int curve_on;                 /* [fxvis] curve_db is valid: draw the response picture */
     int curve_x, curve_w;         /* [fxstock2] its box (0 = the default FXCURVE_X / FXCURVE_W); curve_n columns used */
     int curve_n;
+    int curve_top, curve_ht;      /* [lofidust] its top / height (0 = FXCURVE_Y / FXCURVE_H) */
     float curve_db[FXCURVE_N];
+    int big;                      /* [fxpic] the big picture; curve_n = FXBIG_N points */
+    float curve_hi, curve_lo;     /* [fxpic] dB at its top / bottom (both 0 = +-FXCURVE_DB) */
+    float band_db[FXEQ_MAX][FXBIG_N];   /* [fxpic] each band alone (its coloured area) */
+    int pic;                      /* [fxpic] PIC_*: a picture instead of a graph on the big page (its handles are eq_band[], freq_norm = their value 0..1) */
+    float pic_a[12];              /* its values 0..1, in parameter order (the live ones while modulated) */
+    float pic_t;                  /* its time in s (DELAY / TAPE ECHO: TIME as it sounds, SYNC at the tempo) */
+    float pic_t2, pic_trig;       /* DUCKER: pic_t = ATTACK, pic_t2 = RELEASE in s; the age of the last trigger (s, < 0 none) */
+    float pic_env;                /* AUTO WAH: how far the sound has pushed it, 0..1 */
+    int pic_curve;                /* LO-FI: its filter is on (curve_db) */
+    float dyn_in[FXDYN_N], dyn_gr[FXDYN_N], dyn_out[FXDYN_N], dyn_now[3];   /* dB, oldest first; the meters (in, gain reduction <= 0, out) */
+    int dyn_init;                 /* the columns are set (0 in a fresh model: 0 dB everywhere) */
+    int dyn_live;                 /* one of the columns is not silent */
+    float pic_ph;                 /* the LFO in cycles since the picture opened (whole ones counted) */
+    int pic_sync; double pic_bpm; /* how its handle reads the time */
+    float pic_hit_t[PIC_HITS], pic_hit_lv[PIC_HITS];   /* the last hits, newest first: age in s, level 0..1 (0 = none) */
+    int spec_on;                  /* [fxpic] spec is valid: the slot's input, 0..1 per column */
+    float spec[FXSPEC_N];
+    int eq_nbands;                /* [eqtouch] 0 = none; 2 (2 BAND EQ), 4 (PARAMETRIC EQ), or 5 (CHANNEL EQ) handles */
+    fxeq_band_t eq_band[FXEQ_MAX];
+    int eq_drag;                  /* [eqtouch] 0 = none, 1..eq_nbands = band being dragged (drawn hot) */
+    char eq_drag_text[40];        /* [eqtouch] live readout inside the curve box while dragging */
     /* [fxstock2] stock's page controls */
     int ctl;                      /* FXCTL_* */
     const char *box1, *box2;      /* value pictures in the boxes (p5602_lpf, p5801_track3 ..), NULL = text */
@@ -142,16 +194,29 @@ typedef struct {
 /* [modvis] screen boxes the live parts repaint: knob k of the full page, dock bar k, the curve / LFO box, the meters,
  * the DUCKER graph (x, y, w, h) */
 void fxpage_knob_box(const fxpage_model_t *m, int k, int r[4]);
+void fxpage_knob_full_box(int k, int r[4]);   /* [eqtouch] full knob + center marker + lock/shift dots */
 void fxpage_dockbar_box(int k, int r[4]);
+void fxpage_dock_cell_box(int k, int r[4]);   /* [eqtouch] one dock cell (label, record frame, value, tags, bar) */
 void fxpage_curve_box(const fxpage_model_t *m, int r[4]);
+void fxpage_eq_pos(const fxpage_model_t *m, float freq_norm, float gain_db, float *x, float *y);
+void fxpage_eq_from_pos(const fxpage_model_t *m, float x, float y, float *freq_norm, float *gain_db);
+/* [fxpic] the same for handle b of the shown picture (a graph: fxpage_eq_pos / _from_pos) */
+void fxpage_h_pos(const fxpage_model_t *m, int b, float freq_norm, float gain_db, float *x, float *y);
+void fxpage_h_from_pos(const fxpage_model_t *m, int b, float x, float y, float *freq_norm, float *gain_db);
+int fxpage_pic_lit(const fxpage_model_t *m);   /* [fxpic] something in the picture still moves (hits not faded yet) */
+void fxpage_eq_handles(const fxpage_model_t *m, float hx[FXEQ_MAX], float hy[FXEQ_MAX]);
+int fxpage_eq_hit(const fxpage_model_t *m, int x, int y);
 int fxpage_hit_busmode(int x, int y);     /* [mixout] 0 none, 1 MASTER, 2 SEND (bus page radio) */
 
 float fxcurve_hz(int i);          /* [fxvis] frequency of curve column i (0 .. FXCURVE_N - 1) */
 
 void fxpage_walk(fxpage_model_t *m, emit_fn emit, void *ectx);
+void fxpage_own_handles(const fxpage_model_t *m, emit_fn emit, void *ectx);   /* [clouds-fx] PIC_OWN: the handles, over the app's picture */
 void fxpage_pop_walk(fxpage_model_t *m, emit_fn emit, void *ectx);   /* [fxstock2] the list popup, over the page */
 int fxpage_hit_back(int x, int y);        /* full page: back icon */
 int fxpage_hit_selectfx(int x, int y);    /* full page: SELECT FX */
+int fxpage_hit_selectfx_m(const fxpage_model_t *m, int x, int y);   /* [fxpic] at its place on this page */
+int fxpage_hit_busmode_m(const fxpage_model_t *m, int x, int y);
 int fxpage_hit_freeze(int x, int y);      /* [freeze] full page: the freeze_btn button */
 int fxpage_hit_sync(int x, int y);        /* full page: SYNC */
 int fxpage_ctl_hit(const fxpage_model_t *m, int x, int y);   /* [fxstock2] FXHIT_* of the page controls (records sp16_hit) */
@@ -172,7 +237,13 @@ typedef struct {
     unsigned char ours[FXPICK_MAX]; /* [fxvis] not a stock tile: small marker */
     const char *caption[FXPICK_MAX];
     int code[FXPICK_MAX];         /* stock picker code (icon p61(code+1)), -1 = own icon / none */
-    const image_t *own_icon[FXPICK_MAX];
+    const image_t *own_icon[FXPICK_MAX];   /* [fxicons3] the current tile's is the lit one already when it is not in fxicons.h */
+    /* [airwindows] a last group of tiles on a page of its own (loaded effects): ext = its first tile (0 = none), its title
+     * after "SELECT FX", and per tile one line about the effect + the original's name, listed under the tiles */
+    int ext;
+    const char *ext_title;
+    const char *note[FXPICK_MAX], *origin[FXPICK_MAX];
+    int push_cursor;              /* [push2flow] 1 + the tile the Push list browser points at (a 2 px white frame), 0 = none */
 } fxpicker_model_t;
 
 int fxpicker_pages(const fxpicker_model_t *m);

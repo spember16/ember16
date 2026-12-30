@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+/* Copyright (C) 2026 the EMBER16 authors */
 /* [gpu] Our own loader for the unit's Vivante GC2000 framebuffer GL driver (stock 1.60 rootfs: /usr/lib/libGAL-fb.so,
  * libEGL-fb.so, libGLESv2-fb.so.2.0.0 - one driver flavour per process, never mixed), the fb set-up (fb0 main plane
  * or fb1 overlay plane, RGB565) and EGL 1.4 on it. No GL library is linked: everything is resolved with dlopen / dlsym.

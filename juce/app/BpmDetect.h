@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // [integrate] AUDIO INPUT BPM (stock BPM/QUANTIZE popup, LS_L_250_2 f_1_p0322_audioinputbpm): the tempo of LINE IN.
 // result 70..<181 BPM in 0.1 steps, invalid ("- - -") after ~550 analysis frames without beats; nothing is saved.
 // Ours: our own estimator, and only while the popup is open:

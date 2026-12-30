@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // [uitweaks] MIXER / OUTPUT SETTING strip touch (ours: stock's strips ignore touch, docs/TOUCH_AUDIT.md B7). User
 // 2026-11-29: "increase the size of the mixer meters for easier volume touch control". The look stays stock (16 strips
 // of 33 px fill x 136..664: no room for wider meters); the touch zone is the whole column:

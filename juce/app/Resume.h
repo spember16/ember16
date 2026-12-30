@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // [powerdown] The project state kept over a power-off, as stock 1.60 does it (no question asked):
 //
 // (doSaveProject into that file; the project file itself is not touched), waits 50 ms, then hands over to the
@@ -19,6 +21,7 @@
 // opened since (the remembered last project is the same). Restored = the original's name and path, still unsaved.
 // Not carried: unsaved LIVE SAMPLING takes (memory only, not yet a WAV): those tracks come back empty (logged).
 #pragma once
+#include "../../src/plat/plat_storage.h"        // [plat] the data / internal / stick paths
 #include <JuceHeader.h>
 #include <atomic>
 #include <memory>
@@ -112,7 +115,7 @@ class Store
 {
 public:
     explicit Store (juce::File d) : dir (std::move (d)) {}
-    static juce::File defaultDir() { return juce::File ("/root/data/sp16app_resume"); }
+    static juce::File defaultDir() { return juce::File (PLAT_DATA_DIR "/sp16app_resume"); }
     juce::File copyFile() const   { return dir.getChildFile ("resume.prj"); }
     juce::File recordFile() const { return dir.getChildFile ("resume.txt"); }
     juce::File marker() const     { return dir.getChildFile ("resuming"); }

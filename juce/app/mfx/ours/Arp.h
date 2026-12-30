@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // [midifx] ARP: the notes held now (pads incl. chords / SCALE pads, MIDI in, the sequencer's chords and overlapping
 // step notes - a step note counts as held for its length) are played one at a time on a RATE grid (1/32 .. 1/2,
 // triplets / dotted; locked to the transport, free-running while stopped), MODE UP / DOWN / UP-DN / RANDOM / PLAYED,
@@ -5,7 +7,6 @@
 // notes keep playing until a new note arrives after all were released (it starts a new set). uid 5.
 #pragma once
 #include "../Core.h"
-#include "../../fx/IconShapes.h"
 
 namespace mfx { namespace arpfx {
 enum { Mode, Rate, Octaves, Gate, Latch, kParams };
@@ -17,7 +18,7 @@ constexpr int kTol = 96;                      // samples: a note this late after
 
 struct State
 {
-    struct H { Ev e; int64_t end; uint32_t order; bool released; } h[kHeld];
+    struct H { Ev e; int64_t end; uint32_t order; bool released, fin; } h[kHeld];   // [ringout] fin: LATCH does not keep it
     int n = 0;
     uint32_t order = 0, step = 0;
     int64_t missedAt = -1;
@@ -51,7 +52,7 @@ inline void process (void* sv, const int32_t* p, const Ctx& c, Rng& rng, const E
     const int octaves = p[Octaves] < 1 ? 1 : p[Octaves] > 4 ? 4 : p[Octaves];
     const bool latch = p[Latch] != 0;
     const int32_t len = (int32_t) std::max (32.0, rate * c.sps * (p[Gate] < 10 ? 10 : p[Gate] > 200 ? 200 : p[Gate]) / 100.0);
-    auto release = [&] (int i) { if (latch) s.h[i].released = true; else s.h[i] = s.h[--s.n]; };
+    auto release = [&] (int i) { if (latch && ! s.h[i].fin) s.h[i].released = true; else s.h[i] = s.h[--s.n]; };
     auto expire = [&] (int64_t now)
     {
         for (int i = s.n - 1; i >= 0; --i) if (! s.h[i].released && s.h[i].end <= now) release (i);
@@ -82,7 +83,7 @@ inline void process (void* sv, const int32_t* p, const Ctx& c, Rng& rng, const E
             if (w >= kHeld) { w = 0; for (int i = 1; i < s.n; ++i) if (s.h[i].order < s.h[w].order) w = i; } else ++s.n;
             s.h[w].e = e;
             s.h[w].end = e.len > 0 ? c.t0 + e.off + e.len : INT64_MAX;
-            s.h[w].order = ++s.order; s.h[w].released = false;
+            s.h[w].order = ++s.order; s.h[w].released = s.h[w].fin = false;
             return;
         }
         for (int i = 0; i < s.n; ++i) if (s.h[i].e.id == e.id && ! s.h[i].released) { release (i); return; }
@@ -120,6 +121,17 @@ inline void stop (void* sv)
     for (int i = 0; i < s.n; ++i) if (s.h[i].e.src != FromSeq) s.h[w++] = s.h[i];
     s.n = w; s.missedAt = -1;
 }
+inline void mute (void* sv)
+{   // [ringout] MUTE = RING OUT: the sequencer's latched notes leave, its held ones end with their length (no LATCH)
+    auto& s = *static_cast<State*> (sv);
+    int w = 0;
+    for (int i = 0; i < s.n; ++i)
+    {
+        if (s.h[i].e.src == FromSeq) { if (s.h[i].released) continue; s.h[i].fin = true; }
+        s.h[w++] = s.h[i];
+    }
+    s.n = w;
+}
 inline void format (char* o, int k, int v, const int32_t*)
 {
     switch (k)
@@ -130,13 +142,6 @@ inline void format (char* o, int k, int v, const int32_t*)
         case Latch: std::snprintf (o, 16, "%s", kOnOff[v ? 1 : 0]); break;
         default: std::snprintf (o, 16, "%d", v); break;
     }
-}
-inline int icon (float x, float y)
-{   // [uipolish] a rising staircase of notes; filled, inside stock's 42 x 37 icon box (x 7.5 .. 49.5, y 10 .. 47)
-    using namespace fx::icon;
-    for (int i = 0; i < 4; ++i)
-        if (rbox (x, y, 8.0f + i * 10.5f, 37.0f - i * 9.0f, 18.0f + i * 10.5f, 47.0f - i * 9.0f, 2.0f)) return i % 2 == 0 ? 1 : 2;
-    return 0;
 }
 inline const Def& def()
 {
@@ -151,7 +156,7 @@ inline const Def& def()
         x.params[Gate] = { "GATE", 10, 200, 50, nullptr };
         x.params[Latch] = { "LATCH", 0, 1, 0, kOnOff };
         x.stateBytes = (int) sizeof (State);
-        x.init = init; x.process = process; x.stop = stop; x.format = format; x.icon = icon;
+        x.init = init; x.process = process; x.stop = stop; x.mute = mute; x.format = format;
         x.summary = [] (char* o, const int32_t* v) { std::snprintf (o, 16, "%s", kModes[v[Mode] < 0 ? 0 : v[Mode] > 4 ? 4 : v[Mode]]); };
         return x;
     }();

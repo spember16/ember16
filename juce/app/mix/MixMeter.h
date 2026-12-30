@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // [midimixer] MIDI MIXER meter state (user 2026-11-30 "keep" = both bars), one per track, UI thread. Input: the
 // sender's published word (midi::OutCore::meterWord: last note-on velocity, notes sounding, a note-on counter), taken
 // from the real MIDI out path (after MIDI FX, MUTE and the NOTE/CC OUT switch). Output: what the two bars show.

@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+/* Copyright (C) 2026 the EMBER16 authors */
 /* [pretest] Frame timing (see frametime.h). Histograms of 0.1 ms bins up to 51.2 ms (beyond: the last bin; max
  * is exact), up to 8 pages per window (more: folded into the 8th slot, named "other"). */
 #include <stdio.h>

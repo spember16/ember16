@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+/* Copyright (C) 2026 the EMBER16 authors */
 /* [pads] Stock pad sensing, per pad per RX frame (3 ms): calibration, PAD THRESHOLD / SENSITIVITY / CURVE window and
  * running stock app, docs/PADS_AUDIT.md A1). Plain C, shared by src/panel.c (RX thread) and the Mac tests. */
 #ifndef PADSENSE_H

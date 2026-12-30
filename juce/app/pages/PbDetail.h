@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // [touch] TRACK MENU > PLAYBACK full page state (stock LS_L_500, docs/TOUCH_AUDIT.md B4): the shown time range (zoom),
 // sample <-> screen x, the waveform columns, the grid, and stock's region rules for the S / L / E handles. Drawing is
 // the C walker src/pbdetail.c; the page (VoicePages.h) owns the touches and the writes. UI thread only.

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // [mixout] The MIXER's project values (tree) -> the engine's buses (mix/MixBus.h), UI thread.
 //
 // Stock storage (.prj, read from the demo projects and mastress.prj):
@@ -12,6 +14,7 @@
 // The routing / FX values are per scene; the analog filter values exist in both places (RoutingData wins when it has
 // them, as the MIXER page always did).
 #pragma once
+#include "../../../src/plat/plat_storage.h"     // [plat] the data / internal / stick paths
 #include <JuceHeader.h>
 #include <array>
 #include <map>
@@ -22,6 +25,7 @@
 #include "BusFx.h"
 #include "BusTree.h"                                         // [busfx] stock bank + our insert types on the bus
 #include "Dsf.h"
+#include "../SystemRules.h"                                  // [usblamp]
 #include "../System.h"                                       // [dsfprobe] sys::onUnit (the filter board)
 
 namespace mixtree
@@ -84,6 +88,13 @@ inline void pushFx (AppContext& app, bool keep = false)
     loadNode (app, mix::MixBus::kMain, fxNode (app), masterMode (app), keep);
     if (bus.slotUsed (mix::MixBus::kSecond)) bus.loadSlot (mix::MixBus::kSecond, nullptr, nullptr, false, true);   // [busboth] off
 }
+// [airwindows] look for effect folders added since the start (a picker opens): slots that were MISSING one play again
+inline void lookForEffects (AppContext& app)
+{
+    if (fx::load::rescan() == 0 || app.project == nullptr) return;
+    fxtree::pushAll (app, true);
+    pushFx (app, true);
+}
 // [busboth] the edited effect only (BOTH: the other slot keeps running untouched, its tail too)
 inline void pushEdited (AppContext& app)
 {
@@ -105,7 +116,7 @@ inline bool dsfMainPathVariant()
 {
     static const bool v = [] {
         const char* stick = std::getenv ("BOOTMENU_STICK");
-        const juce::File root (stick != nullptr && *stick ? stick : "/media/usb1/sda1");
+        const juce::File root (stick != nullptr && *stick ? stick : PLAT_STICK_DIR);
         return root.getChildFile ("sp16_dsf_mainpath").existsAsFile() || root.getChildFile ("sp16_dsf_mainpath.txt").existsAsFile();
     }();
     return v;
@@ -140,12 +151,17 @@ inline void pushDsf (AppContext& app)
                  + ", board line 133 = " + juce::String (st.writer.relayLevel()) + (st.writer.enabled ? "" : " (not written: not the unit / analogFilter OFF)"));
     }
 }
-inline void lamps (AppContext& app);                                             // [unitfix3] below
+inline void lamps (AppContext& app, bool treeMoved);                                             // [unitfix3] below
 // every UI tick (5 ms): the panel's DRIVE (pot 0) and HP CUTOFF (pot 2) pots; both read inverted (freesp16 notes:
 // clockwise = smaller raw value on those two) UNVERIFIED on our side
-inline void tick (AppContext& app)
+// [optui] gen = PadModes::treeChanges: the tree's switches are read again only when it moved
+inline void tick (AppContext& app, uint32_t gen)
 {
     if (! app.havePanel) return;
+    static uint32_t seen = 0xffffffffu; static bool limiterOn = false;
+    const bool moved = gen != seen;
+    seen = gen;
+    if (moved) limiterOn = app.project != nullptr && (bool) root (app).getProperty ("bSoftLimitter", false);
     auto& st = dsfState();
     const int drive = 1023 - juce::jlimit (0, 1023, app.panel.pots[0]);
     const int hp = 1023 - juce::jlimit (0, 1023, app.panel.pots[2]);
@@ -229,37 +245,41 @@ inline void tick (AppContext& app)
                      + (app.engine.potLevel() == 0 ? " (MAIN + PHONES muted)" : ""));
         }
     }
-    lamps (app);                                                                 // [unitfix3]
+    lamps (app, moved);                                                          // [unitfix3]
     st.writer.limitTick (juce::Time::getMillisecondCounterHiRes(),
-                         app.project != nullptr && (bool) root (app).getProperty ("bSoftLimitter", false),
+                         limiterOn,
                          app.haveAudio, [&] (bool m) { app.engine.setInputMuted (m); });
 }
 
 // ---- [unitfix3] panel lamps + the ACTIVE button (stock lamp ids = the TX mono channels, emulator panel_map / profile
 //    decoded); emulator E14 (hwsuite HW-35): lit when the master output peaks at / above about -0.9 dBFS, off ~0.5 s
 //    after. Ours: main out or filter send (after DRIVE) peak >= 0.89, held 0.5 s.
-//    blinking 15 calls on / 15 off while busy (states 1 / 3) or 7 / 7 (state 4), 30 / 30 after an error. Ours: lit while
-//    /media/usb1 has a mount (blinking: UNVERIFIED rate, not built).
+//    blinking 15 calls on / 15 off while busy (states 1 / 3) or 7 / 7 (state 4), 30 / 30 after an error. Ours: sys::UsbLamp
+//    ([usblamp]; how long a call is there is UNVERIFIED: a quarter second each way, USB STOP held twice as fast).
 //  - USB STOP / WAKE UP (lamp 0x18 = mono 24): registered by the same controller, whose LED function answers ONLY 0x19
-struct LampState { int active = -1, over = -1, usb = -1; double overUntil = 0.0, usbCheck = 0.0; bool mounted = false, usbStopped = false; };   // [powerdown] usbStopped
+struct LampState { int active = -1, over = -1, usb = -1; double overUntil = 0.0, usbCheck = 0.0; bool mounted = false, usbStopped = false; bool stopHeld = false; sys::UsbLamp blink; double ioCheck = 0.0; long long io = -1; juce::String stat; };   // [powerdown] usbStopped; [usblamp] USB STOP is down; the drive's traffic
 inline LampState& lampState() { static LampState s; return s; }
-inline bool usbMounted()
+inline bool usbMounted (juce::String* stat = nullptr)                 // stat ([usblamp]) = the drive's traffic counter
 {
-    const auto m = juce::File ("/proc/mounts").loadFileAsString();
-    return m.contains (" /media/usb");
+    juce::StringArray l; l.addLines (juce::File ("/proc/mounts").loadFileAsString());
+    for (auto& m : l) if (m.contains (" " PLAT_MEDIA_DIR "usb")) { if (stat != nullptr) *stat = m.startsWith ("/dev/") ? "/sys/class/block/" + m.fromFirstOccurrenceOf ("/dev/", false, false).upToFirstOccurrenceOf (" ", false, false) + "/stat" : juce::String(); return true; }
+    return false;
 }
-inline void lamps (AppContext& app)
+inline void lamps (AppContext& app, bool treeMoved)
 {
     if (! app.havePanel) return;
     auto& ls = lampState();
     const double now = app.nowSec();
-    const int act = app.project != nullptr && (bool) dsfProp (app, "bDaveSmithFilter", true) ? 1 : 0;
+    const int act = ! treeMoved && ls.active >= 0 ? ls.active : app.project != nullptr && (bool) dsfProp (app, "bDaveSmithFilter", true) ? 1 : 0;
     if (act != ls.active) { ls.active = act; panel_set_mono (23, act); }
     if (audio_over_peak() >= 0.89f) ls.overUntil = now + 0.5;
     const int ov = now < ls.overUntil ? 1 : 0;
     if (ov != ls.over) { ls.over = ov; panel_set_mono (34, ov); }
-    if (now >= ls.usbCheck) { ls.usbCheck = now + 1.0; ls.mounted = usbMounted(); }
-    const int usb = ls.mounted && ! ls.usbStopped ? 1 : 0;              // [powerdown] after USB STOP: off (stock, emulator)
+    if (now >= ls.usbCheck) { ls.usbCheck = now + 1.0; ls.mounted = usbMounted (&ls.stat); }
+    if (! ls.mounted) ls.usbStopped = false;                            // [stick612] pulled: the next one lights it again
+    if (ls.mounted && ! ls.usbStopped && now >= ls.ioCheck)             // [usblamp] ten times a second, one short line
+    { ls.ioCheck = now + 0.1; char b[160] {}; ls.io = -1; if (FILE* f = ls.stat.isNotEmpty() ? std::fopen (ls.stat.toRawUTF8(), "r") : nullptr) { if (std::fgets (b, sizeof b, f) != nullptr) ls.io = sys::UsbLamp::count (b); std::fclose (f); } }
+    const int usb = ls.blink.feed (now, ls.mounted, ls.usbStopped, ls.stopHeld, ls.io);     // [powerdown] after USB STOP: off (stock, emulator)
     if (usb != ls.usb) { ls.usb = usb; panel_set_mono (25, usb); panel_set_mono (24, 0); }
 }
 inline void toggleActive (AppContext& app)
@@ -366,9 +386,14 @@ inline void setValue (AppContext& app, int k, int32_t v)
     const auto* ty = fxType (n);
     if (ty == nullptr || k < 0 || k >= ty->numParams) return;
     const auto& p = ty->params[k];
-    v = juce::jlimit (p.minValue, p.maxValue, v);
+    v = fx::clampValue (p, v);                                                   // [echotimes]
     bustree::writeValue (n, *ty, k, v);
     app.engine.bus().setValue (editSlot (app), k, v);                            // [busboth]
+}
+inline void setTexture (AppContext& app, int choice)                             // [lofidust] as fxtree::setTexture
+{
+    auto n = effNode (app);
+    if (const auto* ty = fxType (n)) fxtree::pickTexture (n, *ty, choice, [&] (int k, int32_t v) { setValue (app, k, v); });
 }
 inline void setBypass (AppContext& app, bool on)
 {

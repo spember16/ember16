@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // [fxframe] TRACK MENU > FX1 / FX2 / FX3 (PageId::TmFx1/TmFx2/TmFx3) and the full FX pages (FxFull1..3) with the
 // SELECT FX picker as a popup on the full page. Drawing: src/fxpage.c; tree + engine: fx/FxTree.h.
 //
@@ -21,9 +23,16 @@ extern "C" {
 #include "../../../src/fxpage.h"
 }
 #include "../fx/FxIcon.h"       // [fxapps] effect pictures (PNG or code-drawn)
+#include "PushListKit.h"           // [push2flow] the Push list browser
+#include "PushFx.h"                // [pushlook2] its picture on Push
 #include "../fx/FxPageModel.h"  // [fxvis] page / picker models (shared with tools/render_fxpicker.cpp)
+#include "../fx/EqDrag.h"       // [eqtouch] draggable band handles on 2 BAND EQ, PARAMETRIC EQ, and CHANNEL EQ
 #include "../FxAnim.h"          // [modvis] the animation rules (frame cap, load freeze) the live values share
+#include "../mix/MixTree.h"     // [airwindows] lookForEffects
 #include "../fx/FxPageAnim.h"   // [fxpageanim] the full page's moving picture
+#include "../fx/SpecView.h"     // [fxpic]
+#include "../fx/DynView.h"      // [fxpic]
+#include "PicScreen.h"          // [rings-fx] a loaded effect's own picture
 
 class FxPage final : public Page
 {
@@ -32,7 +41,7 @@ public:
     FxPage (AppContext& c, int slot_, bool full_) : Page (c), slot (slot_), full (full_)
     {
         std::vector<fx::IconFn> fns;                                          // [tidy4] SELECT FX opens at once
-        for (const char* tn : fx::insertPickerOrder()) if (const auto* ex = fx::extra (tn); ex != nullptr && ex->icon != nullptr) fns.push_back (ex->icon);
+        for (const char* tn : fx::insertPickerOrder()) if (const auto* ex = fx::extra (tn); ex != nullptr && ex->icon != nullptr && fxicon_find (tn) < 0) fns.push_back (ex->icon);
         fx::warmIcons (std::move (fns));
     }
 
@@ -50,7 +59,11 @@ public:
         tracks::refreshTrackMenu (app);
         app.tm.focus = trackmenu_fx_focus (slot);
         lastTrack = app.model.selected;
+        lastScene = curScene();                                                 // [eqtouch]
+        shift = app.held ("shift");                                             // [eqtouch] sync live held state on re-entry
+        held = curHeld();
         picking = false;
+        endEqDrag (false);                                                      // [eqtouch]
         live = {};                                                              // [modvis]
         resetMeters();                                                          // [fxstock2]
         refresh();
@@ -60,18 +73,84 @@ public:
     {
         const bool sh = app.held ("shift");
         const int hs = app.seq != nullptr ? app.seq->heldStep() : -1;
-        if (app.model.selected != lastTrack) { lastTrack = app.model.selected; live = {}; /* [modvis] */ resetMeters(); tracks::refreshTrackMenu (app); refresh(); repaintAll(); return; }
-        if (sh != shift || hs != held) { shift = sh; held = hs; refresh(); repaintBody(); }
+        const int sc = curScene();
+        if (app.model.selected != lastTrack || sc != lastScene)
+        { lastTrack = app.model.selected; lastScene = sc; endEqDrag (false); live = {}; /* [modvis] */ resetMeters(); tracks::refreshTrackMenu (app); refresh(); repaintAll(); return; }
+        if (sh != shift || hs != held) { if (hs != held) endEqDrag (false); shift = sh; held = hs; refresh(); repaintBody(); }
+        if (fxvis::echoMax (curTy, curV, app.engine.getTempo()) != maxShown) { refresh(); repaintBody(); }   // [echotimes]
+        if (sp16_offscreen) ownPic.close(); else ownPicTick();                   // [rings-fx]
+        if (sp16_offscreen) { if (md.update (app)) { refresh(); repaintBody(); } pushSpecTick(); return; }   // [pushpage] no picture, meters or watches
         if (full && ! picking) liveTick();                                      // [fxstock2] meters, source lamp
         pageAnimTick();                                                         // [fxpageanim]
         liveValuesTick();                                                       // [modvis] full page + dock
+        specTick();                                                             // [fxpic]
         if (md.update (app)) { refresh(); repaintBody(); }                      // [motionrec]
     }
-    void leave() override { vm.pop_open = 0; picking = false; }
-    void midiEdited() override { tracks::refreshTrackMenu (app); refresh(); repaintAll(); }   // [midiincc] MIDI IN CC
+    void leave() override { ownPic.close(); pushSpecOff(); vm.pop_open = 0; picking = false; endEqDrag (false); spec.off (vm); dyn.off (vm); }
+    // [push2flow] the Push list browser: a drop-down of the full page, else the SELECT FX grid; Add Device = SELECT FX
+    bool pushList (PushList& l) override
+    {
+        if (pushlist::fromPop (vm, l)) return true;
+        if (! picking) return false;
+        pushlist::fromGrid (pm, "SELECT FX", l);
+        return true;
+    }
+    void pushListRow (int i, char* out, int n, bool& ok) override { if (vm.pop_open) pushlist::popRow (vm, i, out, n, ok); else pushlist::gridRow (pm, i, out, n, ok); }
+    void pushListMove (int i) override { if (vm.pop_open) pushlist::popMove (vm, i); else if (picking) pushlist::gridMove (pm, i); repaintAll(); }
+    void pushListChoose() override { if (vm.pop_open) commitPopup(); else if (picking) pickTile (pushlist::gridCursor (pm)); }
+    bool pushOpenPicker() override { if (! full || app.project == nullptr) return false; if (! picking) openPicker(); return true; }
+    // [pushlook2] its picture and name on Push's screen, on the dock page too
+    pushfx::Memo pushMemo;
+    bool pushPicture (push::FxPic& p) override
+    {
+        if (app.project == nullptr || picking || vm.pop_open || ! pushfx::picture (p, pushMemo, curTy, curV, app.engine.getTempo())) return false;
+        if (p.kind == push::FxPic::Curve && pushSpec.any)
+            for (int i = 0; i < push::FxPic::kSpec; ++i) p.spec[i] = (uint8_t) juce::jlimit (0, 255, (int) (255.0f * juce::jmax (pushSpec.col[2 * i], pushSpec.col[2 * i + 1])));
+        return true;
+    }
+    // the sound behind an EQ / FILTER on Push's screen: 10 times a second, not from 60 % load, not while the SP-16 looks at another slot
+    fx::Spectrum pushSpec; double pushSpecAt = 0.0; bool pushSpecOn = false;
+    void pushSpecOff() { if (pushSpecOn) { pushSpecOn = false; fxvis::specWant (1, fx::SpecTap::kNone); } pushSpec.clear(); }
+    void pushSpecTick()
+    {
+        const double now = app.nowSec();
+        if (now - pushSpecAt < 0.1) return;
+        const float dt = (float) juce::jmin (0.2, now - pushSpecAt); pushSpecAt = now;
+        const bool want = curTy != nullptr && fxvis::bigPage (*curTy) && fxvis::picOf (*curTy) == PIC_NONE && ! picking && ! vm.pop_open && fxanim::driver().lastLoad < 60;
+        const int key = track() * 4 + slot;
+        if (! want || ! fxvis::specWant (1, key))
+        {
+            if (want) fxvis::specWant (1, fx::SpecTap::kNone);
+            if (pushSpecOn || pushSpec.any) pushSpecOff();
+            return;
+        }
+        if (! pushSpecOn || key != pushSpecKey) { pushSpec.clear(); pushSpecOn = true; pushSpecKey = key; }
+        pushSpec.step (fx::gSpecTap, dt);
+    }
+    int pushSpecKey = -1;
+    const char* pushName() override { return curTy != nullptr ? curTy->displayName : vm.name != nullptr ? vm.name : ""; }
+    // [pushctl] the full page's buttons on Push's upper row
+    bool pushControls (PushControl (&c)[kPushControls], const char**) override { return full && app.project != nullptr && pushctl::fromFx (vm, c); }
+    void pushControl (int id) override
+    {
+        if (! full || app.project == nullptr || vm.pop_open || picking) return;
+        if (id == pushctl::kSelectFx) openPicker();
+        else if (id == pushctl::kSync && vm.has_sync) toggleSync();
+        else if (id > pushctl::kBox) control (id - pushctl::kBox);
+    }
+    void midiEdited() override { endEqDrag (false); tracks::refreshTrackMenu (app); refresh(); repaintAll(); }   // [midiincc] MIDI IN CC
 
     void paint (JuceRenderer& r, juce::Graphics& g) override
     {
+        if (eqDirty) { eqDirty = false; refresh(); }                            // [eqtouch] coalesced drag refresh
+        if (ownPic.isOpen() && ! vm.pop_open && ! picking && ownPic.box().contains (g.getClipBounds())) { ownPic.paint (r, g); ownHandles (r, g); return; }   // [rings-fx] only the picture changed
+        if (ownPic.isOpen())
+        {
+            r.run (g, [this] (emit_fn e, void* c) { fxpage_walk (&vm, e, c); });
+            ownPic.paint (r, g); ownHandles (r, g);
+            r.run (g, [this] (emit_fn e, void* c) { if (vm.pop_open) fxpage_pop_walk (&vm, e, c); if (picking) fxpicker_walk (&pm, e, c); });
+            return;
+        }
         r.run (g, [this] (emit_fn e, void* c)
         {
             fxpage_walk (&vm, e, c);
@@ -125,9 +204,11 @@ public:
         if (full)
         {
             if (fxpage_hit_back (x, y)) { app.go (dockPage()); return true; }
-            if (fxpage_hit_selectfx (x, y)) { openPicker(); return true; }
+            if (fxpage_hit_selectfx_m (&vm, x, y)) { openPicker(); return true; }
             if (vm.has_sync && fxpage_hit_sync_m (&vm, x, y)) { toggleSync(); return true; }
             if (const int h = fxpage_ctl_hit (&vm, x, y)) { control (h); return true; }   // [fxstock2]
+            if (eqGrab (x, y)) return true;                                     // [eqtouch]
+            if (ownTap (x, y)) return true;                                     // [clouds-fx]
             return y < 391;
         }
         if (y >= 391) return false;
@@ -142,6 +223,63 @@ public:
         return r;
     }
 
+    // [eqtouch] drag a grabbed EQ band handle (frequency on X, gain on Y; writes step locks when a step is held)
+    bool touchFluid (int x, int y) override { return full && ! picking && ! vm.pop_open && vm.eq_nbands > 0 && fxpage_eq_hit (&vm, x, y) >= 0; }
+    bool touchDrag (int x, int y) override
+    {
+        if (! full || ! eqDrag.active() || picking || vm.pop_open || app.project == nullptr) return false;
+        auto n = node();
+        const auto* ty = fxtree::type (n);
+        const int ch = curHeld();
+        if (! eqDrag.matches (ty, curScene(), track(), false, ch)) { endEqDrag (true); return false; }
+        if (eqDrag.resting (x, y)) return true;                                 // a tap
+        const int kf = fxvis::EqDrag::freqParam (*ty, eqDrag.band), kg = fxvis::EqDrag::gainParam (*ty, eqDrag.band);
+        const int t = track();
+        int32_t v[fx::kMaxParams] {};
+        fxtree::readValues (n, *ty, v);
+        if (eqDrag.hasGain != fxvis::EqDrag::bandHasGain (*ty, eqDrag.band, v)) { endEqDrag (true); return false; }
+        auto lockVal = [&] (int k)
+        {
+            const int32_t raw = app.seq->stepLane (t, ch, slot * 6 + k);
+            return raw != seq::kNoLock ? fx::laneToValue (ty->params[k], raw) : v[k];
+        };
+        int32_t ov[fx::kMaxParams]; std::memcpy (ov, v, sizeof ov);             // [fxpic] the level under the handles as the step has it
+        if (const int ok = fxvis::eqOutParam (*ty); ok >= 0 && ch >= 0 && app.seq != nullptr && lockable (ok)) ov[ok] = lockVal (ok);
+        const float outDb = fxvis::eqOutDb (*ty, ov);
+        int32_t nf = v[kf], ng = (eqDrag.hasGain && kg >= 0) ? v[kg] : 0;
+        eqDrag.valuesAt (vm, *ty, x, y, nf, ng, outDb);
+        bool fMoved = false, gMoved = false;
+        if (ch >= 0 && app.seq != nullptr)
+        {
+            const bool fLock = lockable (kf);
+            const bool gLock = eqDrag.hasGain && kg >= 0 && lockable (kg);
+            if ((! fLock && ! gLock) || ! app.seq->stepIsOn (t, ch)) return true;
+            const auto* ex = fx::extra (ty->treeName);
+            const int idBase = ex != nullptr ? ex->lockIdBase : 0x17;
+            if (fLock && nf != lockVal (kf)) { app.seq->setStepLane (t, ch, slot * 6 + kf, fx::valueToLane (ty->params[kf], nf), idBase + kf); fMoved = true; }
+            if (gLock && ng != lockVal (kg)) { app.seq->setStepLane (t, ch, slot * 6 + kg, fx::valueToLane (ty->params[kg], ng), idBase + kg); gMoved = true; }
+            if (fMoved || gMoved) { app.seq->stepKnobTurned(); eqDrag.changed = true; }
+        }
+        else
+        {
+            if (nf != v[kf]) { fxtree::setValue (app, t, slot, kf, nf); fMoved = true; }
+            if (eqDrag.hasGain && kg >= 0 && ng != v[kg]) { fxtree::setValue (app, t, slot, kg, ng); gMoved = true; }
+            if (fMoved || gMoved) eqDrag.changed = true;
+        }
+        if (fMoved || gMoved) { eqDirty = true; repaintEqDrag (*ty, eqDrag.band, fMoved, gMoved); }
+        return true;
+    }
+
+    void touchUp() override
+    {
+        if (! eqDrag.active()) return;
+        if (eqDirty) { eqDirty = false; refresh(); }
+        if (eqDrag.changed && vm.eq_drag_text[0])
+            logLine (juce::String (title()) + " track " + juce::String (track() + 1)
+                     + (held >= 0 ? " step " + juce::String (held + 1) + " lock " : " ") + juce::String (vm.eq_drag_text));
+        endEqDrag (true);
+    }
+
     // [touch2] stock buttons (release): picker tiles, back icon, SELECT FX, SYNC, the TRACK MENU header / tiles. The
     // picker's page arrows and a touch outside it act on the down (ours).
     TouchTarget touchTarget (int x, int y) override
@@ -152,7 +290,7 @@ public:
             return fxpage_pop_row_at (&vm, x, y) >= 0 ? TouchTarget::list() : TouchTarget {};
         if (full)
         {
-            if (fxpage_hit_back (x, y) || fxpage_hit_selectfx (x, y) || (vm.has_sync && fxpage_hit_sync_m (&vm, x, y))
+            if (fxpage_hit_back (x, y) || fxpage_hit_selectfx_m (&vm, x, y) || (vm.has_sync && fxpage_hit_sync_m (&vm, x, y))
                 || fxpage_ctl_hit (&vm, x, y) != FXHIT_NONE)                    // [fxstock2] boxes / mode buttons
                 return TouchTarget::button ({ sp16_hit[0], sp16_hit[1], sp16_hit[2], sp16_hit[3] });
             return {};
@@ -208,25 +346,31 @@ private:
     int slot;
     bool full;
     bool picking = false, shift = false;
-    int held = -1, lastTrack = -1;
+    int held = -1, lastTrack = -1, lastScene = -1;
     fxpage_model_t vm {};
     fxpicker_model_t pm {};
     std::vector<juce::String> pickTypes;                      // tree names of the picker tiles
     juce::String nameBuf;
 
     int track() const { return app.model.selected; }
+    int curScene() const { return app.project != nullptr ? app.project->scene : -1; }
+    int curHeld() const { return app.seq != nullptr ? app.seq->heldStep() : -1; }
     PageId dockPage() const { return slot == 0 ? PageId::TmFx1 : slot == 1 ? PageId::TmFx2 : PageId::TmFx3; }
     juce::ValueTree node() { return fxtree::node (app, track(), slot); }
 
-    bool lockable (int idx) const { return slot < 2 && idx < 6; }
+    bool lockable (int idx) const { return slot < 2 && idx >= 0 && idx < 6; }
     // SHIFT shows params 6..11 only for a type that has a knob param there (bSync etc. on the page do not count)
-    bool shiftLayer (const fx::TypeInfo* ty) const { return shift && ty != nullptr && fxvis::hasShiftLayer (*ty); }
+    // [fxpic] PARAM EQ: a touched handle 3 / 4 turns the knobs to its layer without SHIFT (1 / 2 turns them back); SHIFT then shows the other
+    bool flip = false;
+    bool upper() const { return shift != flip; }
+    bool shiftLayer (const fx::TypeInfo* ty) const { return upper() && ty != nullptr && fxvis::hasShiftLayer (*ty); }
 
     // [fxvis] knobs + dock, and on the full page the middle area (response picture, SHIFT marker) as well
     void repaintBody() { repaint (full ? juce::Rectangle<int> { 0, 108, SCREEN_W, SCREEN_H - 108 } : juce::Rectangle<int> { 0, 278, SCREEN_W, SCREEN_H - 278 }); }   // [uipolish] from 108: the SHIFT marker sits in the header row
 
     void refresh()
     {
+        eqDirty = false;
         vm.home = &app.model;
         vm.tm = &app.tm;
         vm.slot = slot;
@@ -240,6 +384,7 @@ private:
         vm.fx_index = own ? -1 : ex != nullptr ? ex->tmIndex : idx;
         vm.own_icon = own ? fx::iconImage (ex) : nullptr;     // [fxapps]
         nameBuf = ty != nullptr ? juce::String (full ? fxvis::pageName (*ty) : ty->displayName) : juce::String (trackmenu_fx_name (idx));   // [fxstock2] G8
+        if (const auto mn = fxtree::missingName (n); mn.isNotEmpty()) nameBuf = mn + " MISSING";    // [airwindows]
         vm.name = nameBuf.toRawUTF8();
         int32_t v[fx::kMaxParams] {};
         int32_t lk[fx::kMaxParams];
@@ -254,8 +399,21 @@ private:
                             lk[i] = fx::laneToValue (ty->params[i], raw);
         }
         if (held >= 0 || ty == nullptr || ty != curTy) live = {};              // [modvis] a held step shows its locks; new type
-        std::memcpy (curV, v, sizeof curV); curTy = ty;                          // [modvis] the live frames' set values
-        fxvis::fillPage (vm, ty, v, held >= 0 ? lk : nullptr, shift, slot, app.engine.getTempo(), live.values(), live.mask());   // [fxvis] [modvis]
+        if (ty != curTy) flip = false;                                         // [fxpic]
+        std::memcpy (curV, v, sizeof curV); curTy = ty; maxShown = fxvis::echoMax (ty, v, app.engine.getTempo());                          // [modvis] the live frames' set values
+        const bool dragOn = full && eqDrag.matches (ty, curScene(), track(), false, curHeld());
+        if (eqDrag.active() && ! dragOn) eqDrag.end();
+        fxvis::fillPage (vm, ty, v, held >= 0 ? lk : nullptr, upper(), slot, app.engine.getTempo(),
+                         dragOn ? nullptr : live.values(), dragOn ? 0u : live.mask());   // [fxvis] [modvis] [eqtouch]
+        if (dragOn && eqDrag.band < vm.eq_nbands)
+        {
+            int32_t shown[fx::kMaxParams] {};
+            for (int i = 0; i < ty->numParams && i < fx::kMaxParams; ++i)
+                shown[i] = held >= 0 && lk[i] != fxvis::kNoLock ? lk[i] : v[i];
+            vm.eq_drag = eqDrag.band + 1;
+            fxvis::EqDrag::formatReadout (vm.eq_drag_text, (int) sizeof vm.eq_drag_text, *ty, eqDrag.band, shown, eqDrag.hasGain, app.engine.getTempo());
+        }
+        else { vm.eq_drag = 0; vm.eq_drag_text[0] = 0; }
         for (int pos = 0; pos < 6; ++pos)                                       // [locks] the held step's lock end modes
         {
             vm.knob[pos].lock_mode = 0;
@@ -266,21 +424,37 @@ private:
         if (vm.lfo_on) vm.lfo_dot = lfoUi;                                      // [unitfix3] keep the dot where it is
         md.t = track(); md.clear();                                             // [motionrec] marks + the lane's value
         if (ty != nullptr)
+        {
+            const bool layer = shiftLayer (ty);
+            if (ty != mdDestTy || layer != mdDestLayer)
+            {
+                mdDestTy = ty; mdDestLayer = layer;
+                for (int pos = 0; pos < 6; ++pos)
+                {
+                    const int i = fxvis::pageSlot (*ty, pos, layer);
+                    mdDestCache[pos] = fxvis::knobParam (*ty, i) ? motionrec::fxDest (slot, ty->treeName, i) : 0;
+                }
+            }
             for (int pos = 0; pos < 6; ++pos)
             {
-                const int i = (shiftLayer (ty) && shift ? 6 : 0) + fxvis::knobSlot (*ty, pos);
+                const int i = fxvis::pageSlot (*ty, pos, layer);
                 if (! vm.knob[pos].used || ! fxvis::knobParam (*ty, i)) continue;
-                md.dest[pos] = motionrec::fxDest (slot, ty->treeName, i);
+                md.dest[pos] = mdDestCache[pos];
                 vm.knob[pos].motion = md.st[pos];
                 if (held >= 0 || ! md.has[pos]) continue;
                 int32_t all[fx::kMaxParams]; std::memcpy (all, v, sizeof all);
-                all[i] = juce::jlimit (ty->params[i].minValue, ty->params[i].maxValue, (int32_t) std::lround (md.val[pos]));
+                all[i] = fx::clampValue (ty->params[i], (int32_t) std::lround (md.val[pos]));   // [echotimes]
+                if (! fxvis::syncOn (*ty, all)) all[i] = fx::echoStored (ty->params[i], all[i]);
                 fxvis::valueText (vm.knob[pos].value, (int) sizeof vm.knob[pos].value, *ty, i, all[i], all, app.engine.getTempo());
                 vm.knob[pos].pos = (float) fx::toNorm (ty->params[i], all[i]);
                 vm.knob[pos].vcolor = motionui::kCyan; vm.knob[pos].live_on = 0;
             }
+        }
     }
     motionui::Dock md;                                                          // [motionrec]
+    const fx::TypeInfo* mdDestTy = nullptr;                                     // [eqtouch] cache fxDest per (ty, layer)
+    bool mdDestLayer = false;
+    int mdDestCache[6] {};
     bool motionCell (int cell, int& t, int& d) const override { t = md.t; d = cell >= 0 && cell < 6 ? md.dest[cell] : 0; return d != 0; }
 
     fxvis::KnobSpeed speed[6];                                      // [unitfix3]
@@ -291,10 +465,10 @@ private:
         auto n = node();
         const auto* ty = fxtree::type (n);
         if (ty == nullptr) return false;
-        const int i = (shiftLayer (ty) ? 6 : 0) + fxvis::knobSlot (*ty, k);   // [fixes] COMPRESSOR: stock's knob order
+        const int i = fxvis::pageSlot (*ty, k, shiftLayer (ty));   // [fixes] COMPRESSOR: stock's knob order
         if (! fxvis::knobParam (*ty, i)) return false;
         const auto& p = ty->params[i];
-        if (! shiftLayer (ty) && shift) sp = 0.0f;                    // [unitfix3] SHIFT (no SHIFT layer) = fine
+        if (! fxvis::hasShiftLayer (*ty) && shift) sp = 0.0f;                    // [unitfix3] SHIFT (no SHIFT layer) = fine
         const int t = track();
         int32_t all[fx::kMaxParams] {};
         fxtree::readValues (n, *ty, all);
@@ -322,19 +496,22 @@ private:
             int32_t v[fx::kMaxParams] {};
             fxtree::readValues (n, *ty, v);
             const int32_t raw = app.seq->stepLane (t, held, slot * 6 + i);
-            const int32_t cur = raw != seq::kNoLock ? fx::laneToValue (p, raw) : v[i];
+            int32_t cur = raw != seq::kNoLock ? fx::laneToValue (p, raw) : v[i];
+            if (! synced) cur = fx::echoStored (p, cur);                  // [echotimes]
             const int32_t nv = next (cur);
             const auto* ex = fx::extra (ty->treeName);
             app.seq->setStepLane (t, held, slot * 6 + i, fx::valueToLane (p, nv), (ex != nullptr ? ex->lockIdBase : 0x17) + i);
+            if (eqDrag.active() && eqDrag.conflictsWithParam (*ty, i)) endEqDrag (false);   // [eqtouch]
             logLine (juce::String (title()) + " track " + juce::String (t + 1) + " step " + juce::String (held + 1) + " lock "
-                     + p.name + " " + juce::String (nv));
+                     + p.name + " " + fxtree::logValue (p, nv));
             return true;
         }
         const int32_t* v = all;
         const int32_t nv = next (v[i]);
         if (nv == v[i]) return false;
         fxtree::setValue (app, t, slot, i, nv);
-        logLine (juce::String (title()) + " track " + juce::String (t + 1) + " " + p.name + " " + juce::String (nv));
+        if (eqDrag.active() && eqDrag.conflictsWithParam (*ty, i)) endEqDrag (false);       // [eqtouch]
+        logLine (juce::String (title()) + " track " + juce::String (t + 1) + " " + p.name + " " + fxtree::logValue (p, nv));
         return true;
     }
 
@@ -367,12 +544,14 @@ private:
     // Popup rows in stock's order (emulator: BAND1 TYPE HPF / LPF / PEAK / HI-SHELF / LO-SHELF; TYPE HPF / LPF / BPF
     // (LO-FI + OFF); SOURCE TRACK Track 1..16) mapped to the stored values by name, not by our enum order.
     int popParam = -1;
+    static constexpr int kTexturePop = 100;                      // [lofidust] popParam of LO-FI's TEXTURE list (not one param)
     int popValues[FXPOP_MAX] {};
     static constexpr int kListRows = 32;                         // [uipolish] FXCTL_LIST rows' texts
     char listRows[kListRows][24] {};
     juce::String popTitle;
     void openPopup (int param, const char* ttl, std::initializer_list<std::pair<const char*, int>> rows)
     {
+        endEqDrag (false);                                                      // [eqtouch]
         auto n = node();
         const auto* ty = fxtree::type (n);
         if (ty == nullptr) return;
@@ -401,13 +580,20 @@ private:
     {
         for (int c = 0; c < 2; ++c) vm.m_in[c] = vm.m_out[c] = vm.m_hold_in[c] = vm.m_hold_out[c] = -240.0f;
         vm.m_gr = 0.0f; vm.src_lit = 0; vm.pop_open = 0;
+        if (sp16_offscreen) return;                             // [pushpage]
         float i[2], o[2], g;                                    // peaks gathered while the page was closed: drop them
         app.engine.fxHost().takeMeters (track(), slot, i, g, o);
         lastTrig = app.engine.fxHost().duckTriggers (track(), slot);
     }
     void commitPopup()
     {
-        if (vm.pop_cursor >= 0 && vm.pop_cursor < vm.pop_n && popParam >= 0) setParam (popParam, popValues[vm.pop_cursor]);
+        if (popParam == kTexturePop)                            // [lofidust]
+        {
+            fxtree::setTexture (app, track(), slot, vm.pop_cursor);
+            logLine (juce::String (title()) + " track " + juce::String (track() + 1) + " TEXTURE " + fxvis::kTextureNames[vm.pop_cursor & 3]);
+            refresh();
+        }
+        else if (vm.pop_cursor >= 0 && vm.pop_cursor < vm.pop_n && popParam >= 0) setParam (popParam, popValues[vm.pop_cursor]);
         closePopup();
     }
     void popupTouch (int x, int y)
@@ -450,6 +636,15 @@ private:
                 break;
             case FXCTL_LOFI:
                 if (h == FXHIT_BOX1) openPopup (6, "TYPE", { { "HPF", 1 }, { "LPF", 0 }, { "BPF", 2 }, { "OFF", 3 } });
+                else if (h == FXHIT_BOX2)                                         // [lofidust] rows = fxtree::textureOf
+                {
+                    openPopup (6, "TEXTURE", {});
+                    popParam = kTexturePop;
+                    vm.pop_n = 4;
+                    for (int i = 0; i < 4; ++i) vm.pop_items[i] = fxvis::kTextureNames[i];
+                    vm.pop_value = vm.pop_cursor = fxtree::textureOf (v);
+                    vm.pop_top = listwin_open (vm.pop_cursor, vm.pop_n, 14);
+                }
                 else if (h == FXHIT_A && v[7] != 0) setParam (7, 0);              // PRE
                 else if (h == FXHIT_B && v[7] != 1) setParam (7, 1);              // POST
                 break;
@@ -492,6 +687,94 @@ private:
         }
     }
 
+    fxvis::EqDrag eqDrag;                                                       // [eqtouch]
+    bool eqDirty = false;
+    void endEqDrag (bool repaintCurve)
+    {
+        const bool was = eqDrag.active() || vm.eq_drag != 0;
+        const bool dirty = eqDirty;
+        eqDrag.end();
+        eqDirty = false;
+        vm.eq_drag = 0;
+        vm.eq_drag_text[0] = 0;
+        if (dirty) refresh();
+        if (was && repaintCurve && vm.curve_on)
+        {
+            int r[4]; fxpage_curve_box (&vm, r);
+            repaint ({ r[0], r[1], r[2], r[3] });
+        }
+    }
+    void repaintEqDrag (const fx::TypeInfo& ty, int band, bool freqMoved, bool gainMoved)
+    {
+        int r[4];
+        fxpage_curve_box (&vm, r);
+        repaint ({ r[0], r[1], r[2], r[3] });
+        const bool sh = shiftLayer (&ty);
+        auto mark = [&] (int k)
+        {
+            if (k < 0 || k > 5) return;
+            if (! (vm.knob_hidden >> k & 1)) { fxpage_knob_full_box (k, r); repaint ({ r[0], r[1], r[2], r[3] }); }
+            fxpage_dock_cell_box (k, r); repaint ({ r[0], r[1], r[2], r[3] });
+        };
+        if (freqMoved) mark (fxvis::eqParamKnob (ty, fxvis::EqDrag::freqParam (ty, band), sh));
+        if (gainMoved) mark (fxvis::eqParamKnob (ty, fxvis::EqDrag::gainParam (ty, band), sh));
+    }
+    bool eqGrab (int x, int y)
+    {
+        if (eqDrag.active() || vm.eq_drag != 0) endEqDrag (true);               // [eqtouch] clear any stale drag before new hit
+        if (app.project == nullptr) return false;
+        const int ch = curHeld();
+        if (curScene() != lastScene || track() != lastTrack || ch != held)
+        {
+            const bool scTr = curScene() != lastScene || track() != lastTrack;
+            lastScene = curScene(); lastTrack = track(); held = ch; shift = app.held ("shift");
+            live = {};
+            if (scTr) { resetMeters(); tracks::refreshTrackMenu (app); }
+            refresh(); repaintAll();
+            return false;
+        }
+        auto n = node();
+        const auto* ty = fxtree::type (n);
+        if (! fxvis::EqDrag::supports (ty)) return false;
+        if (ty != curTy) { live = {}; refresh(); repaintAll(); return false; }
+        int32_t shown[fx::kMaxParams] {};
+        fxtree::readValues (n, *ty, shown);
+        if (held >= 0 && app.seq != nullptr)
+            for (int i = 0; i < 6 && i < ty->numParams; ++i)
+                if (lockable (i))
+                    if (const int32_t raw = app.seq->stepLane (track(), held, slot * 6 + i); raw != seq::kNoLock)
+                        shown[i] = fx::laneToValue (ty->params[i], raw);
+        if (! eqDrag.begin (vm, *ty, shown, x, y, curScene(), track(), false, held)) return false;
+        if (vm.big && fxvis::eqIsParamEq (*ty) && (eqDrag.band >= 2) != upper()) { flip = ! flip; repaint ({ 0, 108, SCREEN_W, SCREEN_H - 108 }); }   // [fxpic]
+        if (held >= 0 && app.seq != nullptr)
+        {
+            const int kf = fxvis::EqDrag::freqParam (*ty, eqDrag.band);
+            const int kg = fxvis::EqDrag::gainParam (*ty, eqDrag.band);
+            const bool fLock = kf >= 0 && lockable (kf);
+            const bool gLock = eqDrag.hasGain && kg >= 0 && lockable (kg);
+            if (! fLock && ! gLock)
+            {
+                app.seq->stepKnobTurned();
+                logLine (juce::String (title()) + ": no step lock for this parameter (FX3 / SHIFT layer)");
+                endEqDrag (false);
+                return true;
+            }
+            if (! app.seq->stepIsOn (track(), held)) { app.seq->stepKnobTurned(); endEqDrag (false); return true; }
+        }
+        unsigned liveKnobs = 0;                                                 // [eqtouch] clear any active live knob ticks cleanly
+        if (live.on)
+        {
+            for (int k = 0; k < 6; ++k) if (vm.knob[k].live_on && ! (vm.knob_hidden >> k & 1)) liveKnobs |= 1u << k;
+            live = {};
+        }
+        refresh();
+        int r[4]; fxpage_curve_box (&vm, r);
+        repaint ({ r[0], r[1], r[2], r[3] });
+        for (int k = 0; k < 6; ++k)
+            if (liveKnobs >> k & 1u) { fxpage_knob_box (&vm, k, r); repaint ({ r[0], r[1], r[2], r[3] }); }
+        return true;
+    }
+
     // [modvis] the values the DSP uses (LFO / ENV / AT / strip / locks, fx::Host::liveValues) on the knobs / dock bars
     // and the pictures. The animated FX icons' rules: ANIMATED FX ICONS on, at most fxanim's frame rate (20 a second),
     // frozen (last frame kept) while the audio load >= its freeze level; only this shown page reads; not while a step is
@@ -499,11 +782,12 @@ private:
     fxvis::LiveState live;
     int32_t curV[fx::kMaxParams] {};
     const fx::TypeInfo* curTy = nullptr;
+    bool maxShown = false;                                                     // [echotimes]
     double liveAt = 0.0;
     void liveValuesTick()
     {
         auto& d = fxanim::driver();
-        const bool allowed = app.settings.animFxIcons && ! picking && vm.pop_open == 0 && held < 0 && curTy != nullptr;
+        const bool allowed = app.settings.animFxIcons && ! picking && vm.pop_open == 0 && held < 0 && ! eqDrag.active() && curTy != nullptr;
         fx::LiveValues::Snap snap;
         uint32_t ran = live.ran;
         bool got = false;
@@ -517,7 +801,7 @@ private:
         }
         else if (! live.on) return;
         int r[fxvis::kLiveRects][4];
-        const int n = fxvis::liveUpdate (vm, live, curTy, curV, shift, slot, app.engine.getTempo(),
+        const int n = fxvis::liveUpdate (vm, live, curTy, curV, upper(), slot, app.engine.getTempo(),
                                          got, snap, ran, app.nowSec(), r);
         for (int i = 0; i < n; ++i) repaint ({ r[i][0], r[i][1], r[i][2], r[i][3] });
         if (n > 0) ++d.liveFrames;
@@ -526,12 +810,45 @@ private:
     // [fxpageanim] the full page's moving picture (fx/FxPageAnim.h): the icons' rules (setting, <= 20 fps, frozen on load)
     fxpageanim::State pageAnim;
     double animLastSound = -10.0;
+    // [rings-fx] a loaded effect's own picture in the big box
+    PicScreen ownPic;
+    void ownHandles (JuceRenderer& r, juce::Graphics& g) { if (vm.eq_nbands > 0) r.run (g, [this] (emit_fn e, void* c) { fxpage_own_handles (&vm, e, c); }); }   // [clouds-fx]
+    // [clouds-fx] a tap on that picture beside its handles: the effect's switch (CLOUDS: FREEZE), on a held step its lock
+    bool ownTap (int x, int y)
+    {
+        const auto* ty = fxtree::type (node()); const auto* d = ty != nullptr ? fx::loaded().byTree (ty->treeName) : nullptr;
+        if (d == nullptr || d->tap < 0 || ! ownPic.isOpen() || ! ownPic.box().contains (x, y)) return false;
+        const int k = d->tap; int32_t v[fx::kMaxParams] {}; fxtree::readValues (node(), *ty, v);
+        const auto& p = ty->params[k]; const auto other = [&] (int32_t a) { return a == p.minValue ? p.maxValue : p.minValue; };
+        if (held < 0 || app.seq == nullptr) { setParam (k, other (v[k])); return true; }
+        app.seq->stepKnobTurned();
+        if (! lockable (k)) { logLine (juce::String (title()) + ": no step lock for this parameter (FX3 / SHIFT layer)"); return true; }
+        if (! app.seq->stepIsOn (track(), held)) return true;
+        const int32_t raw = app.seq->stepLane (track(), held, slot * 6 + k), nv = other (raw != seq::kNoLock ? fx::laneToValue (p, raw) : v[k]);
+        const auto* ex = fx::extra (ty->treeName);
+        app.seq->setStepLane (track(), held, slot * 6 + k, fx::valueToLane (p, nv), (ex != nullptr ? ex->lockIdBase : 0x17) + k);
+        logLine (juce::String (title()) + " track " + juce::String (track() + 1) + " step " + juce::String (held + 1) + " lock " + p.name + " " + fxtree::logValue (p, nv));
+        refresh(); repaintAll(); return true;
+    }
+    void ownPicTick()
+    {
+        const auto* want = full && vm.big && vm.pic == PIC_OWN ? PicScreen::of (curTy) : nullptr;
+        if (want == nullptr && ! ownPic.isOpen()) return;
+        const bool still = ! app.settings.animFxIcons || picking || vm.pop_open != 0;
+        int32_t v[fx::kMaxParams] {};
+        for (int k = 0; curTy != nullptr && k < curTy->numParams; ++k) v[k] = curV[k];
+        if (want != nullptr && ! ownPic.isOpen()) repaint ({ FXBIG_X, FXBIG_Y, FXBIG_W, FXBIG_H });
+        ownPic.tick (want, track() * 4 + slot, v, curTy != nullptr ? curTy->numParams : 0, still, app.nowSec(), app.loadPct, app.haveAudio ? (long) audio_xruns() : 0,
+                     [this] (juce::Rectangle<int> r) { repaint (r); });
+    }
     void pageAnimTick()
     {
+        if (vm.pic == PIC_OWN) return;                                          // [rings-fx]
         if (! full || curTy == nullptr) { if (vm.anim_kind != 0) { vm.anim_kind = 0; pageAnim.reset(); } return; }
         auto& d = fxanim::driver();
         const double now = app.nowSec();
         if (now - pageAnim.at < 1.0 / d.hz && pageAnim.memoTy == curTy) return;   // a new effect: its picture at once
+        if (vm.pic != PIC_NONE && pageAnim.memoTy == curTy && ! picGate.due (now, d.hz, d.lastLoad, app.engine.isPlaying() ? app.engine.positionSteps() : -1.0, app.engine.getTempo())) return;   // [fxpic]
         auto& host = app.engine.fxHost();
         const int t = track();
         int v[fx::kMaxParams] {};
@@ -550,10 +867,31 @@ private:
         const bool soundOk = vm.anim_kind != FXA_TAPE && now - animLastSound < 0.5;
         const bool playing = allowed && (app.engine.isPlaying() || soundOk);
         if (playing && d.lastLoad >= d.loadFreeze) { pageAnim.at = now; return; }   // frozen: the last frame stays
+        dyn.tick (vm, vm.pic >= PIC_COMP && vm.pic <= PIC_MAXI && playing ? t * 4 + slot : vm.pic >= PIC_COMP && vm.pic <= PIC_MAXI ? dyn.key : fx::DynTap::kNone, now);   // [fxpic]
         const int before = vm.anim_kind;
+        const bool wasLit = vm.pic != PIC_NONE && fxpage_pic_lit (&vm) != 0, wasPlay = vm.anim_play != 0;   // [fxpic]
         if (fxpageanim::frame (vm, pageAnim, *curTy, v, app.engine.getTempo(), now, peak,
                                host.lfoPhase (t, slot), host.duckTriggers (t, slot), playing) || before != vm.anim_kind)
-            repaint ({ FXCURVE_X, FXCURVE_Y, FXCURVE_W, FXCURVE_H });
+        {
+            if (vm.pic != PIC_NONE && vm.anim_play && wasPlay && before == vm.anim_kind && ! wasLit && ! fxpage_pic_lit (&vm)) return;   // [fxpic] nothing moves: no frame
+            int r[4] { FXCURVE_X, FXCURVE_Y, FXCURVE_W, FXCURVE_H };
+            if (vm.big) fxpage_curve_box (&vm, r);
+            repaint ({ r[0], r[1], r[2], r[3] });
+        }
+    }
+    fxvis::PicGate picGate;
+    fx::DynView dyn;
+
+    // [fxpic] the slot's input behind the curve
+    fxvis::SpecView spec;
+    void specTick()
+    {
+        auto& d = fxanim::driver();
+        int r[fxvis::SpecView::kRects][4];
+        const int n = spec.tick (vm, track() * 4 + slot, full && vm.big != 0 && vm.curve_on != 0 && vm.pic == PIC_NONE, app.settings.animFxIcons && ! picking && vm.pop_open == 0,
+                       app.nowSec(), d.hz, d.lastLoad, d.loadFreeze, r,
+                       app.engine.isPlaying() ? app.engine.positionSteps() : -1.0, app.engine.getTempo());
+        for (int i = 0; i < n; ++i) repaint ({ r[i][0], r[i][1], r[i][2], r[i][3] });
     }
 
     // meters (COMPRESSOR) and the source lamp (DUCKER): read lock-free from the FX host, ballistics here (UI thread)
@@ -563,6 +901,7 @@ private:
     void liveTick()
     {
         if (vm.lfo_on) { lfoTick(); return; }                                // [unitfix3] TREMOLO / AUTO PAN
+        if (vm.big) return;                                                 // [fxpic] the picture has its own
         if (vm.ctl != FXCTL_COMP && vm.ctl != FXCTL_DUCK && vm.ctl != FXCTL_LIM) return;   // [unitfix3] + LIMITER
         const double now = juce::Time::getMillisecondCounterHiRes() * 0.001;
         if (now - lastLive < 0.016) return;                                   // ~60 frames a second
@@ -628,6 +967,8 @@ private:
 
     void openPicker()
     {
+        endEqDrag (false);                                                      // [eqtouch]
+        mixtree::lookForEffects (app);                              // [airwindows] a folder added since the start
         const auto cur = fxtree::typeName (node());
         const char* tiles[FXPICK_MAX] {};
         fxvis::fillPicker (pm, cur.toRawUTF8(), tiles, feat::on (feat::ExtraFx));   // [package] [fxvis] page 1 = stock's 11, ours on page 2+
@@ -652,6 +993,10 @@ private:
         const int i = fxpicker_hit (&pm, x, y);
         if (i == FXPICK_PREV || i == FXPICK_NEXT) { flipPage (i == FXPICK_NEXT ? 1 : -1); return true; }   // [fxapps]
         if (i == -1) return true;                                   // inside the popup, not on a tile
+        return pickTile (i);
+    }
+    bool pickTile (int i)                                           // [push2flow] a tap on tile i (also Push's pick)
+    {
         picking = false;
         if (i >= 0 && i < (int) pickTypes.size())
         {

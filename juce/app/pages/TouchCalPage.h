@@ -1,10 +1,13 @@
-// [system] UTILITY > TOUCH PANEL CALIBRATION (stock TouchPanelCalibrationView, emulator 2026-11-26): the four targets in
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
+// [system] UTILITY > SCREEN > TOUCH PANEL CALIBRATION (stock TouchPanelCalibrationView, emulator 2026-11-26): the four targets in
 // order top-left, top-right, bottom-left, bottom-right; each takes the raw touch panel reading (RX 0x2c / 0x2e; stock
 // of settled frames, then waits for the lift (tcal::Capture; the old take-on-lift rule took the idle ~4,3 reading as
 // a point at every pen-down, 2026-11-29 unit log); after the fourth, UTILITY comes back with the cursor on the row. Ours saves the set to /root/data/sp16app_touchcal.xml (stock's userTouchCalibration.xml is never
 // written) and applies it at once - only when it passes stock's corner check; otherwise the targets start over
 // (UNVERIFIED: stock's reaction to a bad set). BACK leaves without saving (UNVERIFIED).
 #pragma once
+#include "../../../src/plat/plat_storage.h"     // [plat] the data / internal / stick paths
 #include "../Page.h"
 #include "../Log.h"
 #include "../TouchCal.h"
@@ -61,7 +64,7 @@ private:
         c.valid = true;
         c.from = "ours (just calibrated)";                                     // [touchcal]
         app.touchCal = c;
-        logLine (c.save (juce::File ("/root/data/sp16app_touchcal.xml")) ? "touch calibration: saved" : "touch calibration: not saved");
+        logLine (c.save (juce::File (PLAT_DATA_DIR "/sp16app_touchcal.xml")) ? "touch calibration: saved" : "touch calibration: not saved");
         app.go (fromStart() ? PageId::Home : PageId::Utility);                  // [bootmenu]
     }
 };

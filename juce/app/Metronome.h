@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // [system] Metronome click and COUNT IN (audio thread side). Stock: Sequencer::setMetronomeMode (the metronome indicator
 // of the BPM/QUANTIZE popup) switches it; UTILITY METRONOME MONITOR (Master + Headphones / Headphones) and METRONOME
 // (OFF / 1 BAR / 2 BAR) plays that many bars of clicks before a recording start. The firmware holds no click file:
@@ -61,6 +63,7 @@ public:
     }
     // a click at offset `at` of this block (count-in)
     void startClick (int at, bool accent) { pos = -at; acc = accent; active = true; }
+    void silence() { active = false; }                     // [stopkill] ALL SOUND OFF: a ringing click ends (audio thread)
 
     // what the main out gets. [integrate] METRONOME MONITOR = Headphones: nothing here; this block's click is kept in
     // phonesClick() and the PHONES output adds it (Engine::aux). Master + Headphones: the main out carries it, and PHONES

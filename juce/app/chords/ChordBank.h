@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // [chords] a track's chords, shared by the CHORDS page and the SCALE pads (user 2026-12-14: "one or the other - scale or
 // chords": SET SCALE > PADS = NOTES / CHORDS). UI thread.
 //   - TrackData sp16appPadChords = 1: the track's SCALE pad mode plays its 16 chords (from any page); 0 / none = notes.
@@ -149,14 +151,22 @@ struct Bank
     Notes notesFor (int i)
     {
         if (i < 0 || i > 15 || pads[i].empty()) return {};
+        prev = peek (i);
+        return prev;
+    }
+    Notes peek (int i) const                                   // [padoct] the same, nothing played (VOICE LEAD stays)
+    {
+        if (i < 0 || i > 15 || pads[i].empty()) return {};
+        if (padNotes[i].n == 0) return voiceLead (pads[i], voicing(), prev);
+        Notes v = padNotes[i];
+        for (int k = 0; k < v.n; ++k) v.k[k] = (uint8_t) juce::jlimit (0, 127, v.k[k] + 12 * st.oct);
+        return v;
+    }
+    // [padoct] a chord moved by the SCALE pads' OCTAVE: a note that leaves 0..127 is left out
+    static Notes shifted (const Notes& n, int octave)
+    {
         Notes v;
-        if (padNotes[i].n > 0)
-        {
-            v = padNotes[i];
-            for (int k = 0; k < v.n; ++k) v.k[k] = (uint8_t) juce::jlimit (0, 127, v.k[k] + 12 * st.oct);
-        }
-        else v = voiceLead (pads[i], voicing(), prev);
-        prev = v;
+        for (int k = 0; k < n.n; ++k) if (const int q = n.k[k] + 12 * octave; q >= 0 && q <= 127) v.k[v.n++] = (uint8_t) q;
         return v;
     }
     int velocity (float padV) const { return st.vel > 0 ? st.vel : juce::jlimit (1, 127, (int) std::lround (padV * 127.0f)); }

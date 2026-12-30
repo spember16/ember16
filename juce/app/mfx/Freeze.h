@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // [freeze] FREEZE TO PATTERN for MIDI FX (docs/MIDI_FX.md "FREEZE TO PATTERN"). JUCE-free (Mac tests compile it bare).
 //  1. render(): what the track's MIDI FX chain sends for a pattern, offline on the UI thread: a heap mfx::Host + a
 //     seq::Clock driven exactly as Engine::mfxBegin / mfxRunBlock drive them (64-sample blocks, the same Ctx positions,

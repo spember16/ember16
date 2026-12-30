@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // [lenpop] PATTERN LENGTH popup (user 2026-12-09): an easy, visible way to set the current pattern's length, opened by
 // tapping the header's BAR:BEAT:STEP readout (Shell; stock has no touch action there). Drawn over the page it was
 // opened from (src/songpages.c lenpop_walk). Tap a bar box = that many whole bars; knob 1 = BARS (whole bars, one

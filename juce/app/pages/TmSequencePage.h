@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // TRACK MENU > SEQUENCE (src/tmseq.c draws it). Dock knobs 1-5: OFFSET, RETRIGGER CNT, RETRIGGER SPD, SHIFT, SHIFT AREA
 // of the selected track (SequencerData). Holding a step key edits that step's own OFFSET / RETRIGGER CNT / SPD instead
 // (the red names are the step-lockable ones; stock step ids 10 / 0xb / 0xc). SHIFT rotates the track's steps one step
@@ -5,8 +7,9 @@
 // [tidy3] the focused SEQUENCE strip tapped again = stock's SEQUENCE full page (PageId::SeqFull, this class with
 // full = true; LS_L_630, check2_sequence_full.png): HOME > TRACK MENU > SEQUENCE, step pads + marks of the shown bar,
 // FULL / HALF / PARAM (step input type), BAR1..BAR4, CLEAR TRIGGERS (confirm), QUANTIZE; the same dock and knobs.
-// BACK / the back icon: the SEQUENCE dock. (MIDI FILE IMPORT moved to UTILITY > APPS > FILES, user option C.)
+// BACK / the back icon: the SEQUENCE dock. (MIDI FILE IMPORT moved to UTILITY > SYSTEM > APPS > FILES, user option C.)
 #pragma once
+#include "../../../src/plat/plat_storage.h"     // [plat] the data / internal / stick paths
 #include "../Page.h"
 #include "../Log.h"
 #include "../Sequencer.h"
@@ -63,6 +66,7 @@ public:
                 {
                     dock_text_label (emit, c, "PROBABILITY", 2, 1, 0);             // [uipolish] as the label pictures
                 }
+                if (plugChShown) dock_text_label (emit, c, "CH", 2, 1, 0);       // [plugnotes] red: a step lock
                 static const char* lb[3] = { "RESET", "RATE", "LENGTH" };
                 static const int cx[3] = { 426, 564, 702 };
                 for (int i = 0; i < 3; ++i) dock_text_label (emit, c, lb[i], cx[i] == 426 ? 3 : cx[i] == 564 ? 4 : 5, 0, 0);   // [uipolish]
@@ -161,6 +165,21 @@ public:
             if (const int d = ps.enc_delta[3]; d != 0) { sq->setPatternReset (sq->patternReset() + (d > 0 ? 1 : -1)); any = true; }
             if (const int d = ps.enc_delta[4]; d != 0) { sq->setTrackRate (t, sq->trackRate (t) + (d > 0 ? 1 : -1)); any = true; }
             if (const int d = ps.enc_fast[5]; d != 0) { sq->setTrackLength (t, sq->trackLength (t) + d); any = true; }
+            if (const int d = ps.enc_delta[2]; d != 0 && isPluginTrack (t))
+            {   // [plugnotes] PLUGIN: SHIFT + knob 3 = CH. Held step = its CH lock (1..16; below 1 = none: the track's CHANNEL),
+                // no step = the track's CHANNEL (as PLUGIN > NOTES > CHANNEL)
+                any = true;
+                if (step >= 0)
+                {
+                    const int32_t cur = sq->noteParam (t, step, Sequencer::kNoteCh);
+                    const int base = cur == seq::kNoLock ? plugnotes::channelOf (tracks::track (app, t)) : (int) cur;
+                    const int v = cur == seq::kNoLock && d < 0 ? base : base + (d > 0 ? 1 : -1);
+                    sq->setNoteParam (t, step, Sequencer::kNoteCh, v < 1 ? seq::kNoLock : juce::jlimit (1, 16, v));
+                    sq->stepKnobTurned();
+                    logLine ("seq: step " + juce::String (step + 1) + " CH " + (v < 1 ? juce::String ("--") : juce::String (juce::jlimit (1, 16, v))));
+                }
+                else plugnotes::setChannel (app, t, juce::jlimit (1, 16, plugnotes::channelOf (tracks::track (app, t)) + (d > 0 ? 1 : -1)));
+            }
             if (const int d = ps.enc_delta[2]; d != 0 && isMidiTrack (t))
             {   // [stockgaps] MIDI / AS-1: SHIFT + knob 3 = PROBABILITY (knob 6 is stock's TRANSPOSE; SHIFT + 6 is LENGTH).
                 // Held step = that step, no step = the track default; the same values as on sample tracks (1.61).
@@ -184,7 +203,7 @@ public:
         for (int k = 0; k < 5; ++k)
         {
             if (k >= 3 && app.held ("shift")) continue;                         // [polylong] the SHIFT layer
-            if (k == 2 && app.held ("shift") && isMidiTrack (t)) continue;      // [stockgaps] MIDI: SHIFT + 3 = PROBABILITY
+            if (k == 2 && app.held ("shift") && (isMidiTrack (t) || isPluginTrack (t))) continue;   // [stockgaps] MIDI: SHIFT + 3 = PROBABILITY ([plugnotes] PLUGIN: CH)
             // [tidy3] OFFSET / RETRIGGER CNT through stock's acceleration (check2 S_k*: 5 quick detents = +9)
             const int d = k < 2 ? ps.enc_fast[k] : ps.enc_delta[k];
             if (d == 0) continue;
@@ -197,7 +216,7 @@ public:
                 const int id = k == 0 ? 10 : k == 1 ? 0xb : 0xc;
                 int v = sq->stepParam (t, step, id);
                 if (v == seq::kNoLock) v = trackValue (k);
-                v = clampValue (k, v + d);
+                v = k == 2 ? seq::retrigStep (v, d) : clampValue (k, v + d);   // [stockrates]
                 sq->setStepParam (t, step, id, v);
                 sq->stepKnobTurned();
                 logLine ("seq: step " + juce::String (step + 1) + " " + names[k] + " " + juce::String (v));
@@ -209,7 +228,7 @@ public:
                 if (k == 1) dd.retrigCount = clampValue (1, dd.retrigCount + d);
                 if (k == 2)
                 {
-                    const int i = clampValue (2, speedIndex (dd.retrigSpeed) + d);
+                    const int i = seq::retrigStep (speedIndex (dd.retrigSpeed), d);
                     dd.retrigSpeed = seq::makeFraction (seq::kRetrigSpeeds[i].perBeat, seq::kRetrigSpeeds[i].beats);
                 }
                 sq->setTrackDefaults (t, dd);
@@ -362,6 +381,8 @@ private:
     char readoutBuf[96] {};
     bool isSampleTrack (int t) { return tracks::track (app, t).getProperty ("trackMode", "Sample").toString() == "Sample"; }
     bool isMidiTrack (int t) { return ttype::isMidiFamily (ttype::of (tracks::track (app, t))); }   // [stockgaps] MIDI / AS-1
+    bool isPluginTrack (int t) { return ttype::isPluginLike (ttype::of (tracks::track (app, t))); }      // [plugnotes]
+    bool plugChShown = false;                                                   // [plugnotes] SHIFT layer, knob 3 = CH
     int lastHeld = -2, lastTrack = -1;
     static constexpr const char* names[5] = { "OFFSET", "RETRIGGER CNT", "RETRIGGER SPD", "SHIFT", "SHIFT AREA" };
 
@@ -378,7 +399,7 @@ private:
     }
     static int speedIndex (int32_t fraction)
     {
-        for (int i = 0; i < 9; ++i)
+        for (int i = 0; i < seq::kRetrigAll; ++i)
             if (seq::makeFraction (seq::kRetrigSpeeds[i].perBeat, seq::kRetrigSpeeds[i].beats) == fraction) return i;
         return 2;
     }
@@ -398,6 +419,7 @@ private:
                                          "p0675_parametername", "p0676_parametername", nullptr };
         for (int i = 0; i < 6; ++i) { view.knob[i] = {}; view.knob[i].label = labels[i]; }
         midiProbShown = false;                                                 // [stockgaps]
+        plugChShown = false;                                                   // [plugnotes]
         auto* sq = app.seq;
         if (sq == nullptr) { repaintAll(); return; }
         const int t = app.model.selected, step = sq->heldStep();
@@ -416,7 +438,7 @@ private:
         std::snprintf (view.knob[0].value, sizeof view.knob[0].value, "%d", v[0]);
         view.knob[0].gauge = 2; view.knob[0].pos = 0.5f + (float) v[0] / (2.0f * seq::kOffsetMax);
         std::snprintf (view.knob[1].value, sizeof view.knob[1].value, "%d", v[1]);
-        std::snprintf (view.knob[2].value, sizeof view.knob[2].value, "%s", seq::kRetrigSpeeds[juce::jlimit (0, 8, v[2])].name);
+        std::snprintf (view.knob[2].value, sizeof view.knob[2].value, "%s", seq::kRetrigSpeeds[juce::jlimit (0, seq::kRetrigAll - 1, v[2])].name);
         std::snprintf (view.knob[3].value, sizeof view.knob[3].value, "< >");
         const int area = sq->trackShiftArea (t);
         if (area < 0) std::snprintf (view.knob[4].value, sizeof view.knob[4].value, "ALL");
@@ -442,6 +464,14 @@ private:
             std::snprintf (view.knob[5].value, sizeof view.knob[5].value, "%d", sq->trackLength (t));
             probShown = false;
             midiProbShown = isMidiTrack (t);                                   // [stockgaps] SHIFT + knob 3 PROBABILITY
+            plugChShown = isPluginTrack (t);                                   // [plugnotes] SHIFT + knob 3 CH
+            if (plugChShown)
+            {
+                view.knob[2].label = nullptr; view.knob[2].gauge = 0; view.knob[2].dim = 0;
+                const int32_t l = step >= 0 ? sq->noteParam (t, step, Sequencer::kNoteCh) : seq::kNoLock;
+                const int ch = l != seq::kNoLock ? (int) l : plugnotes::channelOf (tracks::track (app, t));
+                std::snprintf (view.knob[2].value, sizeof view.knob[2].value, "%d", ch);
+            }
             if (midiProbShown)
             {
                 view.knob[2].label = nullptr; view.knob[2].gauge = 0; view.knob[2].dim = 0;
@@ -463,7 +493,7 @@ private:
         if (probShown)
         {   // label: our optional picture /root/data/sp16app_skin/p0835_probtrans.png (1.61's PROB/TRANS label, an
             // edited Pioneer picture, not in the repo), else drawn in code (paint)
-            static const bool pic = juce::File ("/root/data/sp16app_skin/p0835_probtrans.png").existsAsFile();
+            static const bool pic = juce::File (PLAT_DATA_DIR "/sp16app_skin/p0835_probtrans.png").existsAsFile();
             view.knob[5].label = pic ? "../../../../data/sp16app_skin/p0835_probtrans" : nullptr;
             const int pv = step >= 0 && sq->stepProb (t, step) != 0 ? sq->stepProb (t, step) : sq->trackProb (t);
             pads::probName (pv, view.knob[5].value, (int) sizeof view.knob[5].value);

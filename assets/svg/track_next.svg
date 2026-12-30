@@ -1,0 +1,3 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="50" height="32" viewBox="0 0 50 32">
+  <g fill="{{fg}}"><path d="M10.5 8.5 V23.5 L23 16 Z"/><path d="M24 8.5 V23.5 L36.5 16 Z"/><path d="M38 8.5 H40 V23.5 H38 Z"/></g>
+</svg>

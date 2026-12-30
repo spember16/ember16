@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 #pragma once
 // Module configuration for the SP-16 target (also passed as -D flags to every module unit).
 #include <juce_core/juce_core.h>

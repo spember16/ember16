@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+/* Copyright (C) 2026 the EMBER16 authors */
 /* [grainpower] Overlays on a waveform (GRAIN grains + cloud, WAVE table frame / position): one frame -> screen column
  * rule for every view, the exact inverse of wavelook_columns' column edges (src/wavepyr.h: column x covers frames
  * [f0 + spp * x, f0 + spp * (x + 1)), spp = (f1 - f0) / w). The STOCK style's columns use the same edges (floored),

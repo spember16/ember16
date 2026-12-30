@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // [voice] Project tree <-> voice parameters (UI thread only). Reads the current scene's TrackData<t> (PlaybackData,
 // AmpEnvelopeData, LfoData, SliceData) plus the loaded sample (TrackInfo) into a vc::VoiceParams snapshot, and writes
 // edits back into the tree with stock's value types (int32 ints, double norms that are float k/127, strings), so the
@@ -28,6 +30,24 @@ inline const char* lfoShapeName (int i)
 {
     static const char* n[] = { "Sine", "Triangle", "Saw", "Square", "Pulse25", "Pulse12", "Random" };
     return n[juce::jlimit (0, 6, i)];
+}
+
+// [stockrates] LfoData speed with SYNC on: stock's entry (norm * 11), or the old EMBER16 triplet named by sp16xLfoSync
+// while the speed is still stock's nearest entry to it
+inline const char* const kLfoSyncProp = "sp16xLfoSync";
+inline int lfoSyncOf (const juce::ValueTree& lfo)
+{
+    const int s = vc::lfoSyncIndex ((double) lfo.getProperty ("speed", 0.0));
+    if (lfo.hasProperty (kLfoSyncProp))
+        for (int i = vc::kLfoSyncStock; i < vc::kLfoSyncAll; ++i)
+            if (lfo.getProperty (kLfoSyncProp).toString() == vc::lfoSyncName (i) && vc::lfoSyncNearest (i) == s) return i;
+    return s;
+}
+inline void setLfoSyncOf (juce::ValueTree lfo, int idx)
+{
+    if (! lfo.isValid()) return;
+    lfo.setProperty ("speed", vc::lfoSyncNorm (idx < vc::kLfoSyncStock ? idx : vc::lfoSyncNearest (idx)), nullptr);
+    if (idx >= vc::kLfoSyncStock) lfo.setProperty (kLfoSyncProp, vc::lfoSyncName (idx), nullptr); else lfo.removeProperty (kLfoSyncProp, nullptr);
 }
 
 // [grain] GRAIN per track, stored as 1.63 did: extra properties on the track's LfoData node (1.63 kept them on its LFO
@@ -89,8 +109,8 @@ inline bool isWave (const ProjectInfo& p, int t) { return ((int) node (p, t, "Lf
 // sample (and the M.TMP bands / onsets) through the posted parameters, so it carries over only when that sample stays:
 // the same decoded sample (prj::attachedTo keeps the snapshot's views then), the same SAMPLE / GRAIN / WAVE engine, the
 // same TIME STRETCH, direction and trigger mode. The rest (volume, pan, envelope, LFO, start / length, pitch, FX ...)
-// changes under the playing voice as a knob edit does. Stock 1.60 plays a scene change through (tester's project
-// "Holohan 137 Nutta", 2026-12-07); a track whose sample changes is still cut, as before (stock UNVERIFIED).
+// changes under the playing voice as a knob edit does. Stock 1.60 plays a scene change through (a tester's
+// project, 2026-12-07); a track whose sample changes is still cut, as before (stock UNVERIFIED).
 inline int engineOf (const juce::ValueTree& td)
 {
     const auto l = td.getChildWithName ("LfoData");
@@ -185,12 +205,13 @@ inline vc::VoiceParams buildFrom (const juce::ValueTree& td, const TrackInfo& tr
     const auto lfo = td.getChildWithName ("LfoData");
     v.lfoShape = lfoShape (lfo.getProperty ("type", "Sine").toString());
     v.lfoSync = (bool) lfo.getProperty ("sync", false);
-    v.lfoSpeed = v.lfoSync ? juce::jlimit (0, 11, (int) std::lround ((double) lfo.getProperty ("speed", 0.0) * 11.0))   // UNVERIFIED sync encoding
+    v.lfoSpeed = v.lfoSync ? lfoSyncOf (lfo)                                                 // [stockrates]
                            : normIndex (lfo.getProperty ("speed"), 21);
     v.lfoDepth = juce::jlimit (-64, 127, (int) lfo.getProperty ("depth", 63));
-    v.lfoPhase = juce::jlimit (0, 127, (int) lfo.getProperty ("phaseOffset", 0));
+    v.lfoPhase = juce::jlimit (0, 99, (int) lfo.getProperty ("phaseOffset", 0));   // [lfofix] stock 0..99 (Voice.h Lfo::reset)
     v.lfoDest = (int) lfo.getProperty ("destination", 0);
     v.lfoRetrigger = lfo.getProperty ("triggerMode", "Trigger").toString() != "Free";
+    v.lfoTrigHalf = lfo.getProperty ("triggerOn", "Full").toString() == "FullAndHalf";
     v.lfoBypass = (bool) lfo.getProperty ("bypass", false);
     v.lfoSeed = (uint32_t) (int) lfo.getProperty ("randStartNum", 0);
     // [mod] our 1.63 extras, extra LfoData properties (stock ignores unknown properties; absent = 1.63's defaults).

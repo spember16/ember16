@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // [mixout] The mix buses after the tracks (audio thread side): SEND bus + its effect, the MASTER effect, master
 // volume, SOFT LIMITER, the SEND / MASTER meters, the headphone (PHONES) feed and the analog filter loop (Dave Smith
 // filter, hardware only). Plain C++ (no JUCE): tools/mixbus_test.cpp runs it on the Mac.
@@ -23,6 +25,8 @@
 #include <cstdint>
 #include <cstring>
 #include "BusFx.h"
+#include "MasterChain.h"                                 // [masterpage] the MASTER page's fixed chain
+#include "../fx/SpecTap.h"      // [fxpic]
 #include "../fx/LiveValues.h"                             // [modvis]
 #include "../SeqCore.h"
 #include "../../../src/threads.h"                           // [multicore] threads_mlock_new
@@ -110,6 +114,7 @@ public:
     {
         slot[kSecond].cur = new BusLoad();                       // [busboth] NONE (fades in from nothing, no click)
         slot[kSecond].cur->master = true;
+        master.prepare (44100.0);                                // [masterpage] (the engine runs at 44.1 kHz; prepare() is never called)
     }
     ~MixBus()
     {
@@ -142,7 +147,7 @@ public:
                 l->unit = type->create();
                 if (l->unit != nullptr && type == &fx::stock::kCompressorType)                       // [stockgaps] LOOK AHEAD:
                     static_cast<fx::stock::CompressorUnit*> (l->unit)->busLookAhead = true;          // the bus unit only (stock)
-                if (l->unit) l->unit->prepare (sampleRate, kMaxBlock);
+                if (l->unit) { l->unit->setSeed (129u + (uint32_t) s); l->unit->prepare (sampleRate, kMaxBlock); }   // [lofidust] seed (tracks: 1..112)
             }
             if (l->unit != nullptr) threads_mlock_new();   // [multicore] present + locked before the audio side
             if (! std::strcmp (type->treeName, "FxType_Ducker"))                                    // [busfx]
@@ -206,9 +211,12 @@ public:
                 ++s.liveLoad; s.liveDirty = true;                    // [modvis]
                 s.wet = s.bypass.load() ? 0.0f : 1.0f;
                 s.idle = 0;
+                s.gen = l->unit != nullptr ? l->unit->generators() : 0;  // [lofidust]
             }
         tempo = bpm;
     }
+    // [lofidust] the transport plays (once per block, after it moved): LO-FI's DUST sounds without input too
+    void transport (bool on) { running = on; }
     // [busfx] a note starts on track src (audio thread, Engine::noteOn): a DUCKER on the bus whose SOURCE is src ducks
     // ([busboth] in either slot)
     void noteOn (int src)
@@ -229,16 +237,54 @@ public:
     // caller's; n <= kMaxBlock; at = offset of this piece inside the block
     float* sendL() { return sL; }
     const float* returnL() const { return rtL; }                 // [netbus] the send return of the last finish() (n frames;
+    bool returned() const { return rtDirty; }                   // [optaudio] false: both are zeros
     const float* returnR() const { return rtR; }                 // zeros when the effect is on the master or idle)
     float* sendR() { return sR; }
-    void clearSend (int n) { std::memset (sL, 0, sizeof (float) * (size_t) n); std::memset (sR, 0, sizeof (float) * (size_t) n); sendAny = false; }
-    void markSend() { sendAny = true; }
+    void clearSend (int n)
+    {
+        if (sendDirty) { std::memset (sL, 0, sizeof (float) * (size_t) sendN); std::memset (sR, 0, sizeof (float) * (size_t) sendN); sendDirty = false; sendN = 0; }   // [optaudio] only after something was written
+        sendN = std::max (sendN, std::min (n, kMaxBlock)); sendAny = false;          // (what this piece may write)
+    }
+    void markSend() { sendAny = sendDirty = true; }
+    // [stopkill] ALL SOUND OFF (audio thread): the bus effects' tails in steps (Unit::resetStep) - unit u = 0 / 1: slot 0
+    // now / fading out, 2 / 3: slot 1, 4: the MASTER page's stages. Returns the next step of unit u, -1 = it is done.
+    // The settings stay.
+    static constexpr int kResetUnits = 5;
+    int resetUnitStep (int u, int step)
+    {
+        if (u == 4) { master.resetTails(); return -1; }
+        auto& s = slot[u >> 1];
+        BusLoad* l = (u & 1) ? s.prev : s.cur;
+        if (l != nullptr && l->unit != nullptr && ! l->unit->resetStep (step)) return step + 1;
+        s.idle = kSleepSamples;
+        return -1;
+    }
 
+    // [optaudio] the SEND effect of slot kMain on the send sum, by itself: it needs nothing of the master sum, so a helper
+    // core can run it while the audio thread adds the tracks up. finish() then only adds its return (the same sums).
+    // sendJob(): would it do anything now (one effect in SEND routing, no cross-fade)? audio thread, after the send sum's
+    // markSend; runSend(): any core, once a piece, before finish().
+    bool sendWaits() const { const auto& s = slot[kMain]; return s.prev == nullptr && s.cur != nullptr && s.cur->unit != nullptr && ! s.cur->master && s.idle < kSleepSamples; }   // a SEND effect that is awake, no cross-fade
+    bool sendJob() const
+    {
+        const auto& s = slot[kMain];
+        return s.prev == nullptr && s.cur != nullptr && s.cur->unit != nullptr && ! s.cur->master && (sendAny || s.idle < kSleepSamples);
+    }
+    void runSend (int n)
+    {
+        auto& s = slot[kMain];
+        Unit* const u = s.cur->unit;
+        applyParams (s);
+        tickLive (s);
+        sendRan = sendStage (s, u, s.wet, true, sL, sR, n);
+        sendDone = true;
+    }
     // after every track of a piece: L/R = the master sum (in place). Runs the bus effect(s), master volume, limiter.
-    void finish (float* L, float* R, int n)
+    // [optaudio] still: the caller knows L / R are all zeros (no track was mixed)
+    void finish (float* L, float* R, int n, bool still = false)
     {
         if (n > kMaxBlock) n = kMaxBlock;
-        std::memset (rtL, 0, sizeof (float) * (size_t) n); std::memset (rtR, 0, sizeof (float) * (size_t) n);   // [netbus]
+        if (rtDirty) { std::memset (rtL, 0, sizeof (float) * (size_t) rtN); std::memset (rtR, 0, sizeof (float) * (size_t) rtN); rtDirty = false; }   // [netbus] ([optaudio] only after a return)
         const float tg = returnTarget.load (std::memory_order_relaxed);
         const float g0 = retGain, dg = (tg - g0) / (float) n;
         retGain = tg;
@@ -247,9 +293,15 @@ public:
             const auto& s2 = slot[kSecond];
             if ((s2.cur != nullptr && s2.cur->unit != nullptr) || s2.prev != nullptr) runSlot (slot[kSecond], true, L, R, g0, dg, n);
         }
+        // [masterpage 2026-12-20] the MASTER page's chain BEFORE the master volume (GLUE > TAPE > TILT > IMAGER >
+        // MAXIMIZER; off = untouched). While MASTER is ON the volume is capped at unity (tracks::pushMaster): the
+        // CEILING holds at the output.
+        master.process (L, R, n);
         // master volume (ramped). [levelmatch] no digital limiter: stock's SOFT LIMITER is the analog line 134 only
         const float tm = masterTarget.load (std::memory_order_relaxed);
+        if (still && simd::zero (L, R, n)) { mGain = tm; return; }                   // [optaudio] nothing came out of the effects either
         float m = mGain; const float dm = (tm - m) / (float) n;
+        if (dm == 0.0f) { if (m != 1.0f) { simd::scale (L, m, n); simd::scale (R, m, n); } return; }   // [optaudio] settled: a constant (x1 = untouched)
         for (int i = 0; i < n; ++i)
         {
             m += dm;
@@ -264,6 +316,12 @@ public:
     {
         const float t = phonesTarget.load (std::memory_order_relaxed);
         float g = phGain; const float d = (t - g) / (float) n;
+        if (d == 0.0f)                                                               // [optaudio] settled: a constant gain
+        {
+            simd::scaleTo (pL, L, g, n); simd::scaleTo (pR, R, g, n);
+            raise (phPkL, simd::peak (pL, n)); raise (phPkR, simd::peak (pR, n));
+            return;
+        }
         float a = 0.0f, b = 0.0f;
         for (int i = 0; i < n; ++i) { g += d; pL[i] = L[i] * g; pR[i] = R[i] * g; a = std::max (a, std::fabs (pL[i])); b = std::max (b, std::fabs (pR[i])); }
         phGain = t;
@@ -319,6 +377,7 @@ private:
         int32_t sent[fx::kMaxParams] {};
         float wet = 1.0f;
         int idle = kSleepSamples;
+        uint32_t gen = 0;                  // [lofidust] audio: Unit::generators()
         std::atomic<float> mIn[2] {}, mOut[2] {}, mGr { 0.0f }, lfoPh { -1.0f };           // [busfx] page meters
         std::atomic<bool> mFresh { false };
         std::atomic<uint32_t> duckTrig { 0u };
@@ -331,12 +390,7 @@ private:
     void runSlot (Slot& s, bool fallbackMaster, float* L, float* R, float g0, float dg, int n)
     {
         Unit* u = s.cur != nullptr ? s.cur->unit : nullptr;
-        if (u != nullptr)
-        {
-            applyParams (s);
-            s.live.tick();                                        // [modvis] the bus has no modulation: moved stays 0
-            if (s.liveDirty) { s.liveDirty = false; s.live.publish (s.sent, s.cur->type->numParams, 0u, s.liveLoad); }
-        }
+        if (u != nullptr && ! (sendDone && &s == &slot[kMain])) { applyParams (s); tickLive (s); }
         const bool mm = s.cur != nullptr ? s.cur->master : fallbackMaster;
         if (s.prev == nullptr) route (s, u, mm, s.wet, true, L, R, sL, sR, g0, dg, n);
         else
@@ -355,6 +409,21 @@ private:
             if (f >= 1.0f) { if (! s.in.retire (s.prev)) { /* ring full: leaked */ } s.prev = nullptr; }
         }
     }
+    static void tickLive (Slot& s)
+    {
+        s.live.tick();                                            // [modvis] the bus has no modulation: moved stays 0
+        if (s.liveDirty) { s.liveDirty = false; s.live.publish (s.sent, s.cur->type->numParams, 0u, s.liveLoad); }
+    }
+    // the effect on the send sum (or its tail); true = it ran
+    bool sendStage (Slot& s, Unit* u, float& w, bool live, float* S, float* SR, int n)
+    {
+        if (live && texture (s)) s.idle = 0;                        // [lofidust]
+        const bool runFx = u != nullptr && (sendAny || ! live || s.idle < kSleepSamples);
+        if (runFx && live) { if (sendAny) s.idle = 0; else s.idle += n; }
+        if (runFx) runEffect (s, u, w, live, S, SR, n);
+        return runFx;
+    }
+    bool sendDone = false, sendRan = false;                         // [optaudio] runSend ran for this piece / its effect did
     void applyParams (Slot& s)
     {
         const TypeInfo* ty = s.cur->type;
@@ -362,22 +431,39 @@ private:
         {
             const auto& p = ty->params[k];
             int32_t v = s.cur->value[k].load (std::memory_order_relaxed);
-            v = v < p.minValue ? p.minValue : v > p.maxValue ? p.maxValue : v;
+            v = fx::clampValue (p, v);                                 // [echotimes]
             if (v != s.sent[k]) { s.sent[k] = v; s.cur->unit->setParam (k, v); s.liveDirty = true; }   // [modvis]
         }
         s.cur->unit->setTempo (tempo);
+        if (s.gen != 0) s.cur->unit->setRunning (running);                                     // [lofidust]
+    }
+    // [lofidust] the slot's texture sounds now: the SEND effect runs although no track sends
+    bool texture (const Slot& s) const
+    {
+        if (s.gen == 0 || ! running || s.bypass.load (std::memory_order_relaxed)) return false;
+        for (int k = 0; k < fx::kMaxParams; ++k) if ((s.gen >> k & 1u) && s.sent[k] > 0) return true;
+        return false;
     }
     // [busfx] one routing: MASTER = the effect on the master sum; SEND = the effect on the send sum, then the SEND return
     // (gain ramp g0 + i dg) into the master. live = the current load (meters, sleep counter); the fading-out one runs as is
     void route (Slot& s, Unit* u, bool master, float& w, bool live, float* L, float* R, float* S, float* SR, float g0, float dg, int n)
     {
         if (master) { if (u != nullptr) runEffect (s, u, w, live, L, R, n); return; }
-        const bool runFx = u != nullptr && (sendAny || ! live || s.idle < kSleepSamples);
-        if (runFx && live) { if (sendAny) s.idle = 0; else s.idle += n; }
-        if (runFx) runEffect (s, u, w, live, S, SR, n);
+        const bool early = sendDone && live && &s == &slot[kMain];   // [optaudio] another core did it already (runSend)
+        const bool runFx = early ? sendRan : sendStage (s, u, w, live, S, SR, n);
+        if (early) sendDone = false;
         if (! sendAny && ! runFx) return;
         float pl = 0.0f, pr = 0.0f, g = g0;
         const bool tap = live && &s == &slot[kMain];                // [netbus] the send return, for EMBERLINE's FX RETURN
+        rtDirty |= tap; rtN = n; if (runFx) sendDirty = true;                // [optaudio]
+        if (dg == 0.0f)                                             // [optaudio] the SEND level stands still
+        {
+            simd::scale (S, g, n); simd::scale (SR, g, n);
+            simd::add (L, S, n); simd::add (R, SR, n);
+            if (tap) { std::memcpy (rtL, S, sizeof (float) * (size_t) n); std::memcpy (rtR, SR, sizeof (float) * (size_t) n); }
+            pl = simd::peak (S, n); pr = simd::peak (SR, n);
+        }
+        else
         for (int i = 0; i < n; ++i)
         {
             g += dg;
@@ -391,6 +477,7 @@ private:
     void runEffect (Slot& s, Unit* u, float& wv, bool live, float* L, float* R, int n)
     {
         const float target = live ? (s.bypass.load (std::memory_order_relaxed) ? 0.0f : 1.0f) : wv;
+        if (live) fx::gSpecTap.push (fx::SpecTap::kBus + (int) (&s - slot), L, R, n);   // [fxpic]
         if (target == 0.0f && wv == 0.0f) return;                 // bypassed: dry
         if (target == 1.0f && wv == 1.0f) u->process (L, R, n);
         else
@@ -406,8 +493,7 @@ private:
             wv = w;
         }
         // [busfx] NaN / Inf guard (the tracks have one in Engine): clear the effect, output silence this block
-        bool bad = false;
-        for (int i = 0; i < n; ++i) bad |= ! (L[i] > -1e30f && L[i] < 1e30f) || ! (R[i] > -1e30f && R[i] < 1e30f);
+        const bool bad = simd::wild (L, n) || simd::wild (R, n);
         if (bad) { u->reset(); std::memset (L, 0, sizeof (float) * (size_t) n); std::memset (R, 0, sizeof (float) * (size_t) n); nanCount.fetch_add (1, std::memory_order_relaxed); }
         if (! live) return;
         float i2[2], o2[2], gr = 0.0f, ph;                         // [busfx] meters / LFO phase for the page
@@ -421,6 +507,9 @@ private:
     }
 
     Slot slot[2];                      // [busboth] kMain, kSecond
+public:
+    MasterChain master;                // [masterpage] before the master volume (capped at unity while ON)
+private:
     std::atomic<bool> masterMode { false }, limiter { false };
     std::atomic<int> trackSend[16] {};
     std::atomic<uint32_t> postMask { 0u };
@@ -428,7 +517,9 @@ private:
     std::atomic<float> sendPkL { 0.0f }, sendPkR { 0.0f }, phPkL { 0.0f }, phPkR { 0.0f };
     double sampleRate = 44100.0, tempo = 120.0;
     float retGain = sendReturnGain (100), mGain = 1.0f, phGain = 1.0f;
-    bool sendAny = false;
+    int sendN = kMaxBlock, rtN = kMaxBlock;                              // [optaudio] ... in their first N frames
+    bool sendDirty = false, rtDirty = false;                            // [optaudio] sL / sR, rtL / rtR may hold something
+    bool sendAny = false, running = false;                              // [lofidust] running: the transport plays
     float sL[kMaxBlock] {}, sR[kMaxBlock] {}, dL[kMaxBlock] {}, dR[kMaxBlock] {};
     float rtL[kMaxBlock] {}, rtR[kMaxBlock] {};                                         // [netbus] last finish()'s send return
     float aL[kMaxBlock] {}, aR[kMaxBlock] {}, tL[kMaxBlock] {}, tR[kMaxBlock] {};       // [busfx] cross-fade copies (slots run in turn)

@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+/* Copyright (C) 2026 the EMBER16 authors */
 /* [pcm] Native PCM sample storage formats (OPTIMIZATION_NOTES item 18 b). Header-only, C and C++ (juce/app/Pcm.h, the
  * waveform pyramid src/wavepyr.h). A sample is kept in RAM in its file's own resolution and converted to float only
  * where it is read. Every conversion is EXACT: an int16 times 2^-15 and an int24 times 2^-23 are representable floats,

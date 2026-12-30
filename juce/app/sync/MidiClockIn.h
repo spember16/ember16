@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // MIDI input thread (always running while the sequencer opened). [midi] Every message goes to MidiHub (notes/CC to
 // tracks, soft thru per MIDI OUT MODE). Clock / START / CONTINUE / STOP / SONG POSITION are followed only from the
 // PROJECT SETTING (MIDI IN) switches allow (MidiSettingData > Input: CLOCK, START/STOP/CONTINUE, SONG POSITION).

@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+/* Copyright (C) 2026 the EMBER16 authors */
 /* TRACK SETTING page (header grid icon; stock LS_L_200 with tile layout LS_L_201_5,
  * private/ref/stock_pages/icon_tracksetting.png): per tile VELOCITY on/off, CHOKE group, pad COLOR #01..#16;
  * dock VELOCITY CHOKE COLOR for the selected track. The dock cells come from a per-page list (knob[], nknobs) so our

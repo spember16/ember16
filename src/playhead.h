@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+/* Copyright (C) 2026 the EMBER16 authors */
 /* [pbplay] stock 1.60's playhead over a waveform view while the track plays (header-only: PLAYBACK full page
  * drawRect (x-1, 2, 4, 201, 1) in c001 (black) then drawRect (x, 2, 2, 199, 1) in c091 ("playback position", white);
  * c091, SAMPLING mode the detail's drawRect pair clipped to the widget. x = round (timeToX (play position)), local

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // [midiguides] MIDI INSTRUMENT GUIDES: midi.guide CSV files (the public pencilresearch/midi dataset, CC BY-SA 4.0,
 // https://github.com/pencilresearch/midi - format: its CONTRIBUTING.md "The MIDI Guide CSV Format" + template.csv) read
 // from <storage>/PIONEER DJ SAMPLER/MIDI/Guides/ at run time (nothing bundled). Plain C++17 (no JUCE): Mac-tested by

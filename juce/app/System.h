@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // [system] Machine-level behaviour stock keeps outside the pages: LCD backlight, screen saver, auto standby, the POWER
 // button / standby hand-off, USB MASS STORAGE MODE and the INFORMATION figures. UI thread only (Shell's 5 ms timer).
 //
@@ -11,6 +13,8 @@
 //   gadget back), the sample library is rescanned and DISK SPACE re-read.
 // - DISK SPACE = statvfs("/mnt/emmc/") f_bsize * f_bfree / 2^30, "%.1f GB" (free space); Version No. = /tmp/release.txt.
 #pragma once
+#include "../../src/plat/plat_storage.h"        // [plat] the data / internal / stick paths
+#include "../../src/plat/plat_board.h"          // [plat] the unit marker, the release file
 #include <JuceHeader.h>
 #include <functional>
 #include <cstdio>
@@ -24,6 +28,7 @@
 #include "Log.h"
 #include "Settings.h"
 #include "SystemRules.h"
+#include "../../src/plat/plat_display.h"     // [plat] the backlight device
 extern "C" {
 #include "../../src/sp16.h"
 }
@@ -33,17 +38,17 @@ namespace sys
 class Backlight
 {
 public:
-    ~Backlight() { if (fd >= 0) ::close (fd); }
+    ~Backlight() { if (fd >= 0) plat_display_backlight_close (fd); }
     // level 1..5, or 0 = screen saver dark. Repeats are skipped. The emulator has no backlight: the ioctl only logs.
     void set (int level)
     {
         if (level == current) return;
         current = level;
-        if (fd == -2) fd = ::open ("/dev/backlight", O_RDWR);
+        if (fd == -2) fd = plat_display_backlight_open();
         int raw = backlightRaw (level);
-        const bool ok = fd >= 0 && ::ioctl (fd, 0x40047000UL, &raw) == 0;
+        const bool ok = fd >= 0 && plat_display_backlight_set (fd, raw) == 0;
         logLine ("backlight " + (level == 0 ? juce::String ("screen saver") : juce::String (level)) + " (raw " + juce::String (raw)
-                 + (ok ? ")" : ", no /dev/backlight)"));
+                 + (ok ? ")" : ", no " PLAT_BACKLIGHT_DEV ")"));
     }
     int level() const { return current; }
 private:
@@ -64,7 +69,7 @@ inline const char* patternQuantName (int q) { static const char* n[3] = { "STEP"
 // the project stock was working on - the one it comes back to. Read only. (recent.list was never written in our runs.)
 inline juce::String stockResumeProject()
 {
-    for (auto* root : { "/mnt/emmc/PIONEER DJ SAMPLER", "/media/usb1/sda1/PIONEER DJ SAMPLER" })
+    for (auto* root : { PLAT_EMMC_DIR "/PIONEER DJ SAMPLER", PLAT_STICK_DIR "/PIONEER DJ SAMPLER" })
     {
         juce::MemoryBlock f;
         if (! juce::File (root).getChildFile ("System/data.rsm").loadFileAsData (f) || f.getSize() < 9
@@ -79,7 +84,7 @@ inline juce::String stockResumeProject()
     return {};
 }
 
-inline juce::String diskSpace (const char* path = "/mnt/emmc/")
+inline juce::String diskSpace (const char* path = PLAT_EMMC_DIR "/")
 {
     struct statvfs v {};
     if (::statvfs (path, &v) != 0) return "--";
@@ -94,7 +99,7 @@ inline juce::String diskSpace (const char* path = "/mnt/emmc/")
 
 inline juce::String firmwareRelease()
 {
-    const auto r = juce::File ("/tmp/release.txt").loadFileAsString().trim();
+    const auto r = juce::File (PLAT_FW_RELEASE_FILE).loadFileAsString().trim();
     return r.isEmpty() ? juce::String ("--.--") : r;
 }
 
@@ -108,14 +113,14 @@ inline bool emmcMounted()
     if (FILE* f = std::fopen ("/proc/mounts", "r"))
     {
         char line[512];
-        while (! found && std::fgets (line, sizeof line, f)) found = std::strstr (line, " /mnt/emmc ") != nullptr;
+        while (! found && std::fgets (line, sizeof line, f)) found = std::strstr (line, " " PLAT_EMMC_DIR " ") != nullptr;
         std::fclose (f);
     }
     return found;
 }
 // the emulator's hardware shim sets SP16_PANEL_* in the app's environment; the unit never does
 inline bool inEmulator() { return std::getenv ("SP16_PANEL_INPUT") != nullptr || std::getenv ("SP16_PANEL_TX") != nullptr; }
-inline bool onUnit() { return ! inEmulator() && juce::File ("/root/pdj/usb_gadget.sh").existsAsFile(); }
+inline bool onUnit() { return ! inEmulator() && juce::File (PLAT_BOARD_UNIT_MARKER).existsAsFile(); }
 // big mlockall'd process (page tables copied, locked pages turned copy-on-write); one audio block of > 65 ms with
 // ~47 minor faults followed each "shell:" line on the unit 2026-11-29 (cause inferred, UNVERIFIED; the later XRUNs
 // 3..8 are not explained by it). The child only execs or _exits. Not run anywhere today (the unit refuses the row).

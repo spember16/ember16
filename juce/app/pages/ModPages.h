@@ -1,9 +1,13 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // [modmatrix] TRACK MENU > MOD (ours): the track's 8-row MOD MATRIX (mod/ModMatrix.h). Two pages, as the LFO tile:
 //   - PageId::TmMod: the TRACK MENU hub with the MOD half of the LFO cell focused and the selected row in the dock;
 //   - PageId::ModFull (a second tap on the MOD half): the table. A row = SOURCE -> DESTINATION x AMOUNT (-100..+100 of
 //     the destination's full range), VIA (an optional second source that scales the amount) and NOW (what an XY-pad row
 //     does this moment). SOURCE / DESTINATION / VIA are buttons that open a drop-down (selector turns, push picks,
 //     BACK closes); a tap or drag on the AMOUNT bar sets it; NONE as a SOURCE clears the row.
+// [modmidi] MIDI / TORAIZ AS-1 tracks have the table too (the hub's LFO cell splits as on a sample track); their
+// DESTINATION list is the track's assigned CC slots (mod/ModMidi.h, named by CC or MIDI guide), docs/MOD_MATRIX.md.
 // Knobs (both pages): 1 ROW, 2 SOURCE, 3 DESTINATION, 4 AMOUNT (1 per click, faster turns more), 5 VIA, 6 VIA DEPTH.
 // Saved as the track's LfoData property sp16appMod (mx::toText; removed when the table is empty); every edit re-posts the
 // track (Engine::trackChanged) and refreshes the hub's MOD picture. Rows load through mx::fromText (bad rows: empty).
@@ -12,6 +16,7 @@
 #include "../Log.h"
 #include "../VoiceTree.h"
 #include "../mod/ModMatrix.h"
+#include "../mod/ModMidi.h"                  // [modmidi] MIDI / AS-1 tracks: their CC slots as destinations
 #include "TrackShared.h"
 #include "SongPages.h"                       // songui::List (the drop-downs)
 extern "C" {
@@ -27,9 +32,14 @@ inline mx::Table load (AppContext& app, int t)
     if (app.project == nullptr) return {};
     return mx::fromText (vtree::node (*app.project, t, "LfoData").getProperty ("sp16appMod").toString().toRawUTF8());
 }
+// [push2xy] two tables hold the same rows (by their saved text: Row has padding, never memcmp it)
+inline bool same (const mx::Table& a, const mx::Table& b) { char x[512], y[512]; mx::toText (a, x, sizeof x); mx::toText (b, y, sizeof y); return std::strcmp (x, y) == 0; }
+// [push2xy] bumped by every save(): the pages / Push showing a table re-read it when another surface changed it
+inline unsigned& gen() { static unsigned g = 0; return g; }
 inline void save (AppContext& app, int t, const mx::Table& tb)
 {
     if (app.project == nullptr) return;
+    ++gen();
     auto n = vtree::node (*app.project, t, "LfoData");
     if (! n.isValid()) return;
     if (mx::emptyTable (tb)) n.removeProperty ("sp16appMod", nullptr);
@@ -45,7 +55,8 @@ inline juce::String srcText (int s) { return s < 0 ? juce::String ("-") : juce::
 inline juce::String destShort (int d)
 {
     if (d == mod::None) return "-";
-    char l[48], sh[16]; mod::destNames (d, l, sizeof l, sh, sizeof sh); return sh;
+    char l[48], sh[16]; mod::destNames (d, l, sizeof l, sh, sizeof sh);
+    return juce::String (sh).toUpperCase();                 // [uxsweep] dock values in CAPS (UI_STYLE 3): "Volume" -> "VOLUME"
 }
 inline juce::String destLong (int d)
 {
@@ -53,6 +64,30 @@ inline juce::String destLong (int d)
     char l[64], sh[16]; mod::destNames (d, l, sizeof l, sh, sizeof sh);
     juce::String s (l);
     return s.contains (" > ") ? s.fromFirstOccurrenceOf (" > ", false, false) : s;
+}
+// [modmidi] the destinations of track t: a MIDI / AS-1 track's assigned CC slots (mod/ModMidi.h), else the sample list
+inline bool midiTrack (AppContext& app, int t) { return app.project != nullptr && ttype::isMidiFamily (ttype::of (tracks::track (app, t & 15))); }
+inline uint32_t slotWord (AppContext& app, int t, int j) { return app.midi != nullptr && j >= 0 && j < midi::kSlots ? app.midi->link.tracks[t & 15].slot[j].load() : 0u; }
+inline int destIds (AppContext& app, int t, int* ids, int cap)
+{
+    if (! midiTrack (app, t)) return mod::destList (0, ids, cap);
+    uint32_t w[midi::kSlots]; for (int j = 0; j < midi::kSlots; ++j) w[j] = slotWord (app, t, j);
+    return modmidi::dests (w, ids, cap);
+}
+// a MIDI slot destination's name on track t (another track type: the slot's stock name + OFF, the row kept inactive)
+inline juce::String destShort (AppContext& app, int t, int d)
+{
+    const int j = mod::midiSlotOf (d);
+    if (j < 0) return destShort (d);
+    if (! midiTrack (app, t)) { char l[64], sh[16]; mod::midiSlotNames (d, l, sizeof l, sh, sizeof sh); return juce::String (sh) + " OFF"; }
+    return modmidi::name (tracks::track (app, t & 15), slotWord (app, t, j), d, false);
+}
+inline juce::String destLong (AppContext& app, int t, int d)
+{
+    const int j = mod::midiSlotOf (d);
+    if (j < 0) return destLong (d);
+    if (! midiTrack (app, t)) { char l[64], sh[16]; mod::midiSlotNames (d, l, sizeof l, sh, sizeof sh); return juce::String (sh) + " (MIDI TRACKS ONLY)"; }
+    return modmidi::name (tracks::track (app, t & 15), slotWord (app, t, j), d, true).fromFirstOccurrenceOf (" > ", false, false);
 }
 inline juce::String amountText (float a) { const int v = (int) std::lround (a * 100.0f); return v > 0 ? "+" + juce::String (v) : juce::String (v); }
 
@@ -74,7 +109,7 @@ struct Edit
         if (const int d = ps.enc_delta[2]; d != 0)
         {
             static int ids[mod::kMaxDests];
-            const int n = mod::destList (0, ids, mod::kMaxDests);
+            const int n = destIds (app, app.model.selected, ids, mod::kMaxDests);   // [modmidi]
             int at = 0;
             for (int i = 0; i < n; ++i) if (ids[i] == r.dest) at = i;
             at = juce::jlimit (0, n - 1, at + (std::abs (d) > 1 ? d : (d > 0 ? 1 : -1)));
@@ -89,7 +124,7 @@ struct Edit
         if (const int d = ps.enc_fast[5]; d != 0 && r.via != mx::SNone)
         { r.viaDepth = juce::jlimit (0.0f, 1.0f, (std::lround (r.viaDepth * 100.0f) + d) / 100.0f); changed = true; }
     }
-    void dock (const mx::Table& tb, emit_fn e, void* c) const
+    void dock (AppContext& app, const mx::Table& tb, emit_fn e, void* c) const
     {
         const auto& r = tb.r[row];
         knob_view_t kv[6] {};
@@ -97,7 +132,7 @@ struct Edit
         { k.label = nullptr; std::snprintf (k.value, sizeof k.value, "%s", s.toRawUTF8()); k.gauge = g; k.pos = pos; };
         v (kv[0], juce::String (row + 1) + " OF 8");
         v (kv[1], srcText (r.src));
-        v (kv[2], destShort (r.dest));
+        v (kv[2], destShort (app, app.model.selected, r.dest));             // [modmidi]
         v (kv[3], r.src == mx::SNone ? juce::String ("-") : amountText (r.amount), r.src == mx::SNone ? 0 : 2, 0.5f + 0.5f * r.amount);
         v (kv[4], srcText (r.via));
         v (kv[5], r.via == mx::SNone ? juce::String ("-") : juce::String ((int) std::lround (r.viaDepth * 100.0f)) + " %",
@@ -109,7 +144,7 @@ struct Edit
         for (int i = 0; i < 6; ++i) dock_text_label (e, c, lb[i], i, 0, i >= 3 && kv[i].dim);
     }
 };
-inline Edit& edit() { static Edit e; return e; }                   // shared by the dock and the full page
+inline Edit& edit() { static Edit e[2]; return e[sp16_offscreen ? 1 : 0]; }                   // shared by the dock and the full page
 }
 
 // ======================================================================================================== the hub dock
@@ -132,7 +167,7 @@ public:
         r.run (g, [this] (emit_fn e, void* c)
         {
             trackmenu_walk_frame (&app.tm, e, c);
-            modpg::edit().dock (tb, e, c);
+            modpg::edit().dock (app, tb, e, c);
         });
     }
     bool touch (int x, int y) override
@@ -162,10 +197,11 @@ public:
             if (! app.tm.mod_split) { app.go (PageId::TrackMenu); return; }
             tb = modpg::load (app, lastTrack); repaintAll();
         }
+        if (seenGen != modpg::gen()) { seenGen = modpg::gen(); const auto n = modpg::load (app, app.model.selected); if (! modpg::same (n, tb)) { tb = n; repaintAll(); } }   // [push2xy] Push edited it
     }
 private:
     mod::mx::Table tb {};
-    int lastTrack = -1;
+    int lastTrack = -1; unsigned seenGen = 0;
 };
 
 // ======================================================================================================== the table
@@ -185,6 +221,7 @@ public:
         tracks::refreshTrackMenu (app);
         if (! app.tm.mod_split) { app.go (fromXy() ? PageId::Xy : PageId::TrackMenu); return; }
         list.open = false; dragRow = -1; toastUntil = 0.0;               // [modcopy] no old message on a new visit
+        hdrFocus = -1;                                                     // [bugfix] the focus starts on the rows
         tb = modpg::load (app, app.model.selected); lastTrack = app.model.selected;
     }
     void leave() override { list.open = false; searching = false; }
@@ -209,12 +246,84 @@ public:
             static const struct { int x; const char* t; } hd[5] = { { SX, "SOURCE" }, { DX, "DESTINATION" }, { AX, "AMOUNT" }, { VX, "VIA" }, { NX, "NOW" } };
             for (auto& h : hd) text (e, c, h.t, h.x, 141, 120, 10, 0xff4a423du);
             for (int i = 0; i < mod::mx::kRows; ++i) walkRow (e, c, i);
-            modpg::edit().dock (tb, e, c);
+            modpg::edit().dock (app, tb, e, c);
             walkToast (e, c);                                                    // [modcopy]
+            walkHdrFocus (e, c);                                                 // [bugfix] back / XY PAD / COPY / PASTE focus
             if (list.open) { song_popup_walk (&list.pop, e, c); walkPicker (e, c); }   // [modpick]
         });
     }
 
+    // [bugfix] the selector walk (P1-4): back (not from XY: its HOME header has no back icon there), XY PAD, COPY,
+    // PASTE, then rows 1-8. The page draws the focus (the row cursor = modpg::edit().row, so the dock knobs follow it;
+    // a header item = a white frame), clamped at the ends as the rows were.
+    enum { FBack = 100, FXy, FCopy, FPaste };
+    bool focusList (focus::List& l) override
+    {
+        if (list.open) return false;                                       // the drop-down keeps the selector
+        if (! fromXy()) l.add (18, 36, 71, 50, FBack);
+        l.add (CBXY, CBY, CBW, CBH, FXy);
+        l.add (CBX0, CBY, CBW, CBH, FCopy);
+        l.add (CBX1, CBY, CBW, CBH, FPaste);
+        for (int i = 0; i < mod::mx::kRows; ++i) l.add (SX, Y0 + i * PITCH, NX + NW - SX, RH, i);
+        l.pageDraws = true; l.wrap = false; l.shiftWalks = true;
+        l.cur = hdrFocus >= 0 && (hdrFocus != FBack || ! fromXy()) ? hdrFocus : modpg::edit().row;
+        return true;
+    }
+    void focusMoved (int id) override
+    {
+        if (id >= 0 && id < mod::mx::kRows) { hdrFocus = -1; modpg::edit().row = id; }
+        else hdrFocus = id;
+        repaintAll();
+    }
+    bool focusPush (int id) override
+    {
+        switch (id)
+        {
+            case FBack:  back(); return true;
+            case FXy:    openXy(); return true;
+            case FCopy:  clipTap (0); return true;
+            case FPaste: clipTap (1); return true;
+            default:     if (id >= 0 && id < mod::mx::kRows) { modpg::edit().row = id; openDest (id); repaintAll(); } return true;   // [modenc] push = DESTINATION
+        }
+    }
+
+    // [push2flow] the Push list browser: the SOURCE / VIA / DESTINATION lists (choose / cancel = this page's own push / BACK)
+    bool pushList (PushList& l) override
+    {
+        if (! list.open) return false;
+        l.title = list.pop.title != nullptr ? list.pop.title : "MOD"; l.n = list.pop.n; l.cursor = list.pop.cursor;
+        return true;
+    }
+    void pushListRow (int i, char* out, int n, bool& ok) override
+    {
+        ok = list.open && i >= 0 && i < list.rows.size() && ! list.header[(size_t) i];
+        std::snprintf (out, (size_t) n, "%s", list.open && i >= 0 && i < list.rows.size() ? list.rows[i].toRawUTF8() : "");
+    }
+    void pushListMove (int i) override { if (! list.open) return; list.pop.cursor = juce::jlimit (0, juce::jmax (0, list.pop.n - 1), i); list.scroll(); repaintAll(); }
+    // [push2mod] Push: row i's drop-down (1 SOURCE, 2 VIA, 3 DESTINATION); quick = a QUICK ASSIGN row: BACK on its
+    // SOURCE list takes the row away again
+    void pushOpenList (int i, int kind, bool quick)
+    {
+        if (i < 0 || i >= mod::mx::kRows) return;
+        tb = modpg::load (app, app.model.selected); seenGen = modpg::gen();
+        modpg::edit().row = i; hdrFocus = -1;
+        if (kind == 3) openDest (i); else openSource (i, kind == 2);
+        quickRow = quick ? i : -1;
+        repaintAll();
+    }
+    void pushListCancel() override
+    {
+        const bool wasOpen = list.open;
+        button ("back", true); button ("back", false);
+        if (wasOpen && ! list.open && quickRow >= 0)
+        {
+            tb.r[quickRow] = mod::mx::Row {};
+            modpg::save (app, app.model.selected, tb);
+            logLine ("MOD row " + juce::String (quickRow + 1) + ": QUICK ASSIGN cancelled");
+            repaintAll();
+        }
+        quickRow = -1;
+    }
     bool button (const char* n, bool down) override
     {
         if (list.open)
@@ -240,7 +349,7 @@ public:
         if (y >= CBY && y < CBY + CBH && x >= CBX0 && x < CBX1 + CBW) { clipTap (x < CBX1 ? 0 : 1); return true; }   // [modcopy]
         const int i = rowAt (y);
         if (i < 0) return y > 100 && y < 391;
-        modpg::edit().row = i;
+        modpg::edit().row = i; hdrFocus = -1;
         if (x >= SX && x < SX + SW) openSource (i, false);
         else if (x >= DX && x < DX + DW) openDest (i);
         else if (x >= AX - 8 && x < AX + AW + 8 && tb.r[i].src != mod::mx::SNone) { dragRow = i; amountAt (x); }
@@ -275,7 +384,14 @@ public:
     }
     void tick() override
     {
-        if (app.model.selected != lastTrack) { lastTrack = app.model.selected; tb = modpg::load (app, lastTrack); list.open = false; repaintAll(); return; }
+        if (app.model.selected != lastTrack)
+        {
+            lastTrack = app.model.selected; list.open = false;
+            tracks::refreshTrackMenu (app);                                // [bugfix] 11.3: a MIDI / THRU / PLUGIN track has
+            if (! app.tm.mod_split) { back(); return; }                    // no MOD table (enter() bounces the same way)
+            tb = modpg::load (app, lastTrack); repaintAll(); return;
+        }
+        if (seenGen != modpg::gen()) { seenGen = modpg::gen(); const auto n = modpg::load (app, app.model.selected); if (! modpg::same (n, tb)) { tb = n; repaintAll(); } }   // [push2xy] Push edited it
         if (toastUntil > 0.0 && app.nowSec() > toastUntil) { toastUntil = 0.0; repaintAll(); }   // [modcopy] message gone
         if (auto& k = modpg::clip(); k.undoTrack >= 0 && app.nowSec() > k.undoUntil) { k.undoTrack = -1; repaint ({ CBX0, CBY, CBX1 + CBW - CBX0, CBH }); }   // [modcopy] UNDO over
         const double now = app.nowSec();                                   // NOW follows the pad
@@ -355,7 +471,22 @@ private:
         repaintAll();
     }
     mod::mx::Table tb {};
-    int lastTrack = -1, dragRow = -1;
+    int lastTrack = -1, dragRow = -1; unsigned seenGen = 0;
+    int hdrFocus = -1;                                                    // [bugfix] FBack..FPaste focused, -1 = a row
+    void walkHdrFocus (emit_fn e, void* c)
+    {
+        int x, y, w, h;
+        switch (hdrFocus)
+        {
+            case FBack:  if (fromXy()) return; x = 18; y = 36; w = 71; h = 50; break;
+            case FXy:    x = CBXY; y = CBY; w = CBW; h = CBH; break;
+            case FCopy:  x = CBX0; y = CBY; w = CBW; h = CBH; break;
+            case FPaste: x = CBX1; y = CBY; w = CBW; h = CBH; break;
+            default:     return;
+        }
+        fill (e, c, x - 2, y - 2, w + 4, 2, 0xffffffffu); fill (e, c, x - 2, y + h, w + 4, 2, 0xffffffffu);
+        fill (e, c, x - 2, y, 2, h, 0xffffffffu);         fill (e, c, x + w, y, 2, h, 0xffffffffu);
+    }
     songui::List list;
     int listKind = 0, listRow = 0;                                        // 1 SOURCE, 2 VIA, 3 DESTINATION
     double lastNow = 0; float nowX = -1, nowY = -1;
@@ -389,12 +520,14 @@ private:
     {
         all.clear();
         int ids[mod::kMaxDests];
-        const int n = mod::destList (0, ids, mod::kMaxDests);
+        const int n = modpg::destIds (app, app.model.selected, ids, mod::kMaxDests);   // [modmidi] the track type's list
         juce::String section = "-";
         for (int k = 1; k < n; ++k)                                        // NONE is not a destination here (clear = SOURCE NONE)
         {
             char l[64], sh[16]; mod::destNames (ids[k], l, sizeof l, sh, sizeof sh);
             juce::String name (l), sec;
+            if (mod::midiSlotOf (ids[k]) >= 0)                             // [modmidi] "MIDI CC1 > FILTER CUTOFF"
+                name = modmidi::name (tracks::track (app, app.model.selected & 15), modpg::slotWord (app, app.model.selected, mod::midiSlotOf (ids[k])), ids[k], true);
             if (name.contains (" > ")) { sec = name.upToFirstOccurrenceOf (" > ", false, false); name = name.fromFirstOccurrenceOf (" > ", false, false); }
             if (sec.isNotEmpty() && sec != section) { all.push_back ({ sec, {}, true, -1 }); section = sec; }
             all.push_back ({ name, section == "-" ? juce::String() : section, false, ids[k] });
@@ -434,6 +567,7 @@ private:
         int slot = -1, off = -1, uid = 0;
         if (id >= 100 && id < 400) { slot = id / 100 - 1; off = id % 100; }
         else if (id >= ::fx::kExtDestFirst && id < 1000) { const int r = id - ::fx::kExtDestFirst; uid = r / 36 + 1; slot = (r % 36) / 12; }
+        else if (::fx::isExtDest (id)) { const int r = id - ::fx::kLoadDestFirst; uid = ::fx::kLoadedUid + r / 36 + 1; slot = (r % 36) / 12; }   // [airwindows]
         else return true;
         if (slot < 0 || slot > 2) return true;
         const auto tn = fxtree::typeName (fxtree::node (app, t, slot));
@@ -441,6 +575,7 @@ private:
         if (d == nullptr) return false;                                   // empty slot (Off)
         if (uid > 0) return d->uid == uid;
         if (d->uid != 0 || d->lfoOffBase < 0) return false;
+        if (d->lfoOffBase == 26 && off >= 97) return true;                // [lofidust] LO-FI's texture (fx/Mod.h 97..99)
         int ne = 0; const auto* fe = mod::fxEffects (ne);
         for (int k = 0; k < ne; ++k) if (fe[k].first == d->lfoOffBase) return off >= fe[k].first && off < fe[k].first + fe[k].count;
         return false;
@@ -574,10 +709,11 @@ private:
         if (! pickMoved && pickRow >= 0 && ! list.header[(size_t) pickRow]) { list.pop.cursor = pickRow; searching = false; choose(); }
         pickDrag = false; pickRow = -1;
     }
+    int quickRow = -1;                                                     // [push2mod]
     void choose()
     {
         if (list.header[(size_t) list.pop.cursor]) return;                // [modpick] a head / NO MATCH
-        searching = false;
+        searching = false; quickRow = -1;
         const int v = list.selected();
         auto& r = tb.r[listRow];
         list.open = false;
@@ -595,7 +731,7 @@ private:
             if (r.src == mod::mx::SNone) { r.src = mod::mx::PadX; r.amount = 0.5f; }
             modpg::save (app, app.model.selected, tb);
         }
-        logLine ("MOD row " + juce::String (listRow + 1) + ": " + modpg::srcText (r.src) + " -> " + modpg::destLong (r.dest) + " " + modpg::amountText (r.amount));
+        logLine ("MOD row " + juce::String (listRow + 1) + ": " + modpg::srcText (r.src) + " -> " + modpg::destLong (app, app.model.selected, r.dest) + " " + modpg::amountText (r.amount));
         repaintAll();
     }
 
@@ -619,7 +755,7 @@ private:
         else text (e, c, mod::mx::srcName (r.src), SX + 10, y + 17, SW - 26, 11, 0xfff3ede7u);
         caret (e, c, SX + SW - 12, y + 11);
         box (e, c, DX, y + 4, DW, 18, r.dest == mod::None ? 0xffff7a1au : 0xff3a332eu, 0xff121110u);
-        text (e, c, modpg::destLong (r.dest), DX + 10, y + 17, DW - 26, 11, r.dest == mod::None ? 0xffff7a1au : 0xfff3ede7u);
+        text (e, c, modpg::destLong (app, app.model.selected, r.dest), DX + 10, y + 17, DW - 26, 11, r.dest == mod::None ? 0xffff7a1au : 0xfff3ede7u);
         caret (e, c, DX + DW - 12, y + 11);
         // AMOUNT: a centre line, the bar from the centre (ember +, ice -), the number
         const int mid = AX + AW / 2;

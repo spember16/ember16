@@ -1,0 +1,4 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="47" height="50" viewBox="0 0 47 50">
+  <!-- placed at 12,35 in layout 616 and turned about 23.5,21.5 (= the knob centre): radius 6.5 .. 15.5, inside the face -->
+  <rect x="22" y="6" width="3" height="9" rx="1.5" fill="{{fg}}"/>
+</svg>

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // [fxpageanim] The full FX page's moving picture (docs/FX_PAGE_ANIM.md, user 2026-12-08 "start on the animations"):
 // the same per-effect inputs as the TRACK MENU icons (FxAnimState.h: rates, phases, echo times, live level from the
 // values the DSP got) drawn big in the curve box by src/fxpage.c walk_anim. Types that already have a page picture
@@ -28,7 +30,9 @@ struct State
 {
     fxanim::Live live;
     double at = 0.0, onsetAt = -10.0;
-    double hitAt[3] { -100.0, -100.0, -100.0 }; float hitLv[3] {};   // REVERB: the last three hits (newest first)
+    static constexpr int kHits = PIC_HITS;
+    double hitAt[kHits] { -100.0, -100.0, -100.0, -100.0, -100.0, -100.0, -100.0, -100.0 }; float hitLv[kHits] {};   // the last hits (newest first; the small pictures show 3)
+    uint32_t trig = 0; bool trigInit = false; double trigAt = -1.0;       // [fxpic] DUCKER
     float clock = 0.0f, prevLevel = 0.0f, level = 0.0f;
     bool playing = false;
     float holdT[4] {};
@@ -48,7 +52,9 @@ inline bool frame (fxpage_model_t& vm, State& st, const fx::TypeInfo& ty, const 
     in.onset = peak > 0.01f && peak > st.prevLevel * 2.0f;
     st.prevLevel = peak;
     fxa_state_t S {};
-    if (! fxanim::state (ty, v, st.live, in, S) || ! pageKind (S.kind)) { const bool was = vm.anim_kind != 0; vm.anim_kind = 0; return was; }
+    const bool known = fxanim::state (ty, v, st.live, in, S);
+    if (! known) S.kind = FXA_CURVE;                                        // [fxpic] (an effect without an animated icon)
+    if (! (known && pageKind (S.kind)) && vm.pic == PIC_NONE) { const bool was = vm.anim_kind != 0; vm.anim_kind = 0; return was; }
     const bool kindChanged = vm.anim_kind != S.kind || st.memoTy != &ty;
     vm.anim_kind = S.kind;
     vm.anim_sub = subOf (ty.treeName);
@@ -71,6 +77,7 @@ inline bool frame (fxpage_model_t& vm, State& st, const fx::TypeInfo& ty, const 
         st.playing = false; vm.anim_play = 0;
         vm.anim_ph = 0.0f; vm.anim_live = 0.0f; vm.anim_t = 0.0f;
         for (auto& x : vm.anim_tap) x = 0.0f;
+        for (auto& x : vm.pic_hit_lv) x = 0.0f;                              // [fxpic]
         if (S.kind == FXA_TRANSIENT)
         {
             vm.anim_hn = 0;
@@ -79,12 +86,16 @@ inline bool frame (fxpage_model_t& vm, State& st, const fx::TypeInfo& ty, const 
         return was || valuesChanged;
     }
     st.playing = true; vm.anim_play = 1;
+    vm.pic_env = std::min (1.0f, st.live.env);                              // [fxpic] AUTO WAH
+    if (! st.trigInit || duckTrig != st.trig) { if (st.trigInit) st.trigAt = now; st.trigInit = true; st.trig = duckTrig; }
+    vm.pic_trig = st.trigAt > 0.0 ? (float) (now - st.trigAt) : -1.0f;
+    { const float p = st.live.ph - std::floor (vm.pic_ph) - (vm.pic_ph - std::floor (vm.pic_ph)); vm.pic_ph += p - std::floor (p); if (vm.pic_ph > 4096.0f) vm.pic_ph -= 4096.0f; }   // [fxpic] the LFO's phase, whole cycles counted
     st.clock += dt;
     vm.anim_t = st.clock; vm.anim_ph = S.ph; vm.anim_live = S.live;
     if (in.onset)
     {
         st.onsetAt = now;
-        for (int k = 2; k > 0; --k) { st.hitAt[k] = st.hitAt[k - 1]; st.hitLv[k] = st.hitLv[k - 1]; }
+        for (int k = State::kHits - 1; k > 0; --k) { st.hitAt[k] = st.hitAt[k - 1]; st.hitLv[k] = st.hitLv[k - 1]; }
         st.hitAt[0] = now; st.hitLv[0] = std::min (1.0f, 0.35f + peak * 1.5f);
     }
     if (S.kind == FXA_TRANSIENT)
@@ -108,6 +119,11 @@ inline bool frame (fxpage_model_t& vm, State& st, const fx::TypeInfo& ty, const 
     }
     if (S.kind == FXA_REVERB || S.kind == FXA_DELAY || S.kind == FXA_TAPE)
         for (int k = 0; k < 3; ++k) { vm.anim_tap[k] = st.hitAt[k] > -50.0 ? (float) (now - st.hitAt[k]) : -1.0f; vm.anim_tap[3 + k] = st.hitLv[k]; }
+    for (int k = 0; k < State::kHits; ++k)                                   // [fxpic]
+    {
+        const bool on = st.hitAt[k] > -50.0 && now - st.hitAt[k] < 12.0;
+        vm.pic_hit_t[k] = on ? (float) (now - st.hitAt[k]) : -1.0f; vm.pic_hit_lv[k] = on ? st.hitLv[k] : 0.0f;
+    }
     return true;
 }
 }

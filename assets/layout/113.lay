@@ -1,0 +1,8 @@
+# EMBER16 layout 113: part x y w h opacity, drawing order (first = bottom); '*' = text part
+ref_1_L_110_1 0 0 764 50 100
+ft_1_p0221_trackframe 486 0 278 50 100
+ft_1_p0222_padindicator 496 10 30 30 100
+f_1_p0223_padno1 497 11 28 28 100
+bt_1_p0001_genbtn 0 0 71 50 100
+f_1_p0201_backicon 11 9 50 32 100
+*l_1_text_001 535 16 219 24 100

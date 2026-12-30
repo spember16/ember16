@@ -1,5 +1,7 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // [fxapps] TEMPLATE for a new app = this ONE file. Copy to apps/<Name>App.h (the name must end in "App.h" and must not
-// start with '_'), rename the class and the registration, build. It appears under UTILITY > APPS (row text = the
+// start with '_'), rename the class and the registration, build. It appears under UTILITY > SYSTEM > APPS (row text = the
 // registered name, rows ordered by `order`); pressing the row opens it, BACK returns to UTILITY.
 // Rules: stock look (draw with the skin: src/utility.c list, skin_sliced / skin_picture, stock text colours), nothing
 // animated or gaudy, UI thread only (talk to audio through the Engine's existing lock-free calls). The page is built
@@ -13,7 +15,7 @@ class TemplateApp final : public Page
 {
 public:
     using Page::Page;
-    const char* title() const override { return "UTILITY > APPS > TEMPLATE"; }      // logged when shown
+    const char* title() const override { return "UTILITY > SYSTEM > APPS > TEMPLATE"; }      // logged when shown
     void enter() override { value = 0; }
     void paint (JuceRenderer& r, juce::Graphics& g) override
     {

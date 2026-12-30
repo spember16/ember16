@@ -1,4 +1,6 @@
-// [fxapps] PageId::App: shows the app picked under UTILITY > APPS. Builds it on enter, forwards every Page call to it,
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
+// [fxapps] PageId::App: shows the app picked under UTILITY > SYSTEM > APPS. Builds it on enter, forwards every Page call to it,
 // destroys it on leave (so apps start fresh; keep what must survive in your own settings). BACK returns to UTILITY unless the app handles it; the gear also returns to UTILITY.
 #pragma once
 #include <memory>
@@ -11,6 +13,7 @@ class AppHostPage final : public Page
 {
 public:
     using Page::Page;
+    Page* shown() const { return inner.get(); }              // [zeroall] Mac tests
     const char* title() const override { return inner ? inner->title() : "APPS"; }
     void enter() override
     {
@@ -35,14 +38,14 @@ public:
     bool button (const char* n, bool down) override
     {
         if (inner && inner->button (n, down)) return true;
-        if (down && ! std::strcmp (n, "back")) { app.go (PageId::Utility); return true; }
+        if (down && ! std::strcmp (n, "back")) { toUtility(); return true; }
         return false;
     }
     void encoders (const panel_state_t& ps) override { if (inner) inner->encoders (ps); }
     bool touch (int x, int y) override
     {
         if (inner && inner->touch (x, y)) return true;
-        if (juce::Rectangle<int> (717, 36, 65, 50).contains (x, y)) { app.go (PageId::Utility); return true; }   // the gear
+        if (juce::Rectangle<int> (717, 36, 65, 50).contains (x, y)) { toUtility(); return true; }   // the gear
         return false;
     }
     bool touchDrag (int x, int y) override { return inner && inner->touchDrag (x, y); }
@@ -55,6 +58,7 @@ public:
     void syncIconChanged() override { if (inner) inner->syncIconChanged(); }
 
 private:
+    void toUtility() { if (def != nullptr) app.utilityRow = juce::String ("APPS|") + def->name; app.go (PageId::Utility); }   // [utilmenu] on the app's row
     const apps::AppDef* def = nullptr;
     std::unique_ptr<Page> inner;
 };

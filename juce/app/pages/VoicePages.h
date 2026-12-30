@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // [voice] TRACK MENU > PLAYBACK / AMP ENVELOPE / LFO (PageId::TmPlayback / TmAmpEnv / TmLfo). Stock look: the Track Menu
 // with that block focused and its parameters on knobs 1-6 (src/voicepage.c). Knob edits write the project tree
 // (stock value types) and the typed TrackInfo snapshot, then hand the track's new VoiceParams to the engine.
@@ -49,6 +51,7 @@ public:
     }
 
     const char* title() const override { return focus == VP_PLAYBACK ? "TRACK MENU > PLAYBACK" : focus == VP_AMP ? "TRACK MENU > AMP ENVELOPE" : "TRACK MENU > LFO"; }
+    int navDepth() const override { return (focus == VP_PLAYBACK && detailOn) || (focus == VP_AMP && graphOn) ? 1 : 0; }   // [push2nav]
 
     void enter() override
     {
@@ -105,7 +108,7 @@ public:
 
     void paint (JuceRenderer& r, juce::Graphics& g) override
     {
-        if (detailOn && focus == VP_PLAYBACK && app.project != nullptr)                    // [touch] full PLAYBACK page
+        if (detailOn && focus == VP_PLAYBACK && app.project != nullptr && ! sp16_offscreen)   // [pushpage] [touch] full PLAYBACK page
         {
             fillDetail();
             r.run (g, [this] (emit_fn e, void* c)
@@ -173,6 +176,11 @@ public:
 
     bool touch (int x, int y) override
     {
+        if (app.project == nullptr)                                                 // [bugfix] no project: no full pages
+        {
+            if (graphOn || detailOn) { graphOn = false; detailOn = false; setOpen = false; repaintAll(); }
+            return y < 391 && tracks::trackMenuTouch (app, x, y, PageId::TrackMenu);
+        }
         if (focus == VP_AMP && y < 391)                                             // [mod] graph on / off / grab
         {
             if (graphOn)                                       // [touch] a miss on the graph does nothing (stock);
@@ -191,6 +199,8 @@ public:
         { openDetail(); return true; }                                              // [touch] the focused tile again
         if (focus == VP_LFO && y < 391 && ! app.tm.bypass_mode && trackmenu_hit (&app.tm, x, y) == TM_LFO)
         { app.go (PageId::LfoFull); return true; }                                  // [song] stock LfoView (L_620)
+        if (focus == VP_LFO)                                                        // [fix163] tap DESTINATION / DEST 2 on the dock = its list
+            if (const int w = tracks::lfoDestTap (app, x, y)) { app.openLfoDest = w; app.go (PageId::LfoFull); return true; }
         return y < 391 && tracks::trackMenuTouch (app, x, y, PageId::TrackMenu);
     }
 
@@ -223,7 +233,14 @@ public:
     // turn handler) walks ours: back icon, SETTING, SYNC (push = a tap); the PLAYBACK detail keeps its zoom (stock)
     bool focusList (focus::List& l) override
     {
-        if (setOpen || detailOn) return false;
+        if (setOpen) return false;
+        if (detailOn)
+        {   // [bugfix] no sample (no zoom): the knob walks the back icon, SET SLICE, SET SCALE, REVERSE, GRID SNAP (push = a tap)
+            if (hasSample() || focus != VP_PLAYBACK) return false;
+            l.add (18, 36, 71, 50, 0);                                       // pbdetail_hit_back
+            for (int i = 0; i < 4; ++i) l.add (18, 108 + 70 * i, 112, 64, i + 1);   // pbdetail_button_at
+            return true;
+        }
         if (graphOn) { if (focus != VP_AMP) return false; l.add (18, 36, 71, 50, 0); l.add (18, 178, 112, 64, 1); l.add (18, 248, 112, 64, 2); return true; }
         return tracks::hubFocusList (app, l);
     }
@@ -583,6 +600,7 @@ private:
     juce::int64 framesOf() const { return app.project != nullptr ? (juce::int64) app.project->tracks[track()].audio.getNumSamples() : 0; }
     void openDetail()
     {
+        if (app.project == nullptr) return;                                 // [bugfix] no project: nothing to show
         // [integrate] stock opens the page without a sample too, with an empty waveform frame (emulator,
         // private/ref/stock_pages/scenes_pb_nosample.png); SET SLICE is reachable from it (scenes_setslice_nosample.png)
         if (hasSample()) view.reset (framesOf());
@@ -609,6 +627,7 @@ private:
     bool hasSample() const { return framesOf() >= pbd::kMinLength * 2; }   // [integrate]
     void fillDetail()
     {
+        if (app.project == nullptr) return;                                 // [bugfix]
         auto& m = *dm;
         const auto& tr = app.project->tracks[track()];
         m.home = &app.model;
@@ -645,7 +664,7 @@ private:
     }
     bool detailTouch (int x, int y)
     {
-        if (pbdetail_hit_back (x, y)) { closeDetail(); return true; }       // back icon: the PLAYBACK page
+        if (pbdetail_hit_back (x, y) || app.project == nullptr) { closeDetail(); return true; }   // [bugfix] + no project       // back icon: the PLAYBACK page
         if (y >= 391) return false;
         fillDetail();
         if (const int b = pbdetail_button_at (x, y))                         // [touch2] the Shell lights it / waits for the lift
@@ -741,7 +760,7 @@ private:
     }
 
     int track() const { return app.model.selected; }
-    static int accel (int d) { return std::abs (d) >= 3 ? d * 4 : d; }   // fast turns move further, like stock (HOME)
+    static int accel (int d) { return tracks::accel (d); }                  // fast turns move further [knobaccel]
     void leavePage() { app.go (PageId::TrackMenu); }                     // [merge] the hub
 
     static void setText (knob_view_t& k, const char* label, const juce::String& v, int gauge = 0, float pos = 0, bool dim = false)
@@ -859,13 +878,12 @@ private:
         }
         else
         {
-            static const char* syncNames[12] = { "4 BAR", "2 BAR", "1 BAR", "1/2", "1/4", "1/8", "1/16", "1/32", "1/2T", "1/4T", "1/8T", "1/16T" };
             bool fs = false;                                                    // [touch2] held step: SPEED / DEPTH locks
-            const int32_t sl = v.lfoSync ? seq::kNoLock : heldLockOr (8, seq::kNoLock, fs);
-            const int spd = sl != seq::kNoLock ? vc::lockIndex (sl) : v.lfoSpeed;
+            const int32_t sl = heldLockOr (8, seq::kNoLock, fs);
+            const int spd = sl == seq::kNoLock ? v.lfoSpeed : v.lfoSync ? vc::lfoSpeedLockOf (sl) >> 8 : vc::lockIndex (sl);
             framed[0] = fs;
             const int dep = heldLockOr (9, v.lfoDepth, framed[1]);
-            setText (vm.knob[0], "p0677_parametername", v.lfoSync ? juce::String (syncNames[juce::jlimit (0, 11, v.lfoSpeed)]) : juce::String (spd));
+            setText (vm.knob[0], "p0677_parametername", v.lfoSync ? juce::String (vc::lfoSyncName (spd)) : juce::String (spd)   /* [stockrates] stock: 16th steps */);
             setText (vm.knob[1], "p0711_parametername", juce::String (dep));
             setText (vm.knob[2], "p0679_parametername", juce::String (v.lfoPhase));
             modui::lfoDock (v, app.held ("shift"), vm.knob, lab, app.project, t);   // [mod] DEST 2 / DEPTH 2 / DESTINATION ([midiguides] names)
@@ -950,6 +968,13 @@ private:
         switch (k)
         {
             case 0:
+                if (v.lfoSync && heldLockStep() >= 0)
+                {
+                    bool f;
+                    const int32_t l = heldLockOr (8, seq::kNoLock, f);
+                    const int x = vc::lfoSyncTurn (l != seq::kNoLock ? vc::lfoSpeedLockOf (l) >> 8 : v.lfoSpeed, d);
+                    return writeLock (8, (int32_t) std::lround (x / 11.0f * vc::kLockNorm), "SPEED");
+                }
                 if (! v.lfoSync && heldLockStep() >= 0)                     // [touch2] SPEED lock (stock's 21-bit norm)
                 {
                     bool f;
@@ -957,13 +982,18 @@ private:
                     const int x = juce::jlimit (0, 127, (l != seq::kNoLock ? vc::lockIndex (l) : v.lfoSpeed) + accel (d));
                     return writeLock (8, (int32_t) std::lround (x / 127.0 * vc::kLockNorm), "SPEED");
                 }
-                if (v.lfoSync) { const int x = juce::jlimit (0, 11, v.lfoSpeed + d); vtree::set (p, t, "LfoData", "speed", (double) (float) (x / 11.0f)); log ("SPEED", juce::String (x)); }
+                if (v.lfoSync) { const int x = vc::lfoSyncTurn (v.lfoSpeed, d); vtree::setLfoSyncOf (vtree::node (p, t, "LfoData"), x); log ("SPEED", vc::lfoSyncName (x)); }
                 else { const int x = juce::jlimit (0, 127, v.lfoSpeed + accel (d)); vtree::set (p, t, "LfoData", "speed", vtree::indexNorm (x)); log ("SPEED", juce::String (x)); }
                 return true;
             case 1:
                 if (heldLockStep() >= 0) { bool f; return writeLock (9, juce::jlimit (-64, 63, heldLockOr (9, v.lfoDepth, f) + accel (d)), "DEPTH"); }   // [touch2]
                 { const int x = juce::jlimit (-64, 63, v.lfoDepth + accel (d)); vtree::set (p, t, "LfoData", "depth", x); log ("DEPTH", juce::String (x)); return true; }
-            case 2: { const int x = juce::jlimit (0, 127, v.lfoPhase + accel (d)); vtree::set (p, t, "LfoData", "phaseOffset", x); log ("PHASE OFFSET", juce::String (x)); return true; }
+            case 2:
+            {
+                // round (99 -> 0 turning right, 0 -> 99 turning left; phase is circular), every value stays in stock's range
+                const int x = ((v.lfoPhase + accel (d)) % 100 + 100) % 100;
+                vtree::set (p, t, "LfoData", "phaseOffset", x); log ("PHASE OFFSET", juce::String (x)); return true;
+            }
             default: return false;
         }
     }

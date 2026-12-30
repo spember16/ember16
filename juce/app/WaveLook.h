@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // [wavelook] WAVEFORM STYLE TWO TONE, the app side (src/wavelook.h has the look): one min / max / RMS pyramid per
 // sample, built on a worker thread (low priority, never the audio threads' cores' business: plain loops, no locks held
 // while building) and kept while the sample lives (weak reference) under a memory budget; the TWO TONE columns of a
@@ -27,6 +29,7 @@ public:
         cv.notify_all();
         if (th.joinable()) th.join();
         for (auto& e : ents) wpyr_free (e.p);
+        for (auto* p : old) wpyr_free (p);
     }
 
     // the pyramid of this sample, or nullptr (then it is queued; gen() changes when it is ready)
@@ -36,6 +39,8 @@ public:
         const juce::int64 n = s->audio.getNumSamples();
         std::lock_guard<std::mutex> l (mu);
         ++clock;
+        for (auto* o : old) wpyr_free (o);                            // [wavebands] replaced by one with bands
+        old.clear();
         size_t total = 0;
         for (auto it = ents.begin(); it != ents.end();)              // forget freed samples
         {
@@ -47,13 +52,15 @@ public:
             if (e.raw == s.get() && e.n == n && e.s.lock() == s)
             {
                 e.used = clock;
+                if (e.p != nullptr && wantBands.load() && ! e.p->bands && ! e.queued)   // [wavebands] once more, with them; the
+                { e.queued = true; jobs.push_back (s); cv.notify_one(); }               // old one draws until then
                 return e.p;                                           // nullptr while it is being built
             }
         while (total > kBudget)                                       // over the budget: drop the least recently used
         {
             Entry* lru = nullptr;
             for (auto& e : ents) if (e.p != nullptr && (lru == nullptr || e.used < lru->used)) lru = &e;
-            if (lru == nullptr) break;
+            if (lru == nullptr || lru->queued) break;
             total -= lru->p->bytes; wpyr_free (lru->p); lru->p = nullptr; lru->n = -1;
         }
         ents.erase (std::remove_if (ents.begin(), ents.end(), [] (const Entry& e) { return e.n < 0 && ! e.queued; }), ents.end());
@@ -65,6 +72,7 @@ public:
         return nullptr;
     }
 
+    std::atomic<bool> wantBands { false };                            // [wavebands] WAVEFORM STYLE = 3 BAND
     int gen() const { return generation.load(); }
     void bump() { ++generation; }
     // build statistics (worker): last build ms and its frames; totals
@@ -91,12 +99,13 @@ private:
             const void* ch[2] = { a.raw (0), a.raw (1) };                     // [pcm] native storage
             const double t0 = juce::Time::getMillisecondCounterHiRes();
             wpyr_t* p = wpyr_build_fmt (ch, a.fmt, juce::jmin (2, a.getNumChannels()), a.getNumSamples(), &cancel);
+            if (p != nullptr && wantBands.load()) wpyr_add_bands (p, ch, a.fmt, s->sampleRate, &cancel);   // [wavebands]
             const double ms = juce::Time::getMillisecondCounterHiRes() - t0;
             {
                 std::lock_guard<std::mutex> l (mu);
                 bool kept = false;
                 for (auto& e : ents)
-                    if (e.queued && e.raw == s.get() && e.n == a.getNumSamples()) { e.p = p; e.queued = false; kept = true; break; }
+                    if (e.queued && e.raw == s.get() && e.n == a.getNumSamples()) { if (e.p != nullptr) old.push_back (e.p); e.p = p; e.queued = false; kept = true; break; }
                 if (! kept) wpyr_free (p);
             }
             lastMs = ms; lastFrames = a.getNumSamples(); totalMs = totalMs.load() + ms; totalFrames += a.getNumSamples(); ++builds;
@@ -109,6 +118,7 @@ private:
     std::condition_variable cv;
     std::deque<std::shared_ptr<SampleData>> jobs;
     std::vector<Entry> ents;
+    std::vector<wpyr_t*> old;                                         // freed by get() (UI thread: it may be reading one)
     std::thread th;
     bool quit = false;
     volatile int cancel = 0;
@@ -122,9 +132,12 @@ inline Cache& cache() { static Cache c; return c; }
 inline int& style() { static int s = WL_STOCK; return s; }
 // the picture drawer the models get in TWO TONE (src/wavelook.c; the app's Shell sets it, tests leave it unset = STOCK)
 inline wl_emit_fn& emitter() { static wl_emit_fn f = nullptr; return f; }
-inline bool on() { return style() == WL_TWO_TONE && emitter() != nullptr; }
+// [wavestyles] the one way to choose a style
+inline void setStyle (int v) { v = juce::jlimit (0, WL_COUNT - 1, v); style() = v; wavelook_look = v; cache().wantBands = v == WL_3BAND; cache().bump(); }
+inline void setLight (bool day) { if (wavelook_light != (int) day) { wavelook_light = day ? 1 : 0; cache().bump(); } }   // THEME = DAY
+inline bool on() { return style() != WL_STOCK && emitter() != nullptr; }
 // a change every view must follow: a pyramid arrived or the style changed
-inline int gen() { return cache().gen() * 2 + style(); }
+inline int gen() { return cache().gen() * WL_COUNT + style(); }
 
 // [wavelook] the repaint gate of the columns: true when (sample, buffer, range, columns, gen) are what slot last
 // computed exactly, so its model still holds them (paint paths call the column code on every paint). After computing,

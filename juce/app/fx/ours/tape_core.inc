@@ -1,4 +1,6 @@
-/* [fxframe] OUR 1.62/1.63 TAPE ECHO DSP (our tape_echo.c from the handoff notes, our own C code). Included inside a
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
+/* [fxframe] OUR 1.62/1.63 TAPE ECHO DSP (our tape_echo.c, our own C code). Included inside a
  * C++ namespace by fx/ours/TapeEcho.h. Change for the app: the idle gate counts samples (LOW_BLOCKS*64). */
 /* tape_echo.c — TAPE ECHO insert effect for the SP-16 mod (our own DSP, no stock/DJS code).
  *
@@ -33,7 +35,7 @@
 #define TAPE_SZ   131072        /* 2^17 samples = 2.97 s at 44.1 kHz (mono float) */
 #define TAPE_MASK (TAPE_SZ - 1)
 #define MAX_D     (TAPE_SZ - 512)  /* max read delay incl. wow excursion + interpolation */
-#define TE_NDIV   14
+#define TE_NDIV   14        /* 1/8 .. 4/1 beats with triplets and dotted (fx/EchoTimes.h) */
 #define DENORM    1e-20f
 #define SIL_IN    1e-6f         /* -120 dBFS */
 #define SIL_TAIL  1e-6f
@@ -110,9 +112,15 @@ static inline float onepole(float fc, float fs)
     return w / (1.0f + w);
 }
 
+static void te_clear_state(TapeEcho *t);
 static void te_clear(TapeEcho *t)
 {
     for (int i = 0; i < TAPE_SZ; i++) t->tape[i] = 0.0f;
+    te_clear_state(t);
+}
+/* [stopkill] te_clear without the tape (the caller cleared it in steps) */
+static void te_clear_state(TapeEcho *t)
+{
     t->lpL = t->lpR = t->hp_x = t->hp_y = 0.0f;
     t->quiet = t->lowtail = 0;
     t->sincew = 0;
@@ -149,27 +157,29 @@ static inline __attribute__((always_inline)) void te_derive(TapeEcho *t)
     t->drift_a = wd * 0.003f  * fs / (6.2831853f * 1.5f);
 }
 
-void te_init(TapeEcho *t, float fs)
+/* [stopkill] te_init; tape = 0: the tape is already clear (ALL SOUND OFF cleared it in steps) */
+void te_init_n(TapeEcho *t, float fs, int tape)
 {
     t->stale = 0; t->asleep = 0; t->quiet = 0; t->lowtail = 0;
     t->fs = fs; t->bpm = 120.0f;
     t->time = 0.5f; t->fb = 0.4f; t->tone = 0.6f; t->drive = 0.3f; t->wow = 0.3f; t->mix = 0.0f;
     t->sync = 1;
-    /* divisions in quarter notes, ascending */
-    t->div[0] = 0.125f;       /* 1/32  */
-    t->div[1] = 1.0f / 6.0f;  /* 1/16T */
-    t->div[2] = 0.25f;        /* 1/16  */
-    t->div[3] = 1.0f / 3.0f;  /* 1/8T  */
-    t->div[4] = 0.375f;       /* 1/16D */
-    t->div[5] = 0.5f;         /* 1/8   */
-    t->div[6] = 2.0f / 3.0f;  /* 1/4T  */
-    t->div[7] = 0.75f;        /* 1/8D  */
-    t->div[8] = 1.0f;         /* 1/4   */
-    t->div[9] = 4.0f / 3.0f;  /* 1/2T  */
-    t->div[10] = 1.5f;        /* 1/4D  */
-    t->div[11] = 2.0f;        /* 1/2   */
-    t->div[12] = 3.0f;        /* 1/2D  */
-    t->div[13] = 4.0f;        /* 1 bar */
+    /* divisions in quarter notes (beats), ascending = fx/EchoTimes.h kTapeTimes (1.1.x's 14 lengths; the page writes them
+       as fractions of a beat, tools/echotimes_test.cpp compares the two tables) */
+    t->div[0] = 0.125f;       /* 1/8 */
+    t->div[1] = 1.0f / 6.0f;  /* 1/6 */
+    t->div[2] = 0.25f;        /* 1/4 */
+    t->div[3] = 1.0f / 3.0f;  /* 1/3 */
+    t->div[4] = 0.375f;       /* 3/8 */
+    t->div[5] = 0.5f;         /* 1/2 */
+    t->div[6] = 2.0f / 3.0f;  /* 2/3 */
+    t->div[7] = 0.75f;        /* 3/4 */
+    t->div[8] = 1.0f;         /* 1/1 */
+    t->div[9] = 4.0f / 3.0f;  /* 4/3 */
+    t->div[10] = 1.5f;        /* 3/2 */
+    t->div[11] = 2.0f;        /* 2/1 */
+    t->div[12] = 3.0f;        /* 3/1 */
+    t->div[13] = 4.0f;        /* 4/1 */
     t->glide = 1.0f / (0.12f * fs);         /* ~120 ms slew time constant */
     t->hp_a = onepole(100.0f, fs);
     t->wow_ph = 0.0f;  t->wow_inc = 0.6f / fs;
@@ -179,8 +189,9 @@ void te_init(TapeEcho *t, float fs)
     te_derive(t);
     t->d_cur = t->d_tgt;
     t->fb_cur = t->fb * 1.1f; t->mix_cur = t->mix;
-    te_clear(t);
+    if (tape) te_clear(t); else te_clear_state(t);
 }
+void te_init(TapeEcho *t, float fs) { te_init_n(t, fs, 1); }
 
 void te_params(TapeEcho *t, const float *p)
 {
@@ -213,6 +224,45 @@ static inline float tape_read(const float *tape, int w, float d)
     float c3 = 0.5f * (x2 - xm1) + 1.5f * (x0 - x1);
     return ((c3 * f + c2) * f + c1) * f + x0;
 }
+
+/* [optaudio] te_process's sample loop in chunks of 16 (NEON): exact as long as both heads read what was on the tape before
+ * the chunk (te_chunky: every delay above 20 samples; the shortest TIME is 10 ms). What feeds back on itself sample by
+ * sample stays so: the glide, the phases, the drift, the one-poles, and the saturator's division (NEON has none that is exact). */
+#if defined(__ARM_NEON) || defined(__ARM_NEON__)
+#define TE_CHUNK 16
+static inline float32x4_t te_sin4(float32x4_t ph)            /* sin2pi */
+{
+    const uint32x4_t up = vcgeq_u32(vreinterpretq_u32_f32(ph), vdupq_n_u32(0x3f000000u));      /* ph >= 0.5 (ph >= 0: ordered as integers) */
+    const float32x4_t x = vbslq_f32(up, vsubq_f32(ph, vdupq_n_f32(1.0f)), ph);
+    const float32x4_t y = vsubq_f32(vmulq_n_f32(x, 8.0f), vmulq_f32(vmulq_n_f32(x, 16.0f), vabsq_f32(x)));
+    return vaddq_f32(y, vmulq_n_f32(vsubq_f32(vmulq_f32(y, vabsq_f32(y)), y), 0.225f));
+}
+/* tape_read for samples i .. i + 3 (record head w + i) at delays d */
+static inline float32x4_t te_read4(const float *tape, int w, float32x4_t d)
+{
+    const int32x4_t di = vcvtq_s32_f32(d);
+    const float32x4_t f = vsubq_f32(d, vcvtq_f32_s32(di));
+    int32_t k[4]; float32x4_t q[4];
+    vst1q_s32(k, di);
+    for (int j = 0; j < 4; j++) {
+        const int at = (w + j - k[j] - 2) & TAPE_MASK;                          /* delay di + 2 .. di - 1, oldest first */
+        if (at <= TAPE_SZ - 4) q[j] = vld1q_f32(tape + at);
+        else { const float v[4] = { tape[at], tape[(at + 1) & TAPE_MASK], tape[(at + 2) & TAPE_MASK], tape[(at + 3) & TAPE_MASK] }; q[j] = vld1q_f32(v); }
+    }
+    const float32x4x2_t a = vtrnq_f32(q[0], q[1]), b = vtrnq_f32(q[2], q[3]);
+    const float32x4_t x2 = vcombine_f32(vget_low_f32(a.val[0]), vget_low_f32(b.val[0])), x1 = vcombine_f32(vget_low_f32(a.val[1]), vget_low_f32(b.val[1])),
+                      x0 = vcombine_f32(vget_high_f32(a.val[0]), vget_high_f32(b.val[0])), xm1 = vcombine_f32(vget_high_f32(a.val[1]), vget_high_f32(b.val[1]));
+    const float32x4_t c1 = vmulq_n_f32(vsubq_f32(x1, xm1), 0.5f);
+    const float32x4_t c2 = vsubq_f32(vaddq_f32(vsubq_f32(xm1, vmulq_n_f32(x0, 2.5f)), vmulq_n_f32(x1, 2.0f)), vmulq_n_f32(x2, 0.5f));
+    const float32x4_t c3 = vaddq_f32(vmulq_n_f32(vsubq_f32(x2, xm1), 0.5f), vmulq_n_f32(vsubq_f32(x0, x1), 1.5f));
+    return vaddq_f32(vmulq_f32(vaddq_f32(vmulq_f32(vaddq_f32(vmulq_f32(c3, f), c2), f), c1), f), x0);
+}
+static inline int te_chunky(const TapeEcho *t)
+{
+    const float lo = t->d_cur < t->d_tgt ? t->d_cur : t->d_tgt;                 /* |drift| <= 1, the two sines add 0 and up */
+    return lo - 4.0f*t->drift_a - 0.01f*(t->wow_a + t->flut_a) > (float)(TE_CHUNK + 4);
+}
+#endif
 
 void te_process(TapeEcho *t, float *L, float *R, int n)
 {
@@ -248,7 +298,60 @@ void te_process(TapeEcho *t, float *L, float *R, int n)
     float wetpk = 0.0f;
     int sincew = t->sincew;
 
-    for (int i = 0; i < n; i++) {
+    int i = 0;
+#ifdef TE_CHUNK
+#ifndef TE_SCALAR
+    if (te_chunky(t)) for (; i + TE_CHUNK <= n; i += TE_CHUNK) {
+        enum { B = TE_CHUNK };
+        float dv[B], pw[B], pq[B], pf[B], dr[B], yL[B], yR[B], hp[B], rec[B];
+        int j;
+        for (j = 0; j < B; j++) {
+            d += (dt - d) * gl;                        dv[j] = d;
+            wph += winc; if (wph >= 1.0f) wph -= 1.0f; pw[j] = wph;
+            fph += finc; if (fph >= 1.0f) fph -= 1.0f; pf[j] = fph;
+            { float q = wph + 0.25f; if (q >= 1.0f) q -= 1.0f; pq[j] = q; }
+            rng = rng * 1664525u + 1013904223u;
+            { const float noise = (float)(int)(rng >> 9) * (1.0f / 4194304.0f) - 1.0f; drift += (noise - drift) * dc; }
+            dr[j] = drift;
+        }
+        const float32x4_t one = vdupq_n_f32(1.0f);
+        for (j = 0; j < B; j += 4) {
+            const float32x4_t sf = te_sin4(vld1q_f32(pf + j));
+            const float32x4_t base = vaddq_f32(vld1q_f32(dv + j), vmulq_n_f32(vmulq_n_f32(vld1q_f32(dr + j), da), 4.0f));
+            const float32x4_t dL = vaddq_f32(vaddq_f32(base, vmulq_n_f32(vaddq_f32(one, te_sin4(vld1q_f32(pw + j))), wa)), vmulq_n_f32(vaddq_f32(one, sf), fa));
+            const float32x4_t dR = vaddq_f32(vaddq_f32(base, vmulq_n_f32(vaddq_f32(one, te_sin4(vld1q_f32(pq + j))), wa)), vmulq_n_f32(vsubq_f32(one, sf), fa));
+            vst1q_f32(yL + j, te_read4(tape, w + j, dL)); vst1q_f32(yR + j, te_read4(tape, w + j, dR));
+        }
+        {
+            float32x2_t lp = simd::pair(lpL, lpR); const float32x2_t la = vdup_n_f32(lpa), dn = vdup_n_f32(DENORM);
+            simd::pairs(yL, yR, B, [&](float32x2_t y) { lp = vadd_f32(lp, vadd_f32(vmul_f32(vsub_f32(y, lp), la), dn)); return lp; });
+            simd::unpair(lp, lpL, lpR);
+        }
+        for (j = 0; j < B; j++) { hpy = (1.0f - hpa) * (hpy + yL[j] - hpx); hpx = yL[j]; hp[j] = hpy; }
+        {
+            static const float kStep[4] = { 0.0f, 1.0f, 2.0f, 3.0f };
+            for (j = 0; j < B; j += 4) {
+                const float32x4_t at = vaddq_f32(vdupq_n_f32((float)(i + j)), vld1q_f32(kStep));
+                const float32x4_t fbk = vaddq_f32(vdupq_n_f32(fb0), vmulq_n_f32(at, dfb)), m = vaddq_f32(vdupq_n_f32(mix0), vmulq_n_f32(at, dmix)), dry = vsubq_f32(one, m);
+                const float32x4_t l = vld1q_f32(L + i + j), r = vld1q_f32(R + i + j);
+                float32x4_t x = vmulq_n_f32(vaddq_f32(vmulq_n_f32(vaddq_f32(l, r), 0.5f), vmulq_f32(fbk, vld1q_f32(hp + j))), g);
+                x = vmaxq_f32(vminq_f32(x, vdupq_n_f32(3.0f)), vdupq_n_f32(-3.0f));
+                vst1q_f32(rec + j, x);
+                vst1q_f32(L + i + j, vaddq_f32(vmulq_f32(l, dry), vmulq_f32(vmulq_n_f32(vld1q_f32(yL + j), mk), m)));
+                vst1q_f32(R + i + j, vaddq_f32(vmulq_f32(r, dry), vmulq_f32(vmulq_n_f32(vld1q_f32(yR + j), mk), m)));
+            }
+        }
+        for (j = 0; j < B; j++) {
+            const float x = rec[j], x2 = x * x, wr = x * (27.0f + x2) / (27.0f + 9.0f * x2) * ig;
+            w = (w + 1) & TAPE_MASK;
+            tape[w] = wr;
+            if (fabs_(wr) > SIL_TAIL) sincew = 0; else if (sincew < 0x7fffffff) sincew++;
+        }
+        wetpk = simd::peak(yL, B, wetpk);
+    }
+#endif
+#endif
+    for (; i < n; i++) {
         float fbk = fb0 + dfb * (float)i;
         float m = mix0 + dmix * (float)i;
         float inL = L[i], inR = R[i];
@@ -305,7 +408,7 @@ void te_process(TapeEcho *t, float *L, float *R, int n)
 
 /* ---- knob value text for the FX page / parameter strip (UI thread) ----
  * te_fmt(out, k, v, sync, bpm): writes a NUL-terminated string into out (>= 8 bytes), returns its length.
- *   TIME     SYNC: the division name (1/32 .. 1/2D, "1BAR")   FREE: milliseconds (10 .. 2950)
+ *   TIME     FREE: milliseconds (10 .. 2950)   (SYNC: TapeEcho.h tapeEchoFormat, from fx/EchoTimes.h)
  *   FEEDBACK 0 .. 110 (percent)        others: 0 .. 100
  * No tables / string literals (they would land in .rodata and need relocations): if-chains only. */
 static int put_uint(char *o, int n, unsigned v)
@@ -318,24 +421,10 @@ static int put_uint(char *o, int n, unsigned v)
 
 int te_fmt(char *o, int k, float v, int sync, float bpm)
 {
-    (void)bpm;
+    (void)bpm; (void)sync;
     int n = 0;
     v = clamp01(v);
-    if (k == 0 && sync) {
-        int i = (int)(v * (float)TE_NDIV);
-        if (i >= TE_NDIV) i = TE_NDIV - 1;
-        if (i == 13) { o[0] = '1'; o[1] = 'B'; o[2] = 'A'; o[3] = 'R'; o[4] = 0; return 4; }
-        unsigned den;
-        if (i == 0) den = 32;
-        else if (i <= 2 || i == 4) den = 16;
-        else if (i == 3 || i == 5 || i == 7) den = 8;
-        else if (i == 6 || i == 8 || i == 10) den = 4;
-        else den = 2;
-        o[n++] = '1'; o[n++] = '/';
-        n = put_uint(o, n, den);
-        if (i == 1 || i == 3 || i == 6 || i == 9) o[n++] = 'T';
-        else if (i == 4 || i == 7 || i == 10 || i == 12) o[n++] = 'D';
-    } else if (k == 0) {
+    if (k == 0) {
         n = put_uint(o, n, (unsigned)(10.0f * exp2_(v * 8.2046f) + 0.5f));
     } else if (k == 1) {
         n = put_uint(o, n, (unsigned)(v * 110.0f + 0.5f));

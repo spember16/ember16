@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // [project] PROJECT (header project icon): stock's menu CREATE NEW / OPEN / SAVE / SAVE AS / DELETE / SAVE AS PACKAGE /
 // RENDER AUDIO, the OPEN and DELETE lists, stock's popups and the name entry with the on-screen keyboard.
 //   CREATE NEW: a project is loaded -> "Any unsaved progress will be lost and / playback will stop. / Would you like to
@@ -122,7 +124,7 @@ private:
     {
         static juce::Typeface::Ptr tf = [] {
             juce::MemoryBlock mb;
-            return juce::File ("/root/gui/pdj/fontdata/decker.ttf").loadFileAsData (mb)
+            return juce::File (skin_font_path()).loadFileAsData (mb)
                        ? juce::Typeface::createSystemTypefaceFor (mb.getData(), mb.getSize()) : juce::Typeface::Ptr();
         }();
         if (tf == nullptr) return (int) std::strlen (s) * size / 2;
@@ -347,7 +349,7 @@ private:
         pkgJob.reset();
         closePopup();
         logLine ("SAVE AS PACKAGE " + target.getFullPathName() + (err.isEmpty() ? juce::String (" ok") : " FAILED: " + err));
-        if (err.isNotEmpty()) message ("SAVE AS PACKAGE", "CANNOT SAVE PACKAGE");
+        if (err.isNotEmpty()) message ("SAVE AS PACKAGE", failText (target.getParentDirectory(), "CANNOT SAVE PACKAGE"));
     }
 
     void nameDone (const juce::String& raw)
@@ -361,7 +363,7 @@ private:
             // capture), written at once like stock (the new file shows in OPEN right away)
             if (dest.exists()) { message ("CREATE NEW", "Project already exists."); return; }
             const auto err = prj::writeFile (dest, prj::serialise (blank::project (dest.getFullPathName())), {});
-            if (err.isNotEmpty()) { logLine ("CREATE NEW: " + err); message ("CREATE NEW", "CANNOT SAVE PROJECT FILE"); return; }
+            if (err.isNotEmpty()) { logLine ("CREATE NEW: " + err); message ("CREATE NEW", failText (dest.getParentDirectory(), "CANNOT SAVE PROJECT FILE")); return; }
             logLine ("CREATE NEW: " + dest.getFullPathName());
             resave::sidecarOf (dest).deleteFile();                       // [integrate] a stale sidecar of that name
             openProject (dest);
@@ -426,13 +428,15 @@ private:
         repaintAll();
     }
 
+    // [drivesafety] after a failed write: full, locked or gone, else what was said before
+    static juce::String failText (const juce::File& dir, const char* plain) { return drivecheck::message (drivecheck::look (dir.getFullPathName().toStdString()), plain); }
     void message (const juce::String& title, const juce::String& line)
     {
         pending = Pending::Message;
         popTitle = title;
-        pop.kind = POP_MESSAGE; pop.title = popTitle.toRawUTF8(); setLines ({ line }); pop.disabled = 0;   // [uipolish]
+        pop.kind = POP_MESSAGE; pop.title = popTitle.toRawUTF8(); setLines ({ line.upToFirstOccurrenceOf ("\n", false, false), line.fromFirstOccurrenceOf ("\n", false, false) }); pop.disabled = 0;   // [uipolish] [drivesafety] two lines
         pop.buttons[0] = "OK";
-        logLine (title + ": " + line);
+        logLine (title + ": " + line.replace ("\n", " / "));
         repaintAll();
     }
 

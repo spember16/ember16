@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // [mod] Dock (knobs 1-6) parts of our 1.63 modulation features, shared by the Track Menu AMP ENVELOPE / LFO pages
 // (pages/VoicePages.h) and TRACK SETTING (pages/TrackSettingPage.h). UI thread only.
 //
@@ -67,8 +69,16 @@ inline juce::String midiName (const ProjectInfo* p, int t, int id, bool longForm
         const auto key = c.getProperty ("sp16Param" + juce::String (k + 1) + "Guide").toString();
         if (key.isNotEmpty())
         {
-            const auto nm = key.fromFirstOccurrenceOf ("\t", false, false);
-            return longForm ? juce::String ("MIDI CC") + juce::String (pg) + " > " + nm : nm;
+            const auto nm = key.fromFirstOccurrenceOf ("\t", false, false).toUpperCase();   // [uxleft] CAPS, as the dock label
+            if (longForm) return juce::String ("MIDI CC") + juce::String (pg) + " > " + nm;
+            // [uxleft] the short form is a dock value (87 px at 21 px / xscale 80, at most 15 bytes): a guide name that
+            // does not fit ends in "..." (UI_STYLE 1) instead of running past the box ("FILTER CUTOFF F" off the screen)
+            text_set_xscale (80);
+            auto fits = [] (const juce::String& s) { return s.getNumBytesAsUTF8() <= 15 && text_width (s.toRawUTF8(), 21) <= 87; };
+            if (fits (nm)) return nm;
+            auto cut = nm;
+            while (cut.isNotEmpty() && ! fits (cut.trimEnd() + "...")) cut = cut.dropLastCharacters (1);
+            return cut.trimEnd() + "...";
         }
     }
     char l[64], s[16];

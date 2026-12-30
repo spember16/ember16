@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // [song] ARRANGER (header song icon, PageId::Arranger; stock ArrangerView / ArrangerViewController, LS_L_270_1,
 // private/ref/stock_pages/icon_song.png). The list = the project's arrangement (SongPlayer / Arrangement.h).
 //                      ModelInterface::insertSectionSequence(index, scene, pattern); refused while the arrangement plays)
@@ -26,7 +28,7 @@ public:
     void enter() override
     {
         am.home = &app.model;
-        am.cursor = juce::jlimit (0, song.arrangement.size(), am.cursor);
+        am.cursor = juce::jlimit (0, song.arrangement.size(), song.uiCursor);   // [push2nav] the cursor Push moves too
         refresh();
         lastMeter = 0.0;
     }
@@ -86,7 +88,7 @@ public:
         {
             auto root = app.project->tree;
             if (const int d = ps.enc_delta[4]) { root.setProperty ("headphoneVolume", juce::jlimit (0, 127, (int) root.getProperty ("headphoneVolume", 127) + tracks::accel (d)), nullptr); edited = true; }
-            if (const int d = ps.enc_delta[5]) { root.setProperty ("masterVolume", juce::jlimit (0, 127, (int) root.getProperty ("masterVolume", 100) + tracks::accel (d)), nullptr); tracks::pushMaster (app); edited = true; }
+            if (const int d = ps.enc_delta[5]) { tracks::nudgeMasterVolume (app, tracks::accel (d)); edited = true; }   // [masterpage] capped while MASTER is ON
         }
         if (edited) { refresh(); repaintAll(); }
     }
@@ -124,10 +126,12 @@ public:
         return true;
     }
 
+    void treeEdited() override { refresh(); repaintAll(); }                     // [pushpage]
     void tick() override
     {
-        if (tracks::stepMasterMeter (app, lastMeter)) repaint (tracks::masterMeterArea());
+        if (const auto mr = tracks::stepMasterMeter (app, lastMeter); ! mr.isEmpty()) repaint (mr);
         if ((app.engine.isPlaying() ? song.playingSection() : -1) != am.playing || (int) locked() != am.locked) { refresh(); repaintAll(); }
+        if (song.uiCursor != am.cursor) { am.cursor = song.uiCursor; refresh(); repaintAll(); }   // [push2nav] Push moved it
     }
 
 private:
@@ -158,6 +162,7 @@ private:
         const auto& a = song.arrangement;
         am.n = a.size();
         am.cursor = juce::jlimit (0, am.n, am.cursor);
+        song.uiCursor = am.cursor;                                       // [push2nav] shared with Push
         if (am.cursor < am.top) am.top = am.cursor;
         if (am.cursor >= am.top + ARR_ROWS) am.top = am.cursor - ARR_ROWS + 1;
         am.top = juce::jlimit (0, juce::jmax (0, am.n + 1 - ARR_ROWS), am.top);
@@ -203,9 +208,9 @@ private:
         for (int k = 0; k < 4; ++k) am.knob[k].dim = am.locked;        // stock: greyed while the arrangement plays
         if (app.project != nullptr)
         {
-            const int hp = (int) app.project->tree.getProperty ("headphoneVolume", 127), mv = (int) app.project->tree.getProperty ("masterVolume", 100);
+            const int hp = (int) app.project->tree.getProperty ("headphoneVolume", 127), mv = tracks::masterVolume (app), mx = tracks::masterVolumeMax (app);   // [masterpage]
             std::snprintf (am.knob[4].value, sizeof am.knob[4].value, "%d", hp);
-            std::snprintf (am.knob[5].value, sizeof am.knob[5].value, "%d", mv);
+            std::snprintf (am.knob[5].value, sizeof am.knob[5].value, mx < 127 && mv >= mx ? "%d MAX" : "%d", mv);
             am.knob[4].gauge = am.knob[5].gauge = 1;
             am.knob[4].pos = hp / 127.0f; am.knob[5].pos = mv / 127.0f;
         }

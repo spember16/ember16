@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // [mididetect] device recognition (user 2026-12-15, backlog 41: "device specific", also controllers like the PC12).
 // MIDI Universal SysEx Identity Request / Reply (MMA):
 //   request  F0 7E 7F 06 01 F7                      (7F = every device)

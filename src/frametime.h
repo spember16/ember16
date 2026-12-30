@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+/* Copyright (C) 2026 the EMBER16 authors */
 /* [pretest] Frame timing for the hardware test: per page, how long a frame takes to PAINT (our walkers + the
  * rasteriser) and to PRESENT (getting the pixels to the screen), as avg / p95 / max over 5 s windows.
  *

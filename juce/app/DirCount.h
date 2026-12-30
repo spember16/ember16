@@ -1,4 +1,6 @@
-// [chop] Folder item counts for the file lists (UTILITY > APPS > FILES, BROWSE): how many items a folder holds, as its
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
+// [chop] Folder item counts for the file lists (UTILITY > SYSTEM > APPS > FILES, BROWSE): how many items a folder holds, as its
 // list shows them (files + subfolders; hidden "."-names, macOS "._" files and companions - "<sample>.dat",
 // "<project>.sp16x" - left out, as fops::isCompanion / FILES' hidden()). Counted on one worker thread (never the UI:
 // a big folder on a slow stick shows its row at once and the count when ready), cached per folder path until

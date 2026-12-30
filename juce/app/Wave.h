@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // [wave] WAVETABLE playback (TIME STRETCH = WAVE, our feature beside GRAIN): the track's sample region START..LENGTH is
 // read as a table of N equal frames, each frame is ONE CYCLE of an oscillator played at the note's pitch. Plain C++
 // (no JUCE): the table builder runs on the UI / loader thread (allocates), the renderer on the audio thread (no

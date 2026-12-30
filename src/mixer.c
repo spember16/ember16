@@ -1,9 +1,13 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+/* Copyright (C) 2026 the EMBER16 authors */
 /* MIXER drawing (stock 1.60 look, LS_L_260 / LS_L_261). Geometry from the layouts; stock behaviour notes:
  *  - fader marker p1005_guagechecker sits at bottom - height * value / 127 on the meter scale (MASTER 100 -> y 190.6,
  *    volume 0 -> meter bottom: stock screen icon_mixer.png)
  *  - strip meters: c031 green / c032 yellow / c033 red gradient, 2-dot peak hold (layout comment); SEND meter c013;
  *    MASTER meter = the HOME master meter (same scale, same look as our HOME)
  *  - S / P dial values need rotation in stock (p1072 / p1071 rotated); we draw the arc and the marker as dots. */
+#define PM_BASE 64                                           /* [optui] partmemo.h: the numbers of this file's questions */
+#include "partmemo.h"
 #include "home.h"
 #include <stdio.h>
 #include <string.h>
@@ -92,13 +96,17 @@ static uint32_t strip_col_plain(int row, int h)                /* c031 green -> 
 #undef MIXC
 }
 
+static uint32_t strip_row(int row, int h, int theme) { return skin_op_color(strip_col_theme(row, h, theme), 0); }   /* as the renderer maps a fill (DAY) */
+
+const image_t *mixer_meter_picture(int theme) { return ramp_picture(1, theme, strip_row, 4, MIX_METER_H); }
+
 static void bar(emit_fn emit, void *ectx, int x, int bottom, int h, float v, float pk, int solid)
 {
-    int row, n = (int)(v + 0.5f), p = (int)(pk + 0.5f);
+    int n = (int)(v + 0.5f), p = (int)(pk + 0.5f);
     if (n > h) n = h;
     if (p > h) p = h;
     if (solid) fill(emit, ectx, x, bottom - n, 4, n, skin_color(13));
-    else for (row = 0; row < n; row++) fill(emit, ectx, x, bottom - 1 - row, 4, 1, strip_col_theme(row, h, g_meter_body));
+    else ramp_bar(1, g_meter_body, strip_row, x, bottom, 4, n, h, emit, ectx);
     if (p >= 2) fill(emit, ectx, x, bottom - p, 4, 2, solid ? skin_color(13) : strip_col_theme(p - 1, h, g_meter_peak));
 }
 
@@ -152,30 +160,30 @@ static void decide(void *vctx, const char *path, const part_t *p, choice_t *ch)
 {
     mixer_model_t *m = vctx;
     const char *k = p->key;
-    const int s = strip_of(path);
-    if (strstr(path, "/ref_1_L_100/")) {
-        if (strstr(k, "titlehome")) { ch->state = "off"; return; }
+    const int s = PM_NUM(1, strip_of(path));
+    if (PM_HAS(path, "/ref_1_L_100/")) {
+        if (PM_HAS(k, "titlehome")) { ch->state = "off"; return; }
         if (!strcmp(k, "f_1_p0051_titlejoint")) return;
         home_decide(m->home, path, p, ch);
         return;
     }
-    if (strstr(path, "/ref_1_L_110_1/")) {
+    if (PM_HAS(path, "/ref_1_L_110_1/")) {
         home_decide(m->home, path, p, ch);
-        if (strstr(k, "mixericon")) ch->state = "on";
+        if (PM_HAS(k, "mixericon")) ch->state = "on";
         if (!strcmp(k, "bt_3_p0016_trsptbtn")) ch->state = "2slc";
         return;
     }
-    if (strstr(path, "/ref_1_L_120/")) { ch->show = 0; return; }   /* the dock: trackmenu_walk_dock */
+    if (PM_HAS(path, "/ref_1_L_120/")) { ch->show = 0; return; }   /* the dock: trackmenu_walk_dock */
     if (s) {
         const int t = s - 1;
         if (p->kind == P_REF) return;
-        if (strstr(k, "_p1011_padno1")) { static char b[24]; snprintf(b, sizeof b, "p%04d_padno%d", 1010 + s, s); ch->pic = b; return; }
-        if (strstr(k, "p1006_sendmark") || strstr(k, "p1007_panmark")) { ch->state = t == m->home->selected ? "on" : "off";
-            if (m->fx_mode && !m->fx_both && strstr(k, "p1006_sendmark")) ch->opacity = 40;   /* [testerfix] MODE MASTER: send off (stock greys) */
+        if (PM_HAS(k, "_p1011_padno1")) { static char b[24]; snprintf(b, sizeof b, "p%04d_padno%d", 1010 + s, s); ch->pic = b; return; }
+        if (PM_HAS(k, "p1006_sendmark") || PM_HAS(k, "p1007_panmark")) { ch->state = t == m->home->selected ? "on" : "off";
+            if (m->fx_mode && !m->fx_both && PM_HAS(k, "p1006_sendmark")) ch->opacity = 40;   /* [testerfix] MODE MASTER: send off (stock greys) */
             return; }
-        if (strstr(k, "p1072_knobguage") && !strstr(k, "base")) { ch->show = 0; return; }
-        if (strstr(k, "p1071_knobguagepeak") || strstr(k, "p1005_guagechecker")) { ch->show = 0; return; }
-        if (strstr(k, "padindicator")) {   /* [uipolish] stock (mixout/u_output.png): the track colour when the track has
+        if (PM_HAS(k, "p1072_knobguage") && !PM_HAS(k, "base")) { ch->show = 0; return; }
+        if (PM_HAS(k, "p1071_knobguagepeak") || PM_HAS(k, "p1005_guagechecker")) { ch->show = 0; return; }
+        if (PM_HAS(k, "padindicator")) {   /* [uipolish] stock (mixout/u_output.png): the track colour when the track has
                                              * something loaded, c067 grey when empty (icon_mixer.png: empty project) */
             ch->tint = m->home->track[t].name[0] ? (m->home->track[t].color | 0xff000000u) : 0xff5a616b;
             if (m->mute[t]) ch->opacity = 40;
@@ -183,18 +191,18 @@ static void decide(void *vctx, const char *path, const part_t *p, choice_t *ch)
         return;
     }
     if (p->kind == P_REF) return;
-    if (strstr(k, "p1064_selectcursor")) { if (p->index != m->home->selected + 1) ch->show = 0; return; }
-    if (strstr(k, "p5801_track1")) {
+    if (PM_HAS(k, "p1064_selectcursor")) { if (p->index != m->home->selected + 1) ch->show = 0; return; }
+    if (PM_HAS(k, "p5801_track1")) {
         static char b[24];
         if (m->filter < 0) ch->pic = "p5817_master";
         else { snprintf(b, sizeof b, "p%04d_track%d", 5801 + m->filter, m->filter + 1); ch->pic = b; }
         return;
     }
-    if (strstr(k, "p1301_send")) { ch->pic = m->fx_mode ? "p1302_master" : "p1301_send"; return; }
-    if (strstr(k, "p1325_compressor")) {
+    if (PM_HAS(k, "p1301_send")) { ch->pic = m->fx_mode ? "p1302_master" : "p1301_send"; return; }
+    if (PM_HAS(k, "p1325_compressor")) {
         if (m->fx_text || m->fx_both) { ch->show = 0; return; }     /* [busfx] drawn as text in mixer_walk; [busboth] */
         ch->pic = FXT[m->fx_type >= 0 && m->fx_type < NFXT ? m->fx_type : 0].pic; return; }
-    if (strstr(k, "p1005_guagechecker")) { ch->show = 0; return; }   /* drawn at the value below */
+    if (PM_HAS(k, "p1005_guagechecker")) { ch->show = 0; return; }   /* drawn at the value below */
 }
 
 void mixer_update_dock(mixer_model_t *m)
@@ -216,7 +224,7 @@ void mixer_update_dock(mixer_model_t *m)
     m->knob[3].pos = m->headphones / 127.0f;
     snprintf(m->knob[4].value, sizeof m->knob[4].value, "%d", m->sendvol);
     m->knob[4].pos = m->sendvol / 127.0f;
-    snprintf(m->knob[5].value, sizeof m->knob[5].value, "%d", m->master);
+    snprintf(m->knob[5].value, sizeof m->knob[5].value, m->master_max > 0 && m->master_max < 127 && m->master >= m->master_max ? "%d MAX" : "%d", m->master);   /* [masterpage] */
     m->knob[5].pos = m->master / 127.0f;
     if (m->fx_mode && !m->fx_both) m->knob[2].dim = m->knob[4].dim = 1;   /* [testerfix] stock: SEND AMOUNT / SEND greyed in MODE MASTER ([busboth] not with BOTH) */
 }
@@ -333,7 +341,7 @@ void mixer_model_default(mixer_model_t *m, home_model_t *home)
     int i;
     memset(m, 0, sizeof *m);
     m->home = home;
-    m->master = 100; m->headphones = 127; m->sendvol = 100;
+    m->master = 100; m->master_max = 127; m->headphones = 127; m->sendvol = 100;
     m->filter = -1;
     for (i = 0; i < 16; i++) m->send_pre[i] = 1;                      /* [mixout] PRE = stock default */
     mixer_update_dock(m);
@@ -353,43 +361,43 @@ static void decide_out(void *vctx, const char *path, const part_t *p, choice_t *
     mixer_model_t *m = vctx;
     const char *k = p->key;
     const int s = strip265(path);
-    if (strstr(path, "/ref_1_L_100/")) {
-        if (strstr(k, "titlehome")) { ch->state = "off"; return; }
+    if (PM_HAS(path, "/ref_1_L_100/")) {
+        if (PM_HAS(k, "titlehome")) { ch->state = "off"; return; }
         if (!strcmp(k, "f_1_p0051_titlejoint")) return;
         home_decide(m->home, path, p, ch);
         return;
     }
-    if (strstr(path, "/ref_1_L_110_1/")) {
+    if (PM_HAS(path, "/ref_1_L_110_1/")) {
         home_decide(m->home, path, p, ch);
-        if (strstr(k, "mixericon")) ch->state = "on";
+        if (PM_HAS(k, "mixericon")) ch->state = "on";
         if (!strcmp(k, "bt_3_p0016_trsptbtn")) ch->state = "2slc";
         return;
     }
-    if (strstr(path, "/ref_1_L_120/")) { ch->show = 0; return; }
+    if (PM_HAS(path, "/ref_1_L_120/")) { ch->show = 0; return; }
     if (s) {
         const int t = s - 1;
         static char b[24];
         if (p->kind == P_REF) return;
-        if (strstr(k, "p1123_chnum3")) { const int a = m->assign[t] < 1 || m->assign[t] > 13 ? 13 : m->assign[t];
+        if (PM_HAS(k, "p1123_chnum3")) { const int a = m->assign[t] < 1 || m->assign[t] > 13 ? 13 : m->assign[t];
                                          /* [testerfix] stock tints the label per output pair (emulator 2026-11-30):
                                           * 1-2 c123, 3-4 c121, 5-6 c124, 7-8 c122; mono = its pair (UNVERIFIED) */
                                          static const int pc[4] = {123, 121, 124, 122};
                                          snprintf(b, sizeof b, "p%04d_chnum%d", 1120 + a, a); ch->pic = b;
                                          if (a < 13) ch->tint = skin_color(pc[(a - 1) / 3]);
                                          return; }
-        if (strstr(k, "_p1011_padno1")) { snprintf(b, sizeof b, "p%04d_padno%d", 1010 + s, s); ch->pic = b; return; }
-        if (strstr(k, "p1007_panmark")) { ch->state = t == m->home->selected ? "on" : "off"; return; }
-        if (strstr(k, "p1072_knobguage") && !strstr(k, "base")) { ch->show = 0; return; }
-        if (strstr(k, "p1071_knobguagepeak") || strstr(k, "p1005_guagechecker")) { ch->show = 0; return; }
-        if (strstr(k, "padindicator")) { ch->tint = 0xff5a616b; if (m->mute[t]) ch->opacity = 40; return; }
+        if (PM_HAS(k, "_p1011_padno1")) { snprintf(b, sizeof b, "p%04d_padno%d", 1010 + s, s); ch->pic = b; return; }
+        if (PM_HAS(k, "p1007_panmark")) { ch->state = t == m->home->selected ? "on" : "off"; return; }
+        if (PM_HAS(k, "p1072_knobguage") && !PM_HAS(k, "base")) { ch->show = 0; return; }
+        if (PM_HAS(k, "p1071_knobguagepeak") || PM_HAS(k, "p1005_guagechecker")) { ch->show = 0; return; }
+        if (PM_HAS(k, "padindicator")) { ch->tint = 0xff5a616b; if (m->mute[t]) ch->opacity = 40; return; }
         return;
     }
     if (p->kind == P_REF) return;
-    if (strstr(k, "p1064_selectcursor")) { if (p->index != m->home->selected + 1) ch->show = 0; return; }
-    if (strstr(k, "p1091_m6ch")) { if (m->assign_8ch) ch->show = 0; return; }
-    if (strstr(k, "p1092_8ch")) { if (!m->assign_8ch) ch->show = 0; return; }
-    if (strstr(k, "p1106_chnum6")) { ch->show = 0; return; }       /* HP CUE value: text below */
-    if (strstr(k, "p1005_guagechecker")) { ch->show = 0; return; }
+    if (PM_HAS(k, "p1064_selectcursor")) { if (p->index != m->home->selected + 1) ch->show = 0; return; }
+    if (PM_HAS(k, "p1091_m6ch")) { if (m->assign_8ch) ch->show = 0; return; }
+    if (PM_HAS(k, "p1092_8ch")) { if (!m->assign_8ch) ch->show = 0; return; }
+    if (PM_HAS(k, "p1106_chnum6")) { ch->show = 0; return; }       /* HP CUE value: text below */
+    if (PM_HAS(k, "p1005_guagechecker")) { ch->show = 0; return; }
 }
 int mixer_out_hit_mode(int x, int y) { return in(x, y, 18, 248, 112, 64); }
 int mixer_out_hit_cue(int x, int y) { return in(x, y, 18, 318, 112, 64); }
@@ -436,3 +444,4 @@ void mixer_out_walk(mixer_model_t *m, emit_fn emit, void *ectx)
     trackmenu_walk_dock(m->knob, head, emit, ectx);
     image(emit, ectx, "p1065_separateline", 399, 404);
 }
+PM_CHECK(PM_WORDS * 32);                                              /* [optui] */

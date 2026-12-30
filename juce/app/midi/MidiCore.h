@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // [midi] MIDI IN / OUT core: plain C++17 (no JUCE, no ALSA) so it is tested on the Mac (tools/midi_test.cpp).
 //
 // Threads and who calls what:
@@ -15,7 +17,10 @@
 //   The project keeps the switches: ProjectData > MidiSettingData > Input / Output {bUseClock, bUseStartStop,
 //   bUseNoteCC, bUseSongPosition, channelNo[16] (0..15, -1 = off; default track n -> channel n)}.
 #pragma once
+#include "../BlockLen.h"   // [lowlat]
 #include "MidiInCc.h"                                          // [midiincc] stock CC table, feedback guard
+#include "XyOutCore.h"                                         // [xyout] XY pad -> CCs
+#include "../GlobalKey.h"                                      // [globalkey] live notes through the key stage
 #include <algorithm>                                     // [leanings] std::max
 #include <atomic>
 #include <chrono>
@@ -29,6 +34,7 @@
 #include <sys/syscall.h>
 #include <time.h>
 #include <unistd.h>
+#include "../FutexT64.h"                                   // [t64] futex_time64 on the 64-bit time_t (hf) build
 #else
 #include <condition_variable>
 #include <mutex>
@@ -71,7 +77,7 @@ struct SenderWake
     void wake()
     {
         seq.fetch_add (1);
-        syscall (SYS_futex, reinterpret_cast<uint32_t*> (&seq), FUTEX_WAKE | FUTEX_PRIVATE_FLAG, 1, nullptr, nullptr, 0);
+        syscall (sp16t64::futexNr, reinterpret_cast<uint32_t*> (&seq), FUTEX_WAKE | FUTEX_PRIVATE_FLAG, 1, nullptr, nullptr, 0);
     }
     std::atomic<bool> futexBroken { false };             // the kernel refused FUTEX_WAIT_BITSET: old 1 ms sleeps
     void waitUntil (double until, uint32_t seen)        // returns at `until` (monotonic s), on wake(), or spuriously
@@ -83,7 +89,7 @@ struct SenderWake
             ts.tv_sec = (time_t) until;
             ts.tv_nsec = (long) ((until - (double) ts.tv_sec) * 1e9);
             if (ts.tv_nsec >= 1000000000L) { ts.tv_sec += 1; ts.tv_nsec -= 1000000000L; }
-            const long r = syscall (SYS_futex, reinterpret_cast<uint32_t*> (&seq), FUTEX_WAIT_BITSET | FUTEX_PRIVATE_FLAG, seen, &ts, nullptr, FUTEX_BITSET_MATCH_ANY);
+            const long r = syscall (sp16t64::futexNr, reinterpret_cast<uint32_t*> (&seq), FUTEX_WAIT_BITSET | FUTEX_PRIVATE_FLAG, seen, &ts, nullptr, FUTEX_BITSET_MATCH_ANY);
             if (r == 0 || errno == ETIMEDOUT || errno == EAGAIN || errno == EINTR) return;
             futexBroken.store (true);                    // never spin a real-time thread: fall back below
             std::fprintf (stderr, "[sp16-mod] app: MIDI out: futex wait unavailable (errno %d), 1 ms sleeps\n", errno);
@@ -168,9 +174,13 @@ struct Config
     // [motionrec] REC + PLAY (the UI sets it every tick): MIDI / AS-1 tracks pass their channel's CCs and pitch bend to
     // the UI thread (InCc / InPitchBend with cents / note = 1: CC page slots + motion lanes), and a SAMPLE track's bend
     // is copied there too (its PITCH lane); otherwise stock's rules alone
-    std::atomic<bool> recMotion { false };
+    std::atomic<uint32_t> recMotion { 0 };   // [motionswitch] bit per track
     std::atomic<uint32_t> bankSent { 0 }, bankDone { 0 };
     std::atomic<uint32_t> bendReset { 0 };                 // +1 = the engine zeroes every track's bend (UI: load, strip mode)
+    std::atomic<uint32_t> routedMask { 0 };                // [multitrack] MIDI tracks whose notes go to a plug-in (NOTES TO)
+    // [bugfix] tracks that play notes (MIDI / AS-1 / PLUGIN: TrackOut::playsNotes): their MIDI IN note-offs are per key
+    // (a chord releases every key); SAMPLE tracks keep stock's one-held-note release (routeNoteToTrack)
+    std::atomic<uint32_t> noteMask { 0 };
     midiin::EchoGuard echo;
     // [quantfx3] live quantize / REC of MIDI IN notes (PadModes::midiIn, UI thread): while liveRoute, note on / off of
     // the uiNoteMask tracks go to Link::toUi instead of the engine (the UI sets both every tick). noteEcho = our own
@@ -253,6 +263,16 @@ inline int encodeSlot (uint32_t w, int v, int ch, uint8_t m[4][3], int len[4])
 struct TrackOut
 {
     std::atomic<bool> isMidi { false };
+    // [plugnotes] a PLUGIN track: plays the MIDI note path (pads, SCALE, chords, MIDI IN, MIDI FX, its note data here)
+    // but its notes go to the track's plug-in (Engine), never out on DIN / USB; no CC / MIXER output (isMidi stays false)
+    std::atomic<bool> plug { false };
+    bool playsNotes() const { return isMidi.load (std::memory_order_relaxed) || plug.load (std::memory_order_relaxed); }
+    // [multitrack] NOTES TO (docs/PLUGIN_MULTITRACK_DESIGN.md): a MIDI track whose notes go into PLUGIN track A's plug-in
+    // on channel c: route = A * 16 + c (+ kRouteDead when A cannot take them: no PLUGIN track there, a loop). -1 = MIDI
+    // OUT (stock). Any route >= 0 keeps the track off DIN / USB (notes, CCs, MIXER, bank / program), a dead one too.
+    static constexpr int kRouteDead = 0x100;
+    std::atomic<int16_t> route { -1 };
+    bool routed() const { return route.load (std::memory_order_relaxed) >= 0; }
     std::atomic<uint8_t> note1 { 60 }, velocity { 100 };
     std::atomic<int8_t> note2 { 0 }, note3 { 0 }, note4 { 0 };   // chord intervals in semitones from note1, 0 = OFF
     // [stockgaps] SEQUENCE knob 6 TRANSPOSE (stock SequencerData `transpose`, -24..+24, MIDI / AS-1 tracks; addendum p.50:
@@ -364,7 +384,7 @@ public:
             {
                 if (cfg.chIn[d1].load() < 0) return 0;
                 if (on) { hold (d1, d1); keys[d1][0] |= 1u << d1; emit (d1, InNoteOn, d2, d1, 0); }
-                else { const bool end = release (d1, d1); if (end) emit (d1, InNoteOff, 0, d1, 0); keyOff (d1, d1, emit); }   // [leanings] keys
+                else { if (noteOff (d1, d1)) emit (d1, InNoteOff, 0, d1, 0); keyOff (d1, d1, emit); }   // [leanings] keys
                 return made;
             }
             if (d1 < 24 || d1 > 72) return 0;                                       // [stockgaps] any pad mode
@@ -372,7 +392,7 @@ public:
             {
                 if (cfg.chIn[t].load() != ch) continue;
                 if (on) { hold (t, d1); keys[t][d1 >> 5] |= 1u << (d1 & 31); emit (t, InNoteOn, d2, d1, (d1 - 48) * 100); }
-                else { if (release (t, d1)) emit (t, InNoteOff, 0, d1, 0); keyOff (t, d1, emit); }   // [leanings] keys
+                else { if (noteOff (t, d1)) emit (t, InNoteOff, 0, d1, 0); keyOff (t, d1, emit); }   // [leanings] keys
             }
             return made;
         }
@@ -381,7 +401,9 @@ public:
             if (cfg.chIn[t].load() != ch) continue;
             if (cfg.mode[t].load() == midiin::ModeMidi && (st == 0xB0 || st == 0xE0))
             {   // [motionrec] a MIDI / AS-1 track (stock: no handler): only while REC + PLAY, raw, to the UI (MidiInControl)
-                if (n < 3 || ! cfg.recMotion.load (std::memory_order_relaxed)) continue;
+                // [multitrack] NOTES TO: a routed track's pitch bend goes to its plug-in (engine, raw, note = 2)
+                if (n >= 3 && st == 0xE0 && (cfg.routedMask.load (std::memory_order_relaxed) >> t & 1u)) emit (t, InPitchBend, 0, 2, d1 | (d2 << 7));
+                if (n < 3 || ! (cfg.recMotion.load (std::memory_order_relaxed) >> t & 1u)) continue;
                 if (st == 0xB0 && d1 < 120 && d1 != 0 && d1 != 32) emit (t, InCc, d2, d1, 1);
                 else if (st == 0xE0) emit (t, InPitchBend, 0, 1, d1 | (d2 << 7));
                 continue;
@@ -466,6 +488,14 @@ private:
         if (h.on) ++h.count;
         h.on = true; h.note = note;
     }
+    // [bugfix] a key let go: a note-playing track (Config::noteMask) ends that key's note when the key was held (chords:
+    // every key gets its Off); a SAMPLE track keeps stock's rule (release). Call before keyOff (it reads the key bit).
+    bool noteOff (int t, int note)
+    {
+        const bool end = release (t, note);
+        if ((cfg.noteMask.load (std::memory_order_relaxed) >> t) & 1u) return key (t, note);
+        return end;
+    }
     bool release (int t, int note)                       // true = the track's note ends now
     {
         auto& h = held[t];
@@ -475,6 +505,19 @@ private:
         h = {};
         return true;
     }
+};
+
+// [bugfix] A MIDI track's MIDI IN thru (MidiHub::event): the key each incoming note went out on, per [track][note], so its
+// note-off goes out on that same key (the note-off carries no pitch, and TRANSPOSE / NOTE 1 may change while it is
+// held). -1 = nothing sent. MIDI-in thread only.
+struct ThruKeys
+{
+    int8_t key[16][128];
+    ThruKeys() { clear(); }
+    void clear() { for (auto& t : key) for (auto& k : t) k = -1; }
+    void clear (int t) { for (auto& k : key[t & 15]) k = -1; }
+    void on (int t, int note, int sent) { key[t & 15][note & 127] = (int8_t) sent; }
+    int off (int t, int note) { const int k = key[t & 15][note & 127]; key[t & 15][note & 127] = -1; return k; }   // -1 = none
 };
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -491,12 +534,15 @@ struct OutEvent
     uint32_t id;               // own note-on and its scheduled note-off share an id (0 = none)
     uint32_t seq;              // order of events with the same time
 };
-enum { OutRaw = 0, OutNoteOff, OutAllNotesOff, OutSlot, OutTrackOff, OutPolyTrack };   // [midiguides] OutSlot: id = slot word, b[1..2] = value
+enum { OutRaw = 0, OutNoteOff, OutAllNotesOff, OutSlot, OutTrackOff, OutPolyTrack, OutSoundOff, OutPolyKey };   // [stopkill] OutSoundOff   // [midiguides] OutSlot: id = slot word, b[1..2] = value
 // [midimixer] OutTrackOff: the note-offs of everything `track` has sounding (MUTE / SOLO out of a MIDI track)
 // [atout] OutPolyTrack: poly pressure b[2] on every note `track` has sounding now (after MIDI FX / SCALE / DRUM MAP /
 // step locks: the notes really out); none sounding: the notes pressured last (a RELEASE ease after pad up). id 1 = the
 // rest value (ends it: the last notes are forgotten), id 2 = forget only (nothing sent). A note-on of the track while a
 // value is held gets it at once (MIDI FX notes come a few ms after the press; ARP / ECHO notes under a steady hold).
+
+// [atpoly] OutPolyKey: poly pressure b[2] on key b[1] alone (a SCALE pad's own), id 0 = a value, 1 = the rest value (ends it),
+// 2 = forget (nothing sent), 3 = the key is a pad's now (nothing sent: OutPolyTrack leaves it alone until it is let go)
 
 struct Sink { virtual ~Sink() = default; virtual void send (int port, const uint8_t* b, int n) = 0; };
 
@@ -505,14 +551,14 @@ class OutCore
 public:
     explicit OutCore (Config& c, TrackOut* tracks) : cfg (c), trk (tracks) {}
 
-    double latencySec = 128.0 / 44100.0 + 0.001;         // audio buffer + margin: events are sent when they are heard
+    double latencySec = 128.0 / 44100.0 + 0.001;         // [lowlat] Engine sets it from the period x periods (128 at 64 x 2)         // audio buffer + margin: events are sent when they are heard
 
     // ---- audio thread ----
     void blockBegin (double now, int n, double fs, double samplesPerStep)
     {
         rate = fs; spt = samplesPerStep / 6.0; sps = samplesPerStep; blockN = n; nb = 0;
         const double pred = blockT0 + prevN / fs;          // time of this block's first sample, smoothed
-        if (blockT0 <= 0.0 || std::abs (now - pred) > 0.02) blockT0 = now; else blockT0 = pred + 0.02 * (now - pred);
+        if (blockT0 <= 0.0 || std::abs (now - pred) > 0.02) blockT0 = now; else blockT0 = pred + (n == 64 ? 0.02 : 1.0 - std::pow (0.98, n / 64.0)) * (now - pred);   // [lowlat] per 64 frames
         prevN = n;
     }
     void stepAt (int offset, int step)                    // the sequencer moved to `step` at this sample of the block
@@ -581,6 +627,9 @@ public:
     void stepLocks (int offset, int track, const int32_t* lock, int32_t noLock, const int32_t* lanes = nullptr)
     {
         if (track < 0 || track > 15 || ! trk[track].isMidi.load()) return;
+        // [multitrack] NOTES TO: a routed track's CC / NRPN locks go nowhere in phase 1 (never DIN). PHASE 2 HOOK: send them
+        // as CLAP MIDI events on the route's channel to the target plug-in (MIDI-dialect note ports only).
+        if (trk[track].routed()) return;
         const int ch = cfg.chOut[track].load();
         if (ch < 0) return;
         for (int j = 0; j < kSlots; ++j)
@@ -596,44 +645,131 @@ public:
                     const uint32_t r = trk[track].range[j].load (std::memory_order_relaxed);
                     v = lockToWire ((int) l, (int) (r & 0x3fffu), (int) (r >> 14 & 0x3fffu));
                 }
-                slotAt (offset, ch, w, v); locked[track] |= 1u << j;
+                lockV[track][j] = v;                                            // [modmidi] the base MOD rows add to
+                slotAt (offset, ch, w, withMod (track, j, w, v)); locked[track] |= 1u << j;
             }
-            else if (locked[track] >> j & 1u) { slotAt (offset, ch, w, trk[track].base[j].load (std::memory_order_relaxed)); locked[track] &= ~(1u << j); }
+            else if (locked[track] >> j & 1u) { slotAt (offset, ch, w, withMod (track, j, w, trk[track].base[j].load (std::memory_order_relaxed))); locked[track] &= ~(1u << j); }
         }
     }
     void slotAt (int offset, int ch, uint32_t w, int v) { slotPush (audioQ, timeAt (offset), ch, w, v); }
+    // [xyout] one own CC from the audio thread (XY OUT, midi/XyOutCore.h): heard with this block, DIN / USB as portsFor
+    uint32_t ccOut = 0;                                   // [xyout] CCs sent by ccAt (tests)
+    void ccAt (int offset, int ch, int cc, int v)
+    {
+        if (ch < 0 || ch > 15 || cc < 0 || cc > 127) return;
+        const uint8_t m[3] { (uint8_t) (0xB0 | ch), (uint8_t) cc, (uint8_t) (v < 0 ? 0 : v > 127 ? 127 : v) };
+        push (audioQ, timeAt (offset), m, 3, Own);
+        ++ccOut;
+    }
     // [midiguides] LFO / ENV on a MIDI track's slots (amt[j] -1..1 of the slot's range, added to the track value): sent
     // when the wire value changes (the engine calls this every 4th block = ~5.8 ms: the rate cap); when the
     // modulation stops, the track value once. ACTIVE slots only.
     // [motionrec] mot[j] >= 0: a motion lane's wire value takes the track value's place (a step lock of the slot wins
     // while it holds; -1 / nullptr = none)
+    // [modmidi] the MOD matrix's CC rows join here (mod::Bus::midiAmt). The base is the step lock while one holds the
+    // slot (lockV), else the motion lane, else the knob value; base + modulation is clamped to the slot's range (CC
+    // 0..127, PITCH BEND 0..16383 centred on 8192). The resting value (modulation 0: source still, row removed, LFO
+    // bypassed, track muted, transport stopped for the sequencer sources) goes out once. DIN budget: see modTickBegin.
     void modSlots (int track, const float* amt, const int* mot = nullptr)
     {
-        if (track < 0 || track > 15 || ! trk[track].isMidi.load()) return;
+        if (track < 0 || track > 15 || ! trk[track].isMidi.load() || trk[track].routed()) return;   // [multitrack] (phase 2: CCs)
         const int ch = cfg.chOut[track].load();
         if (ch < 0) return;
         for (int j = 0; j < kSlots; ++j)
         {
             const uint32_t w = trk[track].slot[j].load (std::memory_order_relaxed);
-            const bool mo = mot != nullptr && mot[j] >= 0 && ! (locked[track] >> j & 1u);
-            const bool on = (amt[j] != 0.0f || mo) && (w & 7u) != SlotNone && (w & kSlotActive);
-            if (! on && ! (modded[track] >> j & 1u)) continue;
+            const bool live = (w & 7u) != SlotNone && (w & kSlotActive);
+            const bool lk = (locked[track] >> j & 1u) != 0;
+            const bool mo = mot != nullptr && mot[j] >= 0 && ! lk;
+            const bool on = (amt[j] != 0.0f || mo) && live;
+            if (! on && ! (modded[track] >> j & 1u)) { lastAmt[track][j] = 0.0f; continue; }
             if (! on && mot != nullptr && mot[j] >= 0) continue;                  // [motionrec] a step lock holds the slot now
             const uint32_t r = trk[track].range[j].load (std::memory_order_relaxed);
             const int lo = (int) (r & 0x3fffu), hi = (int) (r >> 14 & 0x3fffu);
-            const int base = mo ? mot[j] : trk[track].base[j].load (std::memory_order_relaxed);
+            const int base = mo ? mot[j] : lk ? lockV[track][j] : trk[track].base[j].load (std::memory_order_relaxed);
             int v = base;
             if (on) { const double x = base + (double) amt[j] * (hi - lo); v = (int) (x < lo ? lo : x > hi ? hi : x + 0.5); }
-            if (! on) modded[track] &= ~(1u << j); else modded[track] |= 1u << j;
+            if (on) { modded[track] |= 1u << j; lastAmt[track][j] = amt[j]; }
             if (on && v + 1 == lastMod[track][j]) continue;
             if (on && lastMod[track][j] > 0 && (w & 8u))                     // hi-res: only steps of range / 128 (DIN load)
             {
                 const int d = v + 1 - lastMod[track][j], q = (hi - lo + 1) / 128;
                 if ((d < 0 ? -d : d) < (q < 1 ? 1 : q)) continue;
             }
+            if (! live) { modded[track] &= ~(1u << j); lastMod[track][j] = 0; lastAmt[track][j] = 0.0f; continue; }   // nothing to send
+            if (modBudgetOn)                                                 // [modmidi] the shared DIN budget
+            {
+                const double cost = slotBytes (w);
+                if (modTokens < cost) { ++modDeferred; continue; }           // retried next tick (state unchanged)
+                modTokens -= cost;
+            }
             lastMod[track][j] = on ? v + 1 : 0;           // value + 1 (0 = none sent yet)
-            if ((w & 7u) != SlotNone && (w & kSlotActive)) slotAt (0, ch, w, v);
+            if (! on) { modded[track] &= ~(1u << j); lastAmt[track][j] = 0.0f; }
+            slotAt (0, ch, w, v);
+            ++modSent;
         }
+    }
+    // [eucsq] the euclidean squeeze of a MIDI track moved with this step: slot j's modulation is `amt` from now. Sent at the
+    // step, before its lock (stepLocks) and its note, not at the next modSlots tick; no DIN budget (one message a hit).
+    void armSlot (int offset, int track, int j, float amt, bool own)      // own: this step's lock follows, alone
+    {
+        if (track < 0 || track > 15 || j < 0 || j >= kSlots || ! trk[track].isMidi.load() || trk[track].routed()) return;
+        const int ch = cfg.chOut[track].load();
+        const uint32_t w = trk[track].slot[j].load (std::memory_order_relaxed), bit = 1u << j;
+        if (ch < 0 || (w & 7u) == SlotNone || ! (w & kSlotActive)) return;
+        if (own)
+        {   // (an LFO on the slot keeps moving the lock, as before)
+            lastAmt[track][j] = amt; lastMod[track][j] = 0;
+            if (amt != 0.0f) modded[track] |= bit; else modded[track] &= ~bit;
+            return;
+        }
+        if (locked[track] & bit) { if (amt != 0.0f) modded[track] |= bit; lastAmt[track][j] = amt; return; }   // stepLocks sends it
+        if (amt == 0.0f && ! (modded[track] & bit)) return;
+        const uint32_t r = trk[track].range[j].load (std::memory_order_relaxed);
+        const int lo = (int) (r & 0x3fffu), hi = (int) (r >> 14 & 0x3fffu), base = trk[track].base[j].load (std::memory_order_relaxed);
+        const double x = base + (double) amt * (hi - lo);
+        const int v = amt == 0.0f ? base : (int) (x < lo ? lo : x > hi ? hi : x + 0.5);
+        if (v + 1 != lastMod[track][j]) { slotAt (offset, ch, w, v); ++modSent; }
+        lastAmt[track][j] = amt; lastMod[track][j] = amt != 0.0f ? v + 1 : 0;
+        if (amt != 0.0f) modded[track] |= bit; else modded[track] &= ~bit;
+    }
+    // [eucsq] ... and of its MIDI MIXER knob k (0 VOLUME 1 PAN 2 SEND): the modulation moves by d wire steps
+    void armMix (int offset, int track, int k, float d)
+    {
+        if (track < 0 || track > 15 || k < 0 || k > 2 || d == 0.0f) return;
+        mixLastMod[track][k] += d;
+        mixSend (track, offset, mixLastMod[track], nullptr, nullptr, true);
+    }
+    // [modmidi] DIN budget for modSlots (LFO / ENV / MOD rows -> CC slots of every MIDI track together): the engine calls
+    // this once per ~5.8 ms tick before the tracks (in a rotating order, so no track starves). kModBytesPerSec = 1000
+    // bytes/s = 32 % of DIN (31250 baud = 3125 bytes/s): ~330 CC messages/s in all; a bucket of kModBurst = 9 bytes (3 CCs,
+    // 2.9 ms of DIN) so a burst never holds a note or clock byte back by more than ~3 ms. Before the first call (Mac
+    // tests driving modSlots directly) there is no budget.
+    static constexpr double kModBytesPerSec = 1000.0, kModBurst = 9.0;
+    bool modBudgetOn = false;
+    double modTokens = kModBurst;
+    uint32_t modSent = 0, modDeferred = 0;                // [modmidi] tests / log
+    void modTickBegin (double seconds)
+    {
+        modBudgetOn = true;
+        modTokens += seconds * kModBytesPerSec;
+        if (modTokens > kModBurst) modTokens = kModBurst;
+    }
+    static int slotBytes (uint32_t w)
+    {
+        switch (w & 7u) { case SlotCc7: return 3; case SlotCc14: return 6; case SlotNrpn: return (w & 8u) ? 12 : 9; case SlotBend: return 3; case SlotPressure: return 2; default: return 0; }
+    }
+    // [modmidi] a step lock (or the return to the knob) on a slot under modulation: the lock + the last modulation
+    int withMod (int track, int j, uint32_t w, int v)
+    {
+        if (! (modded[track] >> j & 1u) || lastAmt[track][j] == 0.0f) return v;
+        const uint32_t r = trk[track].range[j].load (std::memory_order_relaxed);
+        const int lo = (int) (r & 0x3fffu), hi = (int) (r >> 14 & 0x3fffu);
+        const double x = v + (double) lastAmt[track][j] * (hi - lo);
+        v = (int) (x < lo ? lo : x > hi ? hi : x + 0.5);
+        lastMod[track][j] = v + 1;
+        (void) w;
+        return v;
     }
     void blockEnd (bool playingNow);
     // [midimixer] MIDI MIXER CCs of a MIDI track (audio thread; the engine calls this every 4th block = ~5.8 ms, the rate
@@ -672,7 +808,7 @@ public:
         auto& tk = trk[track];
         const int ch = cfg.chOut[track].load();
         if (const uint32_t g = tk.mixGen.load (std::memory_order_relaxed); g != mixSeenGen[track]) { mixSeenGen[track] = g; for (auto& l : lastMix[track]) l = 0; }
-        if (! tk.isMidi.load (std::memory_order_relaxed) || ch < 0 || ch > 15) { for (auto& l : lastMix[track]) l = 0; return; }
+        if (! tk.isMidi.load (std::memory_order_relaxed) || tk.routed() || ch < 0 || ch > 15) { for (auto& l : lastMix[track]) l = 0; return; }   // [multitrack] routed: no MIXER CCs
         for (int k = 0; k < 3; ++k)
         {
             if (! keepAt) { mixLastMod[track][k] = mod != nullptr ? mod[k] : 0.0f; mixLastAtV[track][k] = atV != nullptr ? atV[k] : 0.0f; mixLastAtW[track][k] = atW != nullptr ? atW[k] : 0.0f; }
@@ -721,12 +857,13 @@ public:
     // [testerfix] pad down / up on a MIDI track (PLAY mode). The off ends exactly what the on sent: the (channel, notes)
     // are remembered per track at the press, so NOTE / PITCH / CHORD / CHANNEL changed while the pad is held no longer
     // send the off to another key or channel (tester report: stuck notes). Before, uiNoteOff recomputed both.
-    void uiNoteOn (int track, int velocity)
+    void uiNoteOn (int track, int velocity, const gkey::Shared* gk = nullptr)
     {
         if (track < 0 || track > 15) return;
         if (uiHeld[track].n > 0) uiNoteOff (track);                // pressed again before its release: end the last first
         uint8_t notes[4]; int k = 0; const int ch = cfg.chOut[track].load();
         if (ch < 0 || ! trackNotes (track, notes, k)) return;
+        for (int i = 0; i < k; ++i) notes[i] = (uint8_t) gkey::liveMap (gk, track, notes[i]);   // [globalkey] uiHeld keeps them
         auto& h = uiHeld[track];
         h.ch = (int8_t) ch; h.n = (uint8_t) k;
         for (int i = 0; i < k; ++i) { h.notes[i] = notes[i]; const uint8_t m[3] { (uint8_t) (0x90 | ch), notes[i], (uint8_t) velocity }; push (uiQ, 0.0, m, 3, Own, OutRaw, 0, track); }
@@ -757,6 +894,16 @@ public:
         const uint8_t m[3] { (uint8_t) (0xA0 | ch), 0, (uint8_t) (v & 0x7f) };
         push (uiQ, 0.0, m, 3, Own, OutPolyTrack, (uint32_t) mode, track);
     }
+    void uiPolyKey (int track, int ch, int key, int v, int mode)   // [atpoly] see OutPolyKey
+    {
+        if (track < 0 || track > 15 || ch < 0 || ch > 15) return;
+        const uint8_t m[3] { (uint8_t) (0xA0 | ch), (uint8_t) (key & 0x7f), (uint8_t) (v & 0x7f) };
+        push (uiQ, 0.0, m, 3, Own, OutPolyKey, (uint32_t) mode, track);
+    }
+    // [stopkill] ALL SOUND OFF (STOP while stopped): the panic + ALL NOTES OFF (CC 123) and ALL SOUND OFF (CC 120) on
+    // every channel a MIDI track sends on (not routed into a plug-in), on its ports. UI thread.
+    void uiSoundOff() { for (auto& h : uiHeld) h.n = 0; OutEvent e {}; e.kind = OutSoundOff; e.origin = Own; uiQ.push (e); notify (0.0); }
+    uint32_t soundOffSent = 0;                                     // tests: CC messages sent by the last OutSoundOff
     void uiPanic() { for (auto& h : uiHeld) h.n = 0; OutEvent e {}; e.kind = OutAllNotesOff; e.origin = Own; uiQ.push (e); notify (0.0); }   // [testerfix] + forget held pads
     // [mididetect] UI thread: send one SysEx (F0 .. F7, up to 32 bytes) on port 0 DIN / 1 USB; false = the last one is
     // still waiting. The sender thread sends it (the ALSA handle is only used there).
@@ -894,6 +1041,8 @@ private:
     uint32_t locked[16] {};                               // [midiguides] slots sent from a lock (audio thread)
     uint32_t modded[16] {};                               // [midiguides] slots under LFO / ENV now
     int lastMod[16][kSlots] {};                           // [midiguides] last value sent by modSlots + 1, 0 = none
+    int lockV[16][kSlots] {};                             // [modmidi] a held step lock's wire value (base for MOD rows)
+    float lastAmt[16][kSlots] {};                         // [modmidi] the modulation last applied (step locks add it)
     uint32_t lastMix[16][3] {};                           // [midimixer] last ch / CC / value sent by mixTick + 1, 0 = none
     uint32_t mixSeenGen[16] {};
     void slotPush (SpscRing<OutEvent, kQ>& q, double t, int ch, uint32_t w, int v)
@@ -905,11 +1054,11 @@ private:
     }
 
     static int juce_max (int a, int b) { return a > b ? a : b; }
-    double timeAt (double offset) const { return blockT0 + latencySec + offset / rate; }
+    double timeAt (double offset) const { return blockT0 + (blk::outFrames() == 128 ? latencySec : blk::outFrames() / 44100.0 + 0.001) + offset / rate; }   // [lowlat]
 
     bool trackNotes (int track, uint8_t* notes, int& k) const
     {
-        if (track < 0 || track > 15 || ! trk[track].isMidi.load()) return false;
+        if (track < 0 || track > 15 || ! trk[track].playsNotes()) return false;   // [plugnotes] PLUGIN tracks too
         const int n1 = trk[track].note1.load() + trk[track].transpose.load (std::memory_order_relaxed);   // [stockgaps] TRANSPOSE
         k = 0;
         if (n1 < 0 || n1 > 127) return false;
@@ -921,7 +1070,10 @@ private:
 
     void push (SpscRing<OutEvent, kQ>& q, double t, const uint8_t* b, int n, int origin, int kind = OutRaw, uint32_t id = 0, int track = 0xff)
     {
-        OutEvent e {};
+        if (track >= 0 && track < 16 && trk[track].plug.load (std::memory_order_relaxed)) return;   // [plugnotes] a PLUGIN track's
+        // [multitrack] a NOTES TO track: nothing goes out but note-offs (notes it sent before its route was set end)
+        if (track >= 0 && track < 16 && trk[track].routed() && ! (n >= 1 && ((b[0] & 0xF0) == 0x80 || (n >= 3 && (b[0] & 0xF0) == 0x90 && b[2] == 0)))) return;
+        OutEvent e {};                                                                               // notes never go out here
         e.t = t; e.len = (uint8_t) (n > 3 ? 3 : n);
         std::memcpy (e.b, b, e.len);
         e.origin = (uint8_t) origin; e.kind = (uint8_t) kind; e.id = id; e.track = (uint8_t) (track < 0 || track > 15 ? 0xff : track);
@@ -960,6 +1112,7 @@ private:
     int heldN[16] {}, lastVel[16] {};
     uint32_t onCount[16] {};
     uint16_t polyLast[16][16] {};                         // [atout] (ch << 8 | note) + 1 of the notes pressured last, per track
+    uint8_t polyKey[16][128] {}; bool polySent[16][128] {};   // [atpoly] sender thread: OutPolyKey's state per key
     uint8_t polyVal[16] {};                               // [atout] the track's poly value + 1 while a press holds one (0 none)
     std::atomic<uint32_t> meterW[16] {};
     bool ownInit = false;
@@ -1048,6 +1201,26 @@ private:
     {
         if (! ownInit) { std::memset (ownTrk, 0xff, sizeof ownTrk); ownInit = true; }   // [midimixer]
         if (e.kind == OutAllNotesOff) { allOff (sink); return; }
+        if (e.kind == OutSoundOff)                        // [stopkill]
+        {
+            allOff (sink);
+            uint32_t chans = 0, sent = 0;
+            for (int t = 0; t < 16; ++t)
+            {
+                const int ch = cfg.chOut[t].load();
+                if (trk[t].isMidi.load (std::memory_order_relaxed) && ! trk[t].routed() && ch >= 0 && ch < 16) chans |= 1u << ch;
+            }
+            for (int ch = 0; ch < 16; ++ch)
+            {
+                if (! (chans >> ch & 1u)) continue;
+                const int ports = portsFor (Own, (uint8_t) (0xB0 | ch));
+                const uint8_t a[3] { (uint8_t) (0xB0 | ch), 123, 0 }, b[3] { (uint8_t) (0xB0 | ch), 120, 0 };
+                for (int p = 0; p < NumPorts; ++p) if (ports & (1 << p)) { sink.send (p, a, 3); sink.send (p, b, 3); sent += 2; }
+                markOwn (a, 3); markOwn (b, 3);
+            }
+            soundOffSent = sent;
+            return;
+        }
         if (e.kind == OutTrackOff)                        // [midimixer] that track's sounding notes end
         {
             for (int c = 0; c < 16; ++c)
@@ -1069,7 +1242,7 @@ private:
             for (int c = 0; c < 16; ++c)
                 for (int k = 0; k < 128; ++k)
                 {
-                    if (ownTrk[c][k] != e.track) continue;
+                    if (ownTrk[c][k] != e.track || polyKey[tr][k] != 0) continue;   // [atpoly] a pad's own key: its own value
                     bool any = false;
                     for (int p = 0; p < NumPorts; ++p)
                         if ((ports & (1 << p)) && sounding[p][c][k]) { const uint8_t m[3] { (uint8_t) (0xA0 | c), (uint8_t) k, e.b[2] }; sink.send (p, m, 3); any = true; }
@@ -1083,6 +1256,20 @@ private:
                     for (int p = 0; p < NumPorts; ++p) if (ports & (1 << p)) sink.send (p, m, 3);
                 }
             if (e.id == 1) std::memset (polyLast[tr], 0, sizeof polyLast[tr]);   // the rest value ends it
+            return;
+        }
+        if (e.kind == OutPolyKey)                         // [atpoly] one key: 0 none, 255 a pad's, nothing sent yet, else value + 1
+        {
+            const int ports = portsFor (e.origin, 0xA0), c = e.b[0] & 15, k = e.b[1] & 0x7f;
+            uint8_t& st = polyKey[e.track & 15][k];
+            if (e.id >= 2) { st = e.id == 3 ? (st == 0 ? 255 : st) : 0; return; }
+            bool on = false, was = st != 0 && st != 255 && polySent[e.track & 15][k];
+            for (int p = 0; p < NumPorts; ++p) if ((ports & (1 << p)) && sounding[p][c][k] && ownTrk[c][k] == e.track) on = true;
+            if (e.id == 0 && was && st == (uint8_t) (e.b[2] + 1)) return;       // no change (two pads on the key)
+            if (on || was)                                // sounding, or just ended (the rest value / a RELEASE ease still goes out)
+                for (int p = 0; p < NumPorts; ++p) if (ports & (1 << p)) { const uint8_t m[3] { (uint8_t) (0xA0 | c), (uint8_t) k, e.b[2] }; sink.send (p, m, 3); }
+            polySent[e.track & 15][k] = e.id == 0 && (on || was);
+            st = e.id == 0 ? (uint8_t) (e.b[2] + 1) : 0;
             return;
         }
         if (e.kind == OutSlot)                            // [midiguides] the whole group, back to back on each port
@@ -1108,6 +1295,16 @@ private:
             for (int p = 0; p < NumPorts; ++p) if (ports & (1 << p)) { sink.send (p, e.b, e.len); sounding[p][ch][note] = 1; on = true; }
             if (on && e.id != kFromMidiIn) cfg.noteEcho.mark (ch, note, 0, monoNow());   // [quantfx3] our own note (not a MIDI IN key's copy)
             if (on) meterOn (ch, note, e.track, e.b[2]);   // [midimixer]
+            if (on && e.track < 16 && polyKey[e.track][note] != 0)   // [atpoly] a pad's own key: its value (none while still in the dead zone)
+            {
+                if (polyKey[e.track][note] == 255) return;
+                const uint8_t m[3] { (uint8_t) (0xA0 | ch), (uint8_t) note, (uint8_t) (polyKey[e.track][note] - 1) };
+                for (int p = 0; p < NumPorts; ++p) if (ports & (1 << p)) sink.send (p, m, 3);
+                polySent[e.track][note] = true;
+                return;
+            }
+            if (on && e.track < 16 && e.id == 0 && polyVal[e.track] != 0)            // [atpoly] a new SCALE pad's key next to held ones: its own
+                for (const uint8_t v : polyKey[e.track]) if (v != 0) return;         // pressure follows (OutPolyKey), not the strongest pad's
             if (on && e.track < 16 && polyVal[e.track] != 0)   // [atout] a press holds a poly value: the new note gets it
             {
                 const uint8_t m[3] { (uint8_t) (0xA0 | ch), (uint8_t) note, (uint8_t) (polyVal[e.track] - 1) };
@@ -1196,8 +1393,16 @@ struct Link
     // [midimixer] MIDI tracks muted / soloed out right now (bit per track; the engine writes it every block): live notes
     // (pads, SCALE pads, MIDI IN) of these tracks start nothing
     std::atomic<uint32_t> silent { 0 };
+    xyout::Live xyOut;                                          // [xyout] XY OUT settings (UI writes, the engine reads)
     // [midiicons] MIDI IN icon: every received message (MIDI-in thread), clock / active sensing excluded
     std::atomic<uint32_t> inAct { 0 };
     void countIn (const uint8_t* b, int n) { if (n > 0 && activityByte (b[0])) inAct.fetch_add (1, std::memory_order_relaxed); }
 };
+
+// [xyout] XY OUT: the engine's call every 256 frames (audio thread; Engine::xyOutTick), shared with tools/xyout_test.cpp.
+// x / y = the pad's glided point (mx::Pad cx / cy), touch = mx::Pad::touch.
+inline void xyOutTick (xyout::Sender& tx, double now, float x, float y, bool touch, Link& l)
+{
+    tx.tick (now, x, y, touch, l.xyOut.word.load (std::memory_order_relaxed), [&l] (int ch, int cc, int v) { l.out.ccAt (0, ch, cc, v); });
+}
 }

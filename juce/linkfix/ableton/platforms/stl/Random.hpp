@@ -1,3 +1,5 @@
+// Copyright 2019, Ableton AG, Berlin. Modified by the EMBER16 authors (2026).
+// SPDX-License-Identifier: GPL-2.0-or-later (Ableton Link's licence)
 // sp16-app override of Ableton Link's ableton/platforms/stl/Random.hpp (found first on the include path).
 // Same interface; the seed falls back to clock + pid + an address when std::random_device is unavailable
 // (it throws "device not available" in the emulator's qemu-user guest). Only used for Link's peer IDs.

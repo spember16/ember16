@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // [song] Playing the arrangement (ARRANGER > ARRANGEMENT on = ProjectData bPlayArrangement): PLAY starts at the first
 // section; each section plays its scene / pattern REPEAT times, then the next one; a section with a fixed BPM sets the
 // tempo when it starts (0 = keep the tempo). After the last section: stop (UNVERIFIED stock: stop vs loop - the stock run ended
@@ -86,7 +88,7 @@ public:
     {
         project = p;
         arrangement = {};
-        on = false; playing = -1; passes = 0; startPending = false; handOver();
+        on = false; playing = -1; jumpTo = -1; passes = 0; startPending = false; handOver();
         if (p == nullptr) return;
         arrangement.load (p->tree);
         on = (bool) p->tree.getProperty ("bPlayArrangement", false);
@@ -106,17 +108,34 @@ public:
     {
         if (v == on) return;
         on = v; onDirty = true;
-        if (! on) { playing = -1; handOver(); if (changed) changed(); }
+        if (! on) { playing = -1; jumpTo = -1; handOver(); if (changed) changed(); }
         logLine (juce::String ("song: arrangement ") + (on ? "ON" : "OFF"));
         lookahead();                                                       // [lookahead]
     }
     int playingSection() const { return playing; }
+    // [push2nav] the ARRANGER cursor (the page and Push share it) and Push's jump: the cursor moves there; while the
+    // arrangement plays, that section plays from the end of the current pass (its BPM with it), then the list goes
+    // on from there. Stopped: only the cursor (PLAY starts at section 1, as stock).
+    int uiCursor = 0;
+    bool jump (int i)
+    {
+        if (i < 0 || i >= arrangement.size()) return false;
+        uiCursor = i;
+        if (! on || playing < 0 || startPending) return true;
+        const auto& s = arrangement.s[(size_t) i];
+        jumpTo = i; endQueued = false;
+        seq.queueSection (s.scene, s.pattern, s.bpm);
+        logLine ("song: jump to section " + juce::String (i + 1) + " at the end of this pass");
+        lookahead();
+        return true;
+    }
+    int jumpQueued() const { return jumpTo; }
 
     // PLAY pressed (before the engine starts): with the arrangement on and sections in it, start at section 1 (stock,
     // emulator: also with the cursor on another row)
     void aboutToPlay()
     {
-        playing = -1; passes = 0; startPending = false; handOver();
+        playing = -1; jumpTo = -1; passes = 0; startPending = false; handOver();
         if (! on || arrangement.size() == 0) return;
         startPending = true; handOver();
         const auto& s = arrangement.s[0];
@@ -127,7 +146,7 @@ public:
     // stock (emulator): after STOP with the arrangement on, the header is back on section 1's scene / pattern
     void stopped()
     {
-        playing = -1; passes = 0; startPending = false; handOver();
+        playing = -1; jumpTo = -1; passes = 0; startPending = false; handOver();
         if (on && arrangement.size() > 0) seq.queueSection (arrangement.s[0].scene, arrangement.s[0].pattern);
         lookahead();                                                       // [lookahead]
         if (changed) changed();
@@ -137,13 +156,24 @@ private:
     Sequencer& seq;
     ProjectInfo* project = nullptr;
     bool on = false, onDirty = false, startPending = false;
-    int playing = -1, passes = 0;
+    int playing = -1, passes = 0, jumpTo = -1;
 
     void passStarted (int sc, int pt)
     {
         if (! on || arrangement.size() == 0) return;
         if (startPending) { startPending = false; playing = 0; passes = 1; handOver(); queueAfter(); lookahead(); if (changed) changed(); return; }   // [lookahead]
         if (playing < 0) return;                                   // the arrangement is not what plays
+        if (jumpTo >= 0 && jumpTo < arrangement.size())
+        {   // [push2nav] Push jumped here
+            playing = jumpTo; jumpTo = -1; passes = 1;
+            const auto& s = arrangement.s[(size_t) playing];
+            if (s.bpm > 0.0f && setTempo) setTempo (s.bpm);
+            logLine ("song: section " + juce::String (playing + 1) + " (jump) scene " + juce::String (s.scene + 1) + " pattern " + juce::String (s.pattern + 1));
+            if (changed) changed();
+            queueAfter(); lookahead();
+            return;
+        }
+        jumpTo = -1;
         const auto& cur = arrangement.s[(size_t) juce::jmin (playing, arrangement.size() - 1)];
         if (passes < cur.repeat && sc == cur.scene && pt == cur.pattern) ++passes;
         else
@@ -174,7 +204,7 @@ private:
     void finish()
     {
         logLine ("song: END OF ARRANGEMENT");
-        playing = -1; endQueued = false; handOver();
+        playing = -1; jumpTo = -1; endQueued = false; handOver();
         if (onLookahead) onLookahead ({}, 0.0);                            // [lookahead] the end: nothing more ahead
         if (stopTransport) stopTransport();
         if (changed) changed();

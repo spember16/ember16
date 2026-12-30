@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // [fxapps] PARAMETRIC EQ (ours, one-file effect, uid 2): four bands, FREQUENCY / GAIN / Q each.
 //   knobs 1-6 = band 1 (FREQ, GAIN, Q), band 2;  SHIFT = band 3, band 4.
 //   Band types (fixed, our choice for simplicity): B1 = low shelf, B2 and B3 = bells, B4 = high shelf (Q on a shelf
@@ -10,7 +12,6 @@
 #include <cstdio>
 #include "../FxDef.h"
 #include "../FxDsp.h"
-#include "../IconShapes.h"
 #include "../Response.h"     // [fxvis]
 
 namespace fx { namespace ours { namespace parEq {
@@ -72,7 +73,7 @@ private:
     {
         static const dsp::Svf::Shape sh[kBands] = { dsp::Svf::LowShelf, dsp::Svf::Bell, dsp::Svf::Bell, dsp::Svf::HighShelf };
         const bool on = db[b].cur != 0.0f;
-        const double qq = sh[b] == dsp::Svf::Bell ? q[b].cur : std::fmin (q[b].cur, 2.0f);   // shelf slope: Q 2 max
+        const double qq = sh[b] == dsp::Svf::Bell ? q[b].cur : dsp::minf (q[b].cur, 2.0f);   // shelf slope: Q 2 max
         if (on) bq[b].design (sh[b], fs, std::exp2 ((double) lf[b].cur), qq, db[b].cur);
         if (on != bq[b].on) bq[b].clear();
         bq[b].on = on;
@@ -80,7 +81,7 @@ private:
     bool idleTail()
     {
         float m = 0;
-        for (auto& b : bq) if (b.on) m = std::fmax (m, b.stateMax());
+        for (auto& b : bq) if (b.on) m = dsp::maxf (m, b.stateMax());
         if (m > 1.0e-9f) return false;
         for (int b = 0; b < kBands; ++b)
         {
@@ -113,7 +114,7 @@ inline bool response (const int* v, const float* hz, float* db, int n)
     {
         if (v[k * 3 + 1] == 0) continue;
         const double q = (v[k * 3 + 2] < 1 ? 1 : v[k * 3 + 2]) * 0.1;
-        b[k].design (sh[k], resp::kFs, freqHz (v[k * 3]), sh[k] == dsp::Svf::Bell ? q : std::fmin (q, 2.0), v[k * 3 + 1] * 0.1);
+        b[k].design (sh[k], resp::kFs, freqHz (v[k * 3]), sh[k] == dsp::Svf::Bell ? q : dsp::minf (q, 2.0), v[k * 3 + 1] * 0.1);
         b[k].on = true;
     }
     for (int i = 0; i < n; ++i)
@@ -123,16 +124,6 @@ inline bool response (const int* v, const float* hz, float* db, int n)
         db[i] = resp::db (h);
     }
     return true;
-}
-
-// icon [uipolish]: the 0 dB bar with a filled boost bell (light) and a filled cut bell (dark), inside stock's icon box
-inline int icon (float x, float y)
-{
-    using namespace fx::icon;
-    if (box (x, y, 8.0f, 27.0f, 49.0f, 30.0f)) return 1;                 // 0 dB
-    if (x >= 8.0f && x <= 30.0f && y < 27.0f && y >= 28.5f - 17.5f * std::exp (-(x - 19.0f) * (x - 19.0f) / 20.0f)) return 1;
-    if (x >= 28.0f && x <= 49.0f && y > 30.0f && y <= 28.5f + 17.5f * std::exp (-(x - 38.5f) * (x - 38.5f) / 20.0f)) return 2;
-    return 0;
 }
 
 inline const TypeInfo& type()
@@ -153,11 +144,10 @@ inline const Def& def()
         Def x;
         x.type = &type();
         x.uid = 2;                                      // NEVER change: LFO ids 436..471 (fx/FxDef.h)
-        x.abbr = "PEq";
+        x.abbr = "PEQ";
         // [uipolish] A22: tile = page = row name "PARAM EQ" (displayName; "PARAMETRIC EQ" does not fit the 125 px tile)
-        const char* pa[kParams] = { "1Fq", "1Gn", "1Q", "2Fq", "2Gn", "2Q", "3Fq", "3Gn", "3Q", "4Fq", "4Gn", "4Q" };
+        const char* pa[kParams] = { "B1F", "B1G", "B1Q", "B2F", "B2G", "B2Q", "B3F", "B3G", "B3Q", "B4F", "B4G", "B4Q" };
         for (int k = 0; k < kParams; ++k) x.pabbr[k] = pa[k];
-        x.icon = icon;
         x.format = format;
         x.response = response;                          // [fxvis]
         return x;

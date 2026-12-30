@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+/* Copyright (C) 2026 the EMBER16 authors */
 /* [pretest] Thread roles: every thread we create says what it is (thread_role("audio") as the first thing in its
  * body), and the role map decides its scheduling policy, priority / nice and allowed cores. The map is a setting
  * (sp16app_settings.xml threadMap="audio=fifo:80:1-3;worker=other:10:3", entries override the defaults below one by
@@ -22,10 +24,40 @@ extern "C" {
 #define THREADS_DEFAULT_MAP \
     "ui=other:0:0;gpu=other:0:0;audio=fifo:80:1;capture=fifo:80:2;audio_watch=other:0:0,3;panel_rx=other:-5:2,3;panel_tx=other:-5:2,3;" \
     "strip=other:-5:2,3;midi_in=other:-5:2,3;midi_out=other:-5:2,3;sync=other:0:2,3;worker=other:10:0,3;monitor=other:10:0,3;" \
-    "audio_help1=fifo:79:2;audio_help2=fifo:79:3;netaudio=fifo:60:2,3"
-/* [vban] netaudio = the NETWORK AUDIO sender (juce/app/Vban.h): FIFO 60 on cores 2-3, below audio (80) and the helpers
- * (79), off the UI core; it sleeps 1 ms between passes. As `worker` (nice 10, cores 0,3) wired arrival had a 7-16 ms
- * tail (2026-12-12, PC capture). */
+    "audio_help1=fifo:79:2;audio_help2=fifo:79:3;netaudio=fifo:70:0;usbaudio=fifo:60:2,3;osc=other:-5:2,3"
+/* [panelstab] per platform, applied after the defaults above (a threadMap setting still overrides both). Mainline (6.12):
+ * the panel reader IS the 3 ms SPI exchange (src/plat/mainline/plat_panel_mainline.h): every frame is 32 transfers
+ * of 4 bytes, each an IRQ wait + wake-up. Stock ran this exchange as a SCHED_FIFO 98 kernel thread bound to CPU 0
+ * (subucom_spi_thread_setup: kthread_bind(thread, 0)). Core 0 is the only core without FIFO residents here (audio
+ * FIFO 80 on 1, capture 80 + helper 79 on 2, helper 79 on 3): FIFO 90 there preempts only the UI / GPU (SCHED_OTHER),
+ * never audio, and the SPI IRQ lands on CPU 0 too. The loop always sleeps (clock_nanosleep to the tick, the spidev
+ * wait, 3 ms after an error), so it cannot starve core 0. Stock (the kernel thread does the exchange): unchanged. */
+#include "plat/plat.h"
+#if SP16_PLAT_MAINLINE
+#define THREADS_PLAT_MAP "panel_rx=fifo:90:0;strip=other:-5:0"     /* [hwpins] the strip reader IS the 3 ms AD7147 poll
+                                                                       * (plat_panel_mainline.h): core 0, off the audio cores */
+#else
+#define THREADS_PLAT_MAP ""
+#endif
+/* [usbaudio] usbaudio = the USB AUDIO OUT writer (juce/app/UsbAudio.h): as netaudio, off the UI core (the USB-B IRQ
+ * and its FIFO copies run on core 0). */
+/* [osc] osc = the SP16-OSC socket thread (juce/app/osc/OscNet.h): as the panel / MIDI threads (other, nice -5, cores
+ * 2-3), below every FIFO helper there; it sleeps in poll() (no client: packets only + one wake every 30 s). */
+/* [vban] netaudio = the NETWORK AUDIO sender (juce/app/Vban.h). As `worker` (nice 10, cores 0,3) wired arrival had a
+ * 7-16 ms tail (2026-12-12, PC capture); FIFO 60 on cores 2-3 fixed that while the audio cores had room.
+ * [netpace] 2026-12-21: FIFO 70 on CORE 0. At FIFO 60 on cores 2-3 it sat below capture (80, core 2) and the helpers
+ * (79, cores 2 / 3): on BACKUP under load (and on ALL CORES, where the helpers run every block) they held it back and it
+ * sent in bursts. Choices:
+ *   - above the helpers on core 2 or 3 (FIFO 80+): would preempt a helper ~100 us every ~1.1 ms, i.e. delay the audio
+ *     thread's own block, exactly when the load is high. No.
+ *   - core 0 (chosen): the one core without an audio thread on both kernels (audio 1, capture + helper 2, helper 3).
+ *     FIFO 70 there preempts only SCHED_OTHER work (UI, GPU, worker, monitor, audio_watch); it stays BELOW what must
+ *     win on core 0: stock's SPI kernel thread (FIFO 98) and, on 6.12, our panel reader (panel_rx FIFO 90, the 3 ms SPI
+ *     exchange). If a threadMap moves it back to 2-3 it is still below 79/80 there: it can never outrank audio.
+ *   - the work is small and bounded: one wake per packet time (48 samples = 1.09 ms) by an absolute timer (NetPace.h),
+ *     ~40 channels x 48 samples packed + 6 sendto, about 17 % of one core in TRACKS on 6.12 ([netopt] tools/vban_unit.sh; ~14 % of it is the kernel's path, 25 us a packet), and it always
+ *     sleeps (it never spins: the watchdog would demote it). The cost: core 0's UI loses that share.
+ * A/B without a rebuild: threadMap="netaudio=fifo:60:2,3" (the old placement) in sp16app_settings.xml. */
 /* [multicore] audio_help1 / audio_help2: the multi-core audio helpers (juce/app/MultiCore.h, setting audioCores), one
  * core each, below the audio thread (80) and the capture thread (80, core 2: it runs ~20 us per period) */
 /* [unitfix] panel / strip / MIDI threads are SCHED_OTHER (nice -5) on cores 2-3: on the unit (run 2026-11-27) the

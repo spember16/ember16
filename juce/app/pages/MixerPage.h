@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // MIXER (header mixer icon): 16 strips (S send / P pan dials, fader marker, level meter), ANALOG FILTER SETTING,
 // FX SETTING MODE / TYPE (values only: the FX are wave 2), OUTPUT SETTING (logs only), SEND and MASTER meters.
 // Knobs 1-6: VOLUME PAN SEND AMOUNT of the selected track | HEADPHONES SEND MASTER. Pads and touch select the strip
@@ -15,7 +17,7 @@
 // [midimixer] a MIDI / AS-1 strip is its MIDI MIXER (mix/MidiMix.h, as the TRACK MENU MIXER tile): fader = VOLUME (CC 7),
 // P dial = PAN (CC 10), S dial = SEND (CC 91); knobs 1-3 with it selected the same, SHIFT + knob 1-3 its CC numbers
 // (no PRE/POST); its meter = VELOCITY (left) + NOTES HELD (right) at <= 20 fps, frozen with the FX icons (CPU load >=
-// 70 %), dark with UTILITY > ANIMATED FX ICONS = OFF.
+// 70 %), dark with UTILITY > SCREEN > ANIMATED FX ICONS = OFF.
 extern "C" {
 #include "../../../src/mixer.h"
 #include "../../../src/fxpage.h"                           // [mixout] list popup (ANALOG FILTER SETTING)
@@ -32,6 +34,7 @@ public:
     void enter() override
     {
         volEdit = false;                                                     // [bigknob]
+        seenScene = app.project != nullptr ? app.project->scene : -1;        // [bugfix] tick() follows scene changes
         mixer_model_default (&mm, &app.model);
         if (auto* p = app.project)
         {
@@ -47,7 +50,7 @@ public:
                 mm.mute[t] = (bool) td.getProperty ("muteSetting", false);
                 mm.solo[t] = (bool) td.getProperty ("soloSetting", false);
             }
-            mm.master = (int) root.getProperty ("masterVolume", 100);
+            mm.master = tracks::masterVolume (app); mm.master_max = tracks::masterVolumeMax (app);   // [masterpage] in effect
             mm.headphones = (int) root.getProperty ("headphoneVolume", 127);
             mm.sendvol = (int) root.getProperty ("sendTrackVolume", 100);
             auto rd = tracks::routing (app);                       // newer projects keep these in RoutingData
@@ -61,6 +64,7 @@ public:
             mm.fx_type = mixer_fx_index (fxName.toRawUTF8());
             const auto* ety = bustree::type (eff);                                       // [busfx] no stock TYPE picture:
             fxText = mm.fx_type == 0 && ety != nullptr ? juce::String (ety->displayName) : juce::String();   // the name
+            if (const auto mn = bustree::missingName (fx); mn.isNotEmpty()) fxText = mn + " MISSING";   // [airwindows]
             mm.fx_text = fxText.isNotEmpty() ? fxText.toRawUTF8() : nullptr;
             mm.fx_both = mixtree::both (app) ? 1 : 0;                                    // [busboth] badge + both names
             for (int m = 0; m < 2; ++m)
@@ -138,6 +142,7 @@ public:
     // [bigknob] stock (emulator 2026-11-29 sel_MIXER + probe; MixerViewController has no turn handler of its own): the
     // mode: the strip is greyed and the selector steps that track's VOLUME (1 per detent, as knob 1); push again = walk
     bool volEdit = false;
+    int seenScene = -1;                                                      // [bugfix] the scene the strips were read from
     juce::String fxName, fxText;                                                 // [busfx] FX SETTING TYPE text
     juce::String bothName[2];                                                    // [busboth] SEND / MASTER captions (BOTH look)
     bool focusList (focus::List& l) override
@@ -200,9 +205,8 @@ public:
         }
         if (int d = ps.enc_fast[5])
         {
-            mm.master = juce::jlimit (0, 127, mm.master + d);
-            root.setProperty ("masterVolume", mm.master, nullptr);
-            tracks::pushMaster (app);
+            tracks::nudgeMasterVolume (app, d);                         // [masterpage] stops at 0 dB while MASTER is ON
+            mm.master = tracks::masterVolume (app); mm.master_max = tracks::masterVolumeMax (app);
             changed (false);
         }
     }
@@ -230,6 +234,7 @@ public:
             return true;
         }
         if (mixer_hit_filter (x, y)) { openFilterPopup(); return true; }      // [mixout]
+        if (masterStripRect().contains (x, y)) { app.go (PageId::Master); return true; }   // [masterpage] the MASTER strip
         if (mixer_hit_fx (x, y) && app.held ("shift"))                         // [busboth] SHIFT + FX SETTING: BUS FX STOCK <-> BOTH
         {
             mixtree::setBoth (app, ! mixtree::both (app));
@@ -247,9 +252,13 @@ public:
         if (pop.pop_open) return fxpage_pop_row_at (&pop, x, y) >= 0 ? TouchTarget::list() : TouchTarget {};   // [mixout]
         if (mixer_hit_filter (x, y) || mixer_hit_fx (x, y) || mixer_hit_output (x, y))
             return TouchTarget::button ({ sp16_hit[0], sp16_hit[1], sp16_hit[2], sp16_hit[3] });
+        if (masterStripRect().contains (x, y)) return TouchTarget::button (masterStripRect(), 0.113f);   // [masterpage]
         return {};
     }
+    // [masterpage] the MASTER meter column (scale + meter, right of SEND): one tap = the MASTER page
+    static juce::Rectangle<int> masterStripRect() { return { 726, 104, 62, 284 }; }
 
+    void listScroll (int dy) override { if (pop.pop_open && dragRows (listAcc, dy, pop.pop_top, pop.pop_n, 14)) repaintAll(); }   // [bugfix] INSERT TRACK (17 rows)
     bool touchDrag (int, int y) override
     {
         if (! drag.active() || app.project == nullptr) return false;   // the strip that took the down (pads may select)
@@ -283,26 +292,37 @@ public:
 
     void tick() override
     {
+        if (app.project != nullptr && app.project->scene != seenScene)       // [bugfix] a scene change while on MIXER: the
+        {                                                                    // strips held the old scene's values (a knob
+            pop.pop_open = 0; popLevel = 0; drag.end();                      // edit wrote old + d into the new scene)
+            enter();
+            repaintAll();
+            return;
+        }
         if (const int st = lockStep(); st != lastHeld) { lastHeld = st; updateDock(); repaint ({ 0, 391, SCREEN_W, 89 }); }   // [touch2]
         if (const int sh = app.held ("shift") ? 1 : 0; sh != mm.shift_send) { mm.shift_send = sh; updateDock(); repaint ({ 0, 391, SCREEN_W, 89 }); }   // [mixout]
+        if (sp16_offscreen) { if (md.update (app)) { updateDock(); repaint ({ 0, 391, SCREEN_W, 89 }); } return; }   // [pushpage] no meters
         midiMeters();                                                                         // [midimixer]
         const double now = juce::Time::getMillisecondCounterHiRes();
-        if (now - lastMeter < 16.0) return;
+        if (now - lastMeter < tracks::kMeterMs) return;                   // [optui] 30 a second, as HOME (was 50)
         if (const uint32_t ch = strips.poll (app, mm, 3))                     // [mixermotion] only the strips that changed
             for (int t = 0; t < 16; ++t) if (ch >> t & 1u) repaint ({ MIX_STRIP_X0 + t * MIX_STRIP_W, MIX_STRIP_Y, MIX_STRIP_W, MIX_STRIP_H });
         if (md.update (app)) { updateDock(); repaint ({ 0, 391, SCREEN_W, 89 }); }
         const float dt = (float) juce::jmin (0.1, (now - lastMeter) / 1000.0);
-        bool moved = tracks::stepMasterMeter (app, lastMeter);
+        bool moved = false;
+        if (const auto mr = tracks::stepMasterMeter (app, lastMeter); ! mr.isEmpty()) repaint (mr);
         {   // [mixout] SEND bus meter (the send return after the SEND knob)
             float sp[2];
             app.engine.bus().takeSendPeaks (sp[0], sp[1]);
+            tracks::MeterRows rows;
             for (int c = 0; c < 2; ++c)
             {
                 const float b0 = mm.send_meter[c], p0 = mm.send_peak[c];
                 const float px = sp[c] > 1.0e-6f ? meter_px (2000.0f * std::log10 (sp[c]) * 10.0f) : 0.0f;
                 meter_step (&mm.send_meter[c], &mm.send_peak[c], px, dt);
-                if (std::abs (mm.send_meter[c] - b0) >= 0.5f || std::abs (mm.send_peak[c] - p0) >= 0.5f) moved = true;
+                rows.add (b0, p0, mm.send_meter[c], mm.send_peak[c], 238);
             }
+            if (const auto sr = rows.rect (701, 15, 378); ! sr.isEmpty()) repaint (sr);     // the SEND bars (src/mixer.c)
         }
         for (int t = 0; t < 16; ++t)
         {
@@ -311,18 +331,16 @@ public:
             if (mm.midi[t]) continue;                                    // [midimixer] midiMeters()
             for (int c = 0; c < 2; ++c)
             {
-                const float b0 = mm.meter[t][c], p0 = mm.peak[t][c];
                 meter_step (&mm.meter[t][c], &mm.peak[t][c], mixer_meter_px (pk[c]), dt);
-                if (std::abs (mm.meter[t][c] - b0) >= 0.5f || std::abs (mm.peak[t][c] - p0) >= 0.5f) moved = true;
+                moved = true;
             }
         }
         if (moved)
         {   // [opt A5] was: all 16 bands; now only the bands whose bars / peaks would draw differently from what they
-            // show (the others would repaint identical pixels). Master / SEND area as before.
+            // show (the others would repaint identical pixels)
             int keys[16];
             mixer_strip_keys (&mm, keys);
             for (int t = 0; t < 16; ++t) if (keys[t] != shown[t]) { repaint (band (t)); bandPixels += MIX_STRIP_W * MIX_BAND_H; }
-            repaint ({ 695, 136, 90, 248 });
         }
     }
 
@@ -402,7 +420,7 @@ private:
         {
             if (! mm.midi[t]) continue;
             auto& mt = midimix::meters()[t];
-            if (app.settings.animFxIcons) mt.step (ml != nullptr ? ml->out.meterWord (t) : 0u, now, app.engine.isPlaying());
+            if (app.settings.animFxIcons) mt.step (ml == nullptr ? 0u : ml->tracks[t].routed() ? app.engine.partMeterWord (t) : ml->out.meterWord (t), now, app.engine.isPlaying());   // [multitrack]
             else mt.clear();
             mm.mvel[t] = mt.level; mm.mheld[t] = mt.held; mm.mstuck[t] = mt.stuck ? 1 : 0;
         }

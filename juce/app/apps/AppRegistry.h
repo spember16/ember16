@@ -1,4 +1,6 @@
-// [fxapps] One-file apps: extra tools beyond stock (tuner, chopper, utilities ...) listed under UTILITY > APPS.
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
+// [fxapps] One-file apps: extra tools beyond stock (tuner, chopper, utilities ...) listed under UTILITY > SYSTEM > APPS.
 // An app = ONE header juce/app/apps/<Name>App.h with a Page subclass and
 //     SP16_REGISTER_APP (Name, "NAME", order, [] (AppContext& c) -> Page* { return new NameApp (c); });
 // tools/gen_registry.sh writes apps/_All.h (every apps/*App.h not starting with '_'); no PageId, Shell or Utility edit.

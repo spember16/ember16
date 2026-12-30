@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // [mod] Our 1.63 modulation features, engine side (audio thread safe: plain C++, no JUCE, no allocation, no locks).
 //
 //   TrackMod   the per-track settings (part of vc::VoiceParams, built from the project by VoiceTree.h)
@@ -73,7 +75,7 @@ constexpr int kAtSlots = 8;
 struct AtSlot { int dest = None; float nb = 0, nt = 1; float rel = 0.06f; };   // BOTTOM / TOP normalised over the target's range
 struct AtTable { int n = 0; AtSlot s[kAtSlots]; float atkTau = -1.0f; };
 
-// ---- [atfeel] aftertouch FEEL (UTILITY > AFTERTOUCH SETTING; machine-wide, separate from velocity) ----------------------
+// ---- [atfeel] aftertouch FEEL (UTILITY > PROJECT > AFTERTOUCH SETTING; machine-wide, separate from velocity) ----------------------
 // Pad pressure = stock's shaped pad value 0..1023 (src/padsense.h: calibration + PAD THRESHOLD / SENSITIVITY / CURVE,
 // which also drive velocity), then ours:
 //   AT THRESHOLD   the dead zone (raw units): values at or below it = no pressure (default 16 = 1.63's anti-jitter zone)
@@ -263,7 +265,7 @@ struct Targets
             default: break;
         }
         const Kind k = kindOf (id);                     // FX params go to fx::ModInput per source (ModBus.h);
-        if ((id == Send || k == KGrain || k == KWave) && ext != nullptr) if (auto* x = ext->at (id)) x->add += a;   // SEND / GRAIN / WAVE here
+        if ((id == Send || k == KGrain || k == KWave || k == KInst) && ext != nullptr) if (auto* x = ext->at (id)) x->add += a;   // SEND / GRAIN / WAVE here
     }
 };
 }

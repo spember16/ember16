@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // [tracktypes] The touch strip's stock rules as pure functions (see TouchStrip.h for the stock sources); tested on the
 // Mac in tools/tracktypes_test.cpp.
 #pragma once
@@ -28,8 +30,10 @@ inline int repeatDiv (int pos) { return pos < 16 ? 4 : pos <= 64 ? 8 : pos <= 11
 inline int pitchLeds (int pos)
 {
     constexpr int c = 14, lo3 = (64 - c) / 3, hi0 = 64 + c, hi3 = (63 - c) / 3;
-    if (pos == 0) return 0x03;                       // lamps 15 + 16
-    if (pos <= lo3) return 0x02;                     // 16
+    // down grows from the centre as up does (user 2026-12-24: it lit one or two at a time, the ones by the centre went out; only the upper half
+    // had been checked against stock)
+    if (pos == 0) return 0x0f;                       // lamps 15..18
+    if (pos <= lo3) return 0x0e;                     // 16 + 17 + 18
     if (pos <= 2 * lo3) return 0x0c;                 // 17 + 18
     if (pos < 64 - c) return 0x08;                   // 18
     if (pos <= 63 + c) return 0x18;                  // 18 + 19 (centre, also idle)
@@ -40,6 +44,7 @@ inline int pitchLeds (int pos)
 }
 inline int repeatLeds (int pos) { const int d = repeatDiv (pos); return d == 4 ? 0x03 : d == 8 ? 0x0c : d == 16 ? 0x30 : 0xc0; }
 // 0 = lamp 15, 1..21 = 16, 22..42 = 17, 43..63 = 18, 64..84 = 19, 85..105 = 20, 106..126 = 21, 127 = 22
+inline int squeezeLeds (int pos) { const int n = pos < 0 ? 1 : 1 + pos * 7 / 127; return (1 << n) - 1; }      // [stripsq] SQUEEZE: a bar from the bottom, how tight (at rest: one lamp)
 inline int userLeds (int pos) { return pos <= 0 ? 0x01 : pos >= 127 ? 0x80 : 1 << (1 + (pos - 1) / 21); }
 
 // [leanings] REPEAT timing of one held pad, as stock 1.60 does it (emulator, 60 BPM, 1/4 .. 1/16, 2026-12-01):

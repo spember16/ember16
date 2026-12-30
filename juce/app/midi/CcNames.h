@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // (MIDI tracks). A number without a name reads "MIDI CC #n" in both. Which numbers stock leaves out of each list:
 // UNVERIFIED (we list 0..127).
 #pragma once

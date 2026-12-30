@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+/* Copyright (C) 2026 the EMBER16 authors */
 /* [song] Stock full pages reached from the TRACK MENU (shared C drawing; the JUCE pages own the touches / writes):
  *  - LFO full page (stock LfoView, LS_L_620; private/ref/stock_pages/song_lfo_full.png): DESTINATION / SHAPE value
  *    boxes, SETTING, SYNC (indicator), the LFO graph (4 cycles of the shape, depth-scaled, phase-shifted, 2 px line in
@@ -40,8 +42,16 @@ typedef struct {
     const char *shape_pic;            /* p5571_sine .. p5577_random */
     int sync;                         /* SYNC indicator */
     float wave[LFOG_W];               /* -1 .. 1 per column (top = +1) */
+    int head;                         /* [lfoanim] live playhead column + 1 (1..LFOG_W; trace + head as the TRACK MENU's LFO
+                                         tile, src/fxanim.c); 0 = still: stock's picture (zero-initialised = as before) */
 } lfofull_model_t;
 void lfofull_walk(lfofull_model_t *m, emit_fn emit, void *ectx);     /* y 0..390 */
+/* [lfoanim] the graph box alone (frames, centre line, wave): the animation's repaints draw only this */
+#define LFOG_BOX_X 145
+#define LFOG_BOX_Y 107
+#define LFOG_BOX_W 638
+#define LFOG_BOX_H 276
+void lfofull_walk_graph(const lfofull_model_t *m, emit_fn emit, void *ectx);
 int lfofull_button_at(int x, int y);  /* 1 DESTINATION, 2 SHAPE, 3 SETTING, 4 SYNC, 0 none */
 
 /* ---- SET SCALE ---- */

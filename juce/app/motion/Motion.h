@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // [motionrec] MOTION RECORD (ours; stock 1.60 has none - emulator 2026-12-01, docs/STEP_LOCKS.md "Motion record").
 // While REC + PLAY, moving a parameter (a knob on any page, or a MIDI IN CC / pitch bend) writes its value into the
 // shown pattern as a MOTION LANE of that track and parameter; playback glides the parameter along the lane.
@@ -17,6 +19,7 @@
 #pragma once
 #include "../SeqCore.h"
 #include "../mod/ModDest.h"
+#include "../fx/EchoTimes.h"
 #include <atomic>
 #include <cmath>
 #include <cstdint>
@@ -109,12 +112,15 @@ struct Set
     }
 
     // ---- storage: our PatternData property sp16appMotion (stock ignores it; the re-save sidecar keeps it) -------------
-    // 'M' 1, then per lane: track u8, dest i32 LE, runs u16 LE; per run: start u16, count u16, count x float32 LE
+    // 'M' 1 ([lfodest] 2 when a lane moves a 2BAND EQ: its six ids follow stock's order since 2.0; in a 1 they are turned into the ids of the
+    // knobs that were recorded), then per lane: track u8, dest i32 LE, runs u16 LE; per run: start u16, count u16, count x float32 LE
+    static bool isEq (int32_t dest) { return dest >= 100 && dest < 400 && dest % 100 >= 11 && dest % 100 <= 16; }
     std::vector<uint8_t> encode() const
     {
         std::vector<uint8_t> b;
         if (lanes.empty()) return b;
-        b.push_back ('M'); b.push_back (1);
+        bool eq = false; for (const auto& l : lanes) eq |= ! l.empty() && isEq (l.dest);
+        b.push_back ('M'); b.push_back (eq ? 2 : 1);
         auto u16 = [&b] (int v) { b.push_back ((uint8_t) v); b.push_back ((uint8_t) (v >> 8)); };
         auto u32 = [&b] (uint32_t v) { for (int i = 0; i < 4; ++i) b.push_back ((uint8_t) (v >> (8 * i))); };
         for (const auto& l : lanes)
@@ -139,7 +145,8 @@ struct Set
     bool decode (const uint8_t* d, size_t n)
     {
         lanes.clear();
-        if (n < 2 || d[0] != 'M' || d[1] != 1) return false;
+        if (n < 2 || d[0] != 'M' || (d[1] != 1 && d[1] != 2)) return false;
+        const bool old = d[1] == 1;
         size_t p = 2;
         auto u16 = [&] () { const int v = d[p] | d[p + 1] << 8; p += 2; return v; };
         auto u32 = [&] () { uint32_t v = 0; for (int i = 0; i < 4; ++i) v |= (uint32_t) d[p + (size_t) i] << (8 * i); p += 4; return v; };
@@ -147,7 +154,7 @@ struct Set
         {
             const bool off = (d[p] & 0x80) != 0;
             const int t = d[p++] & 15;
-            const int32_t dest = (int32_t) u32();
+            int32_t dest = (int32_t) u32(); if (old && isEq (dest)) { static const int8_t to[6] = { 12, 13, 11, 15, 16, 14 }; dest = dest / 100 * 100 + to[dest % 100 - 11]; }
             const int runs = u16();
             Lane* l = get (t, dest);
             if (l != nullptr) l->off = off;
@@ -207,6 +214,8 @@ inline Snap* build (const Set& set, const int* loopStart, const int* loopLen, St
         if (l.empty() || l.off) continue;
         PlayLane& p = s->lane[s->n];
         p.track = l.track; p.dest = l.dest; p.stepped = stepped (l.dest);
+        if (! p.stepped && fx::echoTimeDest (l.dest))        // [echotimes] an added DELAY TIME is a list entry: hold, no line
+            for (const float v : l.pt) if (v >= (float) fx::kEchoAdded) { p.stepped = true; break; }
         p.lo = loopStart[l.track & 15] * kRes; p.hi = (loopStart[l.track & 15] + loopLen[l.track & 15]) * kRes;
         if (p.lo < 0) p.lo = 0;
         if (p.hi > kSlots) p.hi = kSlots;

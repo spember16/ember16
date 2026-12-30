@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // Pro DJ Link beat packets (UDP 50001, type 0x28, 0x60 bytes; Deep Symmetry's protocol analysis,
 // djl-analysis.deepsymmetry.org/djl-analysis/beats.html). Plain C++ so it can be tested on the Mac.
 //   0x00 magic "Qspt1WmJOL"   0x0a type 0x28   0x21 device number (0x21 = mixer)

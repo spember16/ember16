@@ -1,0 +1,20 @@
+# EMBER16 layout 700_1: part x y w h opacity, drawing order (first = bottom); '*' = text part
+ref_1_L_120 0 391 800 89 100
+f_1_p1501_in 732 181 10 9 100
+f_1_p1502_out 757 182 25 9 100
+f_1_p1009_masterdiv02 744 197 17 104 100
+ref_1_L_110_1 18 36 764 50 100
+ref_1_L_100 0 0 800 26 100
+bt_4_p0001_genbtn 644 108 65 50 100
+bt_3_p0001_genbtn 506 108 65 50 100
+bt_2_p0001_genbtn 726 318 56 64 100
+bt_1_p0001_genbtn 726 108 56 64 100
+f_1_p0276_nexttrack_icon 651 117 50 32 100
+f_1_p0275_prevtrack_icon 513 117 50 32 100
+f_1_p0530_track 576 128 64 10 100
+f_1_p1447_save 730 326 48 48 100
+f_1_p1446_unload 730 116 48 48 100
+ft_1_p0222_padindicator 18 121 24 24 100
+f_1_p0035_titletrack1 20 123 20 20 100
+ft_1_p1435_recframebottom 0 387 800 7 100
+ft_1_p1434_recframetop 0 96 800 7 100

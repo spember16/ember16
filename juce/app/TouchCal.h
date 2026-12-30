@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // [system] Touch panel calibration and the hardware touch path. Plain C++ (Mac-testable: tools/touchcal_test.cpp).
 //
 // Stock (behaviour read from EP085_Main_R 1.60; no code taken):
@@ -14,6 +16,7 @@
 // Ours keeps the user's calibration in /root/data/sp16app_touchcal.xml (same attributes) and never writes stock's file;
 // without ours, stock's user file, then the factory file, then the unit's values below are used.
 #pragma once
+#include "../../src/plat/plat_storage.h"        // [plat] the data / internal / stick paths
 #ifndef TCAL_NO_JUCE
 #include <JuceHeader.h>
 #include "PreTestCore.h"   // [pretest] unit-data fallback
@@ -129,7 +132,7 @@ inline Calibration loadBest()
     names[0] = "ours (sp16app_touchcal.xml)";
     names[1] = std::string ("stock user, ") + pretest::unitdata::sourceName (su);
     names[2] = std::string ("stock factory, ") + pretest::unitdata::sourceName (sf);
-    const std::string files[3] = { "/root/data/sp16app_touchcal.xml", user, fac };
+    const std::string files[3] = { PLAT_DATA_DIR "/sp16app_touchcal.xml", user, fac };
     for (int i = 0; i < 3; ++i)
         if (c.load (juce::File (files[i].c_str()))) { c.from = names[i].c_str(); return c; }
     // the unit's own user calibration (private/unitdata/userTouchCalibration.xml, read 2026-11-25)

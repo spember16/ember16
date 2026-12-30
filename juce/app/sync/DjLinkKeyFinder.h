@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // [djkey] PRO DJ LINK key follow: a thread of its own (a slow database query never touches the 50001 beat thread).
 // Runs only while SYNC SOURCE = PRO DJ LINK and KEY SOURCE = PRO DJ LINK (Main::applySync). It
 //   1. listens 2 s on UDP 50000 to learn the devices and numbers in use, picks a free number from 7 up, then sends a
@@ -58,10 +60,22 @@ public:
         double nextKeep = 0, lastQuery = -100;
         uint8_t buf[1500];
         int number = 0;
+        double nextAddr = 0;
         while (! threadShouldExit())
         {
             const double t = now();
-            if (number == 0 && t - t0 >= listenMs / 1000.0)
+            // [bootnet] no address yet (6.12 brings the network up in the background, after the app has started):
+            // look again every 2 s, and announce only once there is one (a keep-alive from 0.0.0.0 is no use)
+            const bool noIp = (ip[0] | ip[1] | ip[2] | ip[3]) == 0;
+            if (noIp && t >= nextAddr)
+            {
+                nextAddr = t + 2.0;
+                localAddress (ip, mac, bcast);
+                if ((ip[0] | ip[1] | ip[2] | ip[3]) != 0)
+                    say ("djkey: address now " + juce::String (ip[0]) + "." + juce::String (ip[1]) + "." + juce::String (ip[2]) + "." + juce::String (ip[3])
+                         + ", broadcast " + bcast);
+            }
+            if (number == 0 && t - t0 >= listenMs / 1000.0 && (ip[0] | ip[1] | ip[2] | ip[3]) != 0)
             {
                 for (int d = 7; d <= 15 && number == 0; ++d) if (! seenRecently (d, t)) number = d;
                 if (number == 0) { say ("djkey: no free device number 7-15: not announcing"); wait (2000); continue; }

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // [fxframe] REVERB insert effect (ours, 1.62/1.63): a stereo plate (Dattorro), FX1/FX2/FX3, own FX page, step locks,
 // LFO destinations 100*(slot+1)+56..61. Behaviour as shipped in 1.62/1.63 (SP16_1.63_GUIDE.md section 2): six knobs, all
 // 0..100: PRE DELAY, ROOM SIZE (glides), DECAY, DAMPING, TONE, MIX RATIO (0 = dry, identical to no effect; 100 = wet).
@@ -8,11 +10,16 @@
 // six knobs and no TYPE. One plate is built here.
 #pragma once
 #include "../FxUnit.h"
+#include <algorithm>
+#include <cstring>
 #include <memory>
+#include "../../Simd.h"                                                     // [optaudio] arm_neon.h, outside the namespaces
 
 namespace fx { namespace ours { namespace plate {
 #include "plate_core.inc"
 }}}
+#undef RV_NEON
+#undef RV_B
 #undef INAP_SZ
 #undef MAP_SZ
 #undef AP2_SZ
@@ -41,6 +48,13 @@ public:
     ReverbUnit() : r (new plate::Reverb()) {}
     void prepare (double sampleRate, int) override { plate::rv_init (r.get(), (float) sampleRate); apply(); }
     void reset() override { const float fs = r->fs; plate::rv_init (r.get(), fs); apply(); }
+    bool resetStep (int step) override                                     // [stopkill] the ~250 KB struct in 64 KB steps
+    {
+        constexpr size_t kStep = 65536, kN = sizeof (*r);
+        const float fs = r->fs;
+        if ((size_t) step * kStep < kN) { std::memset (reinterpret_cast<char*> (r.get()) + (size_t) step * kStep, 0, std::min (kStep, kN - (size_t) step * kStep)); if ((size_t) (step + 1) * kStep < kN) return false; }
+        plate::rv_init_n (r.get(), fs, 0); apply(); return true;
+    }
     void setParam (int k, int v) override
     {
         if (k < 0 || k >= 6) return;
@@ -64,7 +78,7 @@ private:
 inline Unit* createReverb() { return new ReverbUnit(); }
 
 // 1.63 defaults = the DSP's init values (rv_init: size 0.5, decay 0.5, damping 0.3, tone 0.8, predelay 0) with MIX 0 so
-// a fresh REVERB is dry until turned up (UNVERIFIED: 1.63's host param defaults were not recorded).
+// a fresh REVERB is dry until turned up. [fix163] 1.63's was dry too: its build set no values of its own, so the host
 inline const TypeInfo& reverbType()
 {
     static const TypeInfo t { "Reverb", "REVERB", 6, {

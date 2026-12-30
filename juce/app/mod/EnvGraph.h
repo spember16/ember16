@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // [mod] The big A-H-D-S-R graph (JUCE paths). Deps kept minimal so tools/envgraph_render.cpp can draw it on the Mac.
 #pragma once
 #include <JuceHeader.h>

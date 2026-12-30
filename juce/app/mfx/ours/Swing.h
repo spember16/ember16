@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // [midifx] SWING / GROOVE: every note that reaches it (echoes and arp notes included, at the moment they fire) is moved
 // later by the swing of its place in the bar. SWING 50..75 % on a GRID of 1/32, 1/16 or 1/8: each pair of grid units
 // is stretched so the second unit starts at SWING % of the pair (piecewise-linear in time: a note between the grid
@@ -6,7 +8,6 @@
 // DRUNK (a random delay of 0..AMOUNT ticks, seeded). Releases of held notes move with their note. uid 7.
 #pragma once
 #include "../Core.h"
-#include "../../fx/IconShapes.h"
 
 namespace mfx { namespace swingfx {
 enum { Amount, Grid, Groove, Drunk, kParams };
@@ -66,13 +67,6 @@ inline void format (char* o, int k, int v, const int32_t*)
         default: std::snprintf (o, 16, "%d", v); break;
     }
 }
-inline int icon (float x, float y)
-{   // [uipolish] even notes (dark) over a long-short pair (light); filled, inside stock's 42 x 37 icon box (x 7.5 .. 49.5, y 10 .. 47)
-    using namespace fx::icon;
-    if (rbox (x, y, 8.0f, 12.0f, 27.0f, 22.0f, 2.0f) || rbox (x, y, 30.5f, 12.0f, 49.0f, 22.0f, 2.0f)) return 2;
-    if (rbox (x, y, 8.0f, 33.0f, 34.0f, 43.0f, 2.0f) || rbox (x, y, 37.5f, 33.0f, 49.0f, 43.0f, 2.0f)) return 1;
-    return 0;
-}
 inline const Def& def()
 {
     static const Def d = []
@@ -85,7 +79,7 @@ inline const Def& def()
         x.params[Groove] = { "GROOVE", 0, 3, 0, kGrooves };
         x.params[Drunk] = { "DRUNK", 0, 12, 4, nullptr };
         x.stateBytes = (int) sizeof (State);
-        x.init = init; x.process = process; x.stop = stop; x.format = format; x.icon = icon; x.shown = shown;
+        x.init = init; x.process = process; x.stop = stop; x.format = format; x.shown = shown;
         x.summary = [] (char* o, const int32_t* v) { std::snprintf (o, 16, "%d%%", (int) v[Amount]); };
         return x;
     }();

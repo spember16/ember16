@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // [sampling] TRACK MENU > SAMPLING/EDIT and LIVE SAMPLING (SHIFT + TRACK). Drawing: src/sampling.c; audio side:
 // Sampler.h (in the engine) + SamplingService.h (buffer, takes, WAV writer). Stock behaviour: docs/SAMPLING.md.
 #pragma once
@@ -7,8 +9,11 @@
 #include "TrackShared.h"
 #include "../SampleEdit.h"                   // [sampleedit] ZERO SNAP, TRIM, NORMALIZE
 #include "SampleTools.h"                     // [sampleedit]
+#include "SongPages.h"                       // [normalize] songui::List (the NORMALIZE drop-down)
+#include "../Normalize.h"                    // [normalize] the gain maths (Mac-tested: tools/normalize_test.cpp)
 extern "C" {
 #include "../../../src/sampling.h"
+#include "../BlockLen.h"                     // [testerfix] the audio buffer -> LIVE SAMPLING latency
 #include "../../../src/project.h"
 #include "../../../src/utility.h"
 }
@@ -29,6 +34,45 @@ inline double naturalBpm (double secs)
     return 60.0 * beats / secs;
 }
 inline juce::String shortName (const juce::String& s) { return s.length() > 40 ? s.substring (0, 40) : s; }
+
+// [normalize] a normalized copy of `src`: its own F32 memory (the original, maybe the track's own sample that the engine
+// plays, is never written), frames [a, b) scaled to target index t (norm::normalize: one gain for all channels,
+// clamped to the target); rate, tempo and recording stamp carried over. data = nullptr when nothing changes
+// (SILENT / TOO QUIET: plan says which).
+// [drivesafety] after a failed write: full, locked or gone, else what was said before
+inline juce::String failText (const juce::File& f) { return drivecheck::message (drivecheck::look (f.getParentDirectory().getFullPathName().toStdString()), "CANNOT SAVE SAMPLE"); }
+struct NormOut { std::shared_ptr<SampleData> data; norm::Plan plan; };
+inline NormOut normalizedCopy (const SampleData& src, juce::int64 a, juce::int64 b, int t)
+{
+    NormOut o;
+    const int n = src.audio.getNumSamples();
+    a = juce::jlimit<juce::int64> (0, n, a); b = juce::jlimit<juce::int64> (a, n, b);
+    if (n <= 0 || b <= a) return o;
+    auto d = std::make_shared<SampleData>();
+    const bool mono = src.audio.isMono();
+    d->audio.allocate (pcm::F32, mono ? 1 : 2, n);
+    for (int c = 0; c < (mono ? 1 : 2); ++c) src.audio.read (c, 0, n, d->audio.getWritePointer (c));
+    float* ch[2] = { d->audio.getWritePointer (0), d->audio.getWritePointer (1) };
+    o.plan = norm::normalize (ch, 2, a, b, t);
+    if (! o.plan.ok()) return o;
+    d->sampleRate = src.sampleRate; d->fileBpm = src.fileBpm; d->recMono = src.recMono;
+    o.data = d;
+    return o;
+}
+// [normalize] AUTO NORMALIZE of a new take (SAMPLING/EDIT and LIVE SAMPLING call this right after the take ends,
+// before it is shown / assigned / saved): the normalized take when the setting applies to this source and the take
+// is not silent, else the take itself. `done` = what was done (data set: normalized).
+inline std::shared_ptr<SampleData> autoNormalize (const std::shared_ptr<SampleData>& take, bool resample, int mode, int target,
+                                                  const juce::String& who, NormOut* done = nullptr)
+{
+    if (take == nullptr || ! norm::autoApplies (mode, resample)) return take;
+    auto o = normalizedCopy (*take, 0, take->audio.getNumSamples(), target);
+    logLine (who + ": auto-normalize " + juce::String (o.data != nullptr ? norm::dbText (o.plan.gainDb) : std::string ("skipped, ") + o.plan.why())
+             + " (" + (resample ? "RSMPL" : "LINE IN") + " take, peak " + norm::peakText (o.plan.peak) + ", target " + norm::targetName (target)
+             + ", AUTO NORMALIZE " + norm::autoName (mode) + ")");
+    if (done != nullptr) *done = o;
+    return o.data != nullptr ? o.data : take;
+}
 
 // the shared tiny name-entry handling of stock's soft keyboard popups (keys as ProjectPage)
 struct NameKeys
@@ -64,7 +108,7 @@ struct NameKeys
     {
         static juce::Typeface::Ptr tf = [] {
             juce::MemoryBlock mb;
-            return juce::File ("/root/gui/pdj/fontdata/decker.ttf").loadFileAsData (mb)
+            return juce::File (skin_font_path()).loadFileAsData (mb)
                        ? juce::Typeface::createSystemTypefaceFor (mb.getData(), mb.getSize()) : juce::Typeface::Ptr();
         }();
         if (tf == nullptr) return (int) std::strlen (s) * size / 2;
@@ -94,11 +138,18 @@ struct NameKeys
 //  track's PLAYBACK START - END, TRIM (the selection into <name>_trim.wav; the track plays it), NORMALIZE SELECTION /
 //  WHOLE (<name>_norm.wav; the track plays it, its region kept). A confirm popup, then a progress popup (BACK cancels);
 //  the file work runs on its own thread (SampleEdit.h), the new file is decoded there, then put on the track under
-//  the engine's hold (ProjectService::assignData).
+//  the engine's hold (ProjectService::assignData). [normalize] NORMALIZE uses the NORMALIZE button's target.
+// [normalize] ours: NORMALIZE (fourth button) = the selection's peak to 0 / -0.3 / -1 / -3 dBFS in RAM (one UNDO), and
+//  AUTO NORMALIZE new takes OFF / RESAMPLE ONLY / ALL TAKES; docs/SAMPLING.md [normalize].
+// [restracks] ours: SOURCE third choice TRACKS = the sum of the tracks picked, each as the master gets it (inserts, PLUGIN
+//  FX, volume, pan, mute), without bus / master effects and send returns (Engine::mixPiece). Turning SOURCE to TRACKS opens
+//  the picker in place of the waveform: pads (any pad mode), tiles or the selector toggle tracks; DONE / BACK, a pad-mode
+//  button or REC close it and the pads play again; the SOURCE cell or the "TRACKS 1 2 10" line opens it again. The group is
+//  kept in the project (ProjectData sp16xResampleTracks), empty = the selected track. MIDI tracks: not selectable.
 class SamplingEditPage final : public Page
 {
 public:
-    bool popupOpen() const override { return pop.kind != POP_NONE; }  // [uitweaks] a popup: no header BPM box (Shell)
+    bool popupOpen() const override { return pop.kind != POP_NONE || nlist.open; }  // [uitweaks] a popup: no header BPM box (Shell)
     explicit SamplingEditPage (AppContext& c) : Page (c) { std::memset (&m, 0, sizeof m); }
 
     const char* title() const override { return "TRACK MENU > SAMPLING/EDIT"; }
@@ -110,6 +161,8 @@ public:
         thr = smp::kThrOff; lenBars = 0; source = 0;
         fresh = modified = false; popup = Pop::None; pop = {}; editOpen = false; recording = false; m.rec_lamp = 0; drag = 0;
         toolsOpen = false;                                                   // [sampleedit]
+        closePick();                                                         // [restracks]
+        nlist.open = false; undoAudio.reset(); normNote = {};                 // [normalize]
         bar = 0; bpmMaster = false;
         m.vzoom = 0; m.guide_v = app.held ("shift") ? 1 : 0;              // [sampling2]
         softLimiter = app.project != nullptr && (bool) app.project->tree.getProperty ("bSoftLimitter", false);   // [sampling2] the one switch
@@ -124,6 +177,8 @@ public:
         if (auto* s = svc()) { if (busyRec()) s->tap.rec.cancel(); s->tap.setMonitor (0.0f); }
         stopSel();
         audio.reset();
+        closePick();                                                         // [restracks]
+        undoAudio.reset(); nlist.open = false;                               // [normalize]
         drag = 0;
     }
 
@@ -135,9 +190,10 @@ public:
             if (m.recording) app.model.bpm_dim = 30;
             sampedit_walk (&m, e, c);
             app.model.bpm_dim = bd;
-            if (app.settings.zeroSnap && audio != nullptr && ! m.recording) setools::zeroSnapMark (e, c, SE_X + SE_W);   // [sampleedit]
+            if (app.settings.zeroSnap && audio != nullptr && ! m.recording && ! m.pick_open) setools::zeroSnapMark (e, c, SE_X + SE_W);   // [sampleedit]
             if (editOpen) walkEdit (e, c);
             if (toolsOpen) walkTools (e, c);                                 // [sampleedit]
+            if (nlist.open) song_popup_walk (&nlist.pop, e, c);              // [normalize]
             if (pop.kind != POP_NONE) popup_walk (&pop, e, c);
         });
     }
@@ -155,6 +211,13 @@ public:
             if (sel && pop.kind == POP_MESSAGE) { popOk (0); return true; }
             return sel || back || ! std::strcmp (n, "home");                 // modal: HOME waits
         }
+        if (nlist.open && ! std::strcmp (n, "home")) { nlist.open = false; repaintAll(); }   // [normalize] as EDIT: HOME closes it
+        else if (nlist.open)                                                 // [normalize] the NORMALIZE drop-down
+        {
+            if (back) { nlist.open = false; repaintAll(); return true; }
+            if (sel) { normChoose(); return true; }
+            return false;
+        }
         if (toolsOpen && ! std::strcmp (n, "home")) { toolsOpen = false; repaintAll(); }   // [sampleedit] as EDIT: HOME closes it, then asks below
         if (toolsOpen)                                                       // [sampleedit]
         {
@@ -169,6 +232,7 @@ public:
             if (sel) { editPress(); return true; }
             return false;
         }
+        if (pickOpen && (sel || back)) { if (sel && m.pick_cursor >= 0) pickPress (m.pick_cursor); else { closePick(); refresh(); repaintAll(); } return true; }   // [restracks]
         if (sel && audio != nullptr && ! busyRec()) { playSel(); return true; }   // [tidy2]
         if (back) { leaveTo (PageId::TrackMenu); return true; }
         if (! std::strcmp (n, "home")) { if (busyRec() || modified) { leaveTo (PageId::Home); return true; } return false; }
@@ -183,6 +247,11 @@ public:
             if (const int d = ps.enc_delta[6]) editTurn (d, shift);
             return;
         }
+        if (nlist.open)                                                      // [normalize]
+        {
+            if (const int d = ps.enc_delta[6]) { nlist.move (d); repaintAll(); }
+            return;
+        }
         if (toolsOpen)                                                       // [sampleedit]
         {
             if (const int d = ps.enc_delta[6]) { toolsCursor = juce::jlimit (0, kTools - 1, toolsCursor + (d > 0 ? 1 : -1)); repaintAll(); }
@@ -191,17 +260,22 @@ public:
         if (pop.kind != POP_NONE) return;
         bool dock = false;
         const bool rec = busyRec();
-        if (const int d = ps.enc_delta[0]; d && ! rec) { source = juce::jlimit (0, 1, source + d); applyMonitor(); dock = true; }
+        if (const int d = ps.enc_delta[0]; d && ! rec) { setSource (source + (d > 0 ? 1 : -1)); dock = true; }   // [restracks] one choice per detent
         if (const int d = ps.enc_delta[1]; d && ! rec) { thr = juce::jlimit (smp::kThrOff, smp::kThrPlay, thr + d); dock = true; repaintMeter(); }
         if (const int d = ps.enc_delta[2]; d && ! rec) { lenBars = juce::jlimit (0, 8, lenBars + d); dock = true; }
-        if (audio != nullptr && ! rec)
+        if (audio != nullptr && ! rec && ! pickOpen)                         // [restracks] the picker covers the waveform
         {
             const juce::int64 step = tracks::posKnobStep (view.span(), 541.0, shift);
             if (const int d = ps.enc_fast[3]) { setSel (snapKnob (selStart, selStart + d * step), selEnd); dock = true; }   // [knobfiles] stock's
             if (const int d = ps.enc_fast[4]) { setSel (selStart, snapKnob (selEnd, selEnd + d * step)); dock = true; }   // accelerated value ([sampleedit] snap)
         }
-        if (const int d = ps.enc_delta[5]; d && source == 0) { monitor = juce::jlimit (0, 127, monitor + d); applyMonitor(); dock = true; }
-        if (const int d = ps.enc_delta[6]; d && shift && (audio != nullptr || rec))
+        if (const int d = ps.enc_delta[5]; d && source == 0) { monitor = juce::jlimit (0, 127, monitor + tracks::accel (d)); applyMonitor(); dock = true; }
+        if (const int d = ps.enc_delta[6]; d && pickOpen)                    // [restracks] the picker's cursor
+        {
+            m.pick_cursor = m.pick_cursor < 0 ? track : juce::jlimit (0, SE_PICK_DONE, m.pick_cursor + (d > 0 ? 1 : -1));
+            repaintWave();
+        }
+        else if (const int d = ps.enc_delta[6]; d && shift && (audio != nullptr || rec))
         {   // [sampling2] stock (emulator): SHIFT + selector = vertical zoom, 5 steps x1 .. x3 (SamplingEditViewDataManager
             m.vzoom = juce::jlimit (0, 4, m.vzoom + d);
             repaintWave();
@@ -218,6 +292,13 @@ public:
     bool touch (int x, int y) override
     {
         if (pop.kind != POP_NONE) { if (seJob == nullptr) touchPopup (x, y); return true; }   // [sampleedit] file work: no touch
+        if (nlist.open)                                                      // [normalize] tap a row = choose it, outside = close
+        {
+            if (! song_popup_inside (&nlist.pop, x, y)) { nlist.open = false; repaintAll(); return true; }
+            const int r = nlist.pop.top + (y - (nlist.pop.y0 + 39)) / 28;
+            if (y >= nlist.pop.y0 + 39 && r >= 0 && r < nlist.pop.n && ! nlist.header[(size_t) r]) { nlist.pop.cursor = r; normChoose(); }
+            return true;
+        }
         if (toolsOpen)                                                       // [sampleedit] tap = cursor, tap again = do it
         {
             if (utility_popup_close_at (x, y)) { toolsOpen = false; repaintAll(); return true; }
@@ -243,10 +324,16 @@ public:
                 softLimiter = ! softLimiter; if (auto* s = svc()) s->tap.rec.setLimiter (softLimiter);
                 if (app.project != nullptr) app.project->tree.setProperty ("bSoftLimitter", softLimiter, nullptr);
                 app.engine.bus().setSoftLimiter (softLimiter);
-                logLine (juce::String ("SAMPLING: SOFT LIMITER ") + (softLimiter ? "ON" : "OFF") + " (bSoftLimitter)"); refresh(); repaint ({ 18, 178, 112, 64 }); return true;
+                logLine (juce::String ("SAMPLING: SOFT LIMITER ") + (softLimiter ? "ON" : "OFF") + " (bSoftLimitter)"); refresh(); repaint ({ 18, sampedit_button_y (2), 112, SE_BTN_H }); return true;   // [normalize] the five-button column
             case 3: if (app.held ("shift")) { openTools(); return true; } openEdit(); return true;   // [sampleedit] SHIFT + EDIT = SAMPLE TOOLS
             case 4: openSave(); return true;
+            case 5: openNormList(); return true;                              // [normalize]
             default: break;
+        }
+        if (source == kTracks && ! busyRec())                                // [restracks]
+        {
+            if (pickOpen) { if (const int k = sampedit_pick_at (x, y); k != -1) { if (k >= 0) { m.pick_cursor = -1; pickPress (k); } return true; } }
+            else if (sampedit_source_at (x, y)) { openPick(); return true; }
         }
         if (audio == nullptr || busyRec()) return false;
         if (const int h = sampedit_handle_at (&m, x, y))
@@ -273,6 +360,7 @@ public:
         return false;
     }
     void touchUp() override { if (drag) { drag = 0; m.drag = anchor; repaintWave(); } ovDrag = false; }   // [tidy4] stock: the anchored flag stays lit
+    void listScroll (int dy) override { if (nlist.open && dragRows (nlistAcc, dy, nlist.pop.top, nlist.pop.n, nlist.pop.visible)) repaintAll(); }   // [normalize]
 
     TouchTarget touchTarget (int x, int y) override
     {
@@ -282,34 +370,64 @@ public:
             char key[96];
             return popup_hit (&pop, x, y, key, sizeof key) ? hitRect() : TouchTarget {};   // [sys]
         }
+        if (nlist.open) return TouchTarget::list();                         // [normalize]
         if (editOpen || toolsOpen)                                           // [sampleedit] the tools popup too
         {
             if (utility_popup_close_at (x, y)) return hitRect();
             return utility_popup_row_at (toolsOpen ? kTools : 2, x, y) >= 0 ? TouchTarget::list() : TouchTarget {};
         }
         if (sp16_in (x, y, 18, 36, 71, 50) || sampedit_button_at (x, y)) return hitRect();
+        if (pickOpen && sampedit_pick_at (x, y) >= SE_PICK_ALL) return hitRect();   // [restracks] ALL / NONE / DONE (tiles: on the down)
         return {};
     }
+
+    // [restracks] the picker takes the pads in every pad mode; a pad-mode button gives them back
+    bool wantsPads() const override { return pickOpen; }
+    bool padsPick() const override { return pickOpen; }
+    void padsPickEnd() override { closePick(); refresh(); repaintAll(); }
+    void pad (int i, float) override { if (pickOpen) togglePick (i & 15); }
+    // Push: the picker as Push's list (each row = a track, "+" = chosen), then ALL / NONE
+    bool pushList (PushList& l) override
+    {
+        if (! pickOpen || pop.kind != POP_NONE || nlist.open || toolsOpen || editOpen) return false;
+        l.title = "RESAMPLE TRACKS"; l.n = SE_PICK_DONE + 1; l.cursor = juce::jmax (0, m.pick_cursor);
+        return true;
+    }
+    void pushListRow (int i, char* out, int n, bool& pickable) override
+    {
+        const uint32_t can = audioMask();
+        pickable = i >= SE_PICK_ALL || (can >> i & 1u) != 0;
+        if (i >= SE_PICK_ALL) std::snprintf (out, (size_t) n, "%s", i == SE_PICK_ALL ? "ALL" : i == SE_PICK_NONE ? "NONE" : "DONE");
+        else std::snprintf (out, (size_t) n, "%s%d %s", pickMask & can & 1u << i ? "+ " : "", i + 1, ! pickable ? "MIDI" : app.model.track[i].name[0] ? app.model.track[i].name : app.model.track[i].type == 1 ? "THRU" : "EMPTY");
+    }
+    void pushListMove (int i) override { m.pick_cursor = juce::jlimit (0, SE_PICK_DONE, i); repaintWave(); }
+    void pushListChoose() override { pickPress (juce::jmax (0, m.pick_cursor)); }
+    void pushListCancel() override { padsPickEnd(); }
 
     void tick() override
     {
         tickTools();                                                         // [sampleedit] file work / progress
-        if (app.model.selected != track && ! busyRec() && ! modified && pop.kind == POP_NONE && ! editOpen && ! toolsOpen)
+        if (app.model.selected != track && ! busyRec() && ! modified && pop.kind == POP_NONE && ! editOpen && ! toolsOpen && ! nlist.open)
         {   // another track picked (TRACK pads): the page follows it (unsaved changes are dropped, as a leave would)
             track = app.model.selected; fresh = modified = false; loadTrack(); refresh(); repaintAll();
         }
         auto* s = svc();
         if (s == nullptr) return;
         if (++ticks % 4 == 0) updateMeter();                               // 20 ms
+        if (pickOpen && ticks % 20 == 0)                                    // [restracks] a mute or a track type changed
+        {
+            const uint32_t c0 = m.pick_can, m0 = m.pick_muted;
+            refresh(); if (m.pick_can != c0 || m.pick_muted != m0) repaintWave();
+        }
         const auto st = s->tap.rec.state();
         if (st == smp::Recorder::Waiting)
         {
             const bool lamp = std::fmod (app.nowSec(), 1.0) < 0.5;          // stock: 500 ms on / off while waiting
-            if (lamp != (m.rec_lamp != 0)) { m.rec_lamp = lamp; repaint ({ 18, 108, 112, 64 }); }
+            if (lamp != (m.rec_lamp != 0)) { m.rec_lamp = lamp; repaint ({ 18, sampedit_button_y (1), 112, SE_BTN_H }); }
         }
         else if (st == smp::Recorder::Recording)
         {
-            if (! m.rec_lamp) { m.rec_lamp = 1; repaint ({ 18, 108, 112, 64 }); }
+            if (! m.rec_lamp) { m.rec_lamp = 1; repaint ({ 18, sampedit_button_y (1), 112, SE_BTN_H }); }
             if (app.nowSec() - lastWave >= 0.5) { lastWave = app.nowSec(); recColumns(); repaintWave(); repaint ({ 0, 391, SCREEN_W, 89 }); }   // stock: 500 ms
         }
         else if (st == smp::Recorder::Done && recording) finishRec();
@@ -323,13 +441,70 @@ public:
     int wlGen = 0;                                                          // [wavelook]
 
 private:
-    enum class Pop { None, Save, Exists, Exit, Message, Tool };            // [sampleedit] Tool: TRIM / NORMALIZE confirm
+    enum class Pop { None, Save, Exists, Exit, Message, Tool, NormDone };  // [sampleedit] Tool: TRIM / NORMALIZE confirm; [normalize] NormDone: the report (UNDO / OK)
     sampedit_model_t m;
     popup_t pop {};
     Pop popup = Pop::None;
     juce::String popTitle, popLines[3];
     int track = 0, ticks = 0;
     int source = 0, thr = smp::kThrOff, lenBars = 0, monitor = 100;
+    // [restracks] SOURCE = TRACKS
+    static constexpr int kTracks = 2;                                       // `source`: 0 LINE IN, 1 RSMPL, 2 TRACKS
+    static constexpr const char* kTracksProp = "sp16xResampleTracks";       // ProjectData: the group (bit per track)
+    uint32_t pickMask = 0;
+    bool pickOpen = false;
+    juce::String sourceLine;
+    static const char* sourceName (int s) { return s == kTracks ? "TRACKS" : s == 1 ? "RSMPL" : "LINE IN"; }
+    uint32_t audioMask() const                                              // tracks with audio of their own (not MIDI / AS-1; a
+    {                                                                       // NOTES TO part sounds on its instrument's track)
+        uint32_t c = 0;
+        for (int t = 0; t < 16; ++t) if (! ttype::isMidiFamily (ttype::of (tracks::track (app, t)))) c |= 1u << t;
+        return c;
+    }
+    static juce::String tracksText (uint32_t mask)                          // "TRACKS 1 2 10", runs of three and more "4-7"
+    {
+        juce::String s = "TRACKS";
+        for (int t = 0; t < 16; ++t)
+        {
+            if (! (mask >> t & 1u)) continue;
+            int e = t; while (e < 15 && (mask >> (e + 1) & 1u)) ++e;
+            if (e - t >= 2) { s << " " << (t + 1) << "-" << (e + 1); t = e; }
+            else s << " " << (t + 1);
+        }
+        return mask == 0 ? juce::String ("TRACKS: NONE") : s;
+    }
+    void setSource (int s)
+    {
+        s = juce::jlimit (0, kTracks, s);
+        if (s == source) { if (s == kTracks && ! pickOpen) openPick(); return; }   // turned on past the end: the picker again
+        source = s;
+        applyMonitor();
+        if (s == kTracks)
+        {   // the project's group; none yet (or only MIDI tracks left of it) = the selected track
+            pickMask = app.project != nullptr ? (uint32_t) (int) app.project->tree.getProperty (kTracksProp, 0) & 0xffffu : 0u;
+            if ((pickMask & audioMask()) == 0) pickMask = (1u << track) & audioMask();
+            openPick();
+        }
+        else { closePick(); refresh(); repaintAll(); }
+        logLine (juce::String ("SAMPLING: SOURCE ") + sourceName (source) + (source == kTracks ? " (" + tracksText (pickMask & audioMask()) + ")" : juce::String()));
+    }
+    void openPick() { if (busyRec()) return; pickOpen = true; m.pick_cursor = -1; stopSel(); refresh(); repaintAll(); }
+    void closePick() { pickOpen = false; m.pick_open = 0; app.pickLamps = {}; }
+    void setPick (uint32_t mask)
+    {
+        pickMask = mask & audioMask();
+        if (app.project != nullptr) app.project->tree.setProperty (kTracksProp, (int) pickMask, nullptr);
+        logLine ("SAMPLING: " + tracksText (pickMask));
+        refresh(); repaintWave(); repaint ({ 0, 391, SCREEN_W, 89 });
+    }
+    void togglePick (int t) { if (audioMask() >> t & 1u) setPick (pickMask ^ 1u << t); }
+    void pickPress (int k)                                                  // a tile / ALL / NONE / DONE
+    {
+        if (k < 16) togglePick (k);
+        else if (k == SE_PICK_ALL) setPick (0xffffu);
+        else if (k == SE_PICK_NONE) setPick (0);
+        else padsPickEnd();
+    }
     bool softLimiter = false, recording = false, fresh = false, modified = false;
     std::shared_ptr<SampleData> audio;                                      // what the editor shows / saves
     // [tidy2] selector press = play the selection S..E once / stop (stock SamplingEditViewController encoder press
@@ -425,6 +600,7 @@ private:
     void loadTrack()
     {
         audio.reset(); audioName = {};
+        undoAudio.reset(); normNote = {};                                    // [normalize]
         auto* p = app.project;
         if (p != nullptr && p->tracks[track].sample != nullptr && p->tracks[track].mode == "Sample")
         {
@@ -456,17 +632,27 @@ private:
         auto* s = svc();
         if (s == nullptr || pop.kind != POP_NONE) return;
         if (busyRec()) { s->tap.rec.stop(); logLine ("SAMPLING: REC stop"); return; }
+        if (source == kTracks && (pickMask & audioMask()) == 0)              // [restracks] nothing to record
+        {
+            if (! pickOpen) openPick();
+            message (Pop::Message, "RESAMPLE TRACKS", { "NO TRACK CHOSEN" }, false);
+            return;
+        }
         if (! s->ensureBuffer()) { logLine ("SAMPLING: no record buffer"); return; }
+        closePick();                                                         // [restracks] the pads play while it records
         s->tap.rec.reset();
+        s->tap.rec.setTracks (pickMask & audioMask());
         audio.reset(); audioName = {};                                     // the loaded sample leaves the editor
         const double tempo = app.engine.getTempo();
         const long len = smp::barsToFrames (lenBars, tempo);
-        if (! s->tap.rec.start (source == 1 ? smp::Recorder::Resample : smp::Recorder::LineIn, thr, len, softLimiter))
+        if (! s->tap.rec.start (source == kTracks ? smp::Recorder::Tracks : source == 1 ? smp::Recorder::Resample : smp::Recorder::LineIn, thr, len, softLimiter))
         { logLine ("SAMPLING: REC refused"); return; }
         recording = true; fresh = true; modified = true; lastWave = 0;
+        recResample = source != 0;                                           // [normalize] the take's source (AUTO NORMALIZE)
+        undoAudio.reset(); normNote = {};                                    // [normalize] the old take's UNDO goes with it
         bar = 0; bpmMaster = false;                                          // a new take: no EDIT values yet
         view.reset (1);
-        logLine ("SAMPLING: REC " + juce::String (source ? "RSMPL" : "LINE IN") + " threshold " + thrText() + " length "
+        logLine ("SAMPLING: REC " + (source == kTracks ? tracksText (pickMask & audioMask()) : juce::String (sourceName (source))) + " threshold " + thrText() + " length "
                  + (lenBars ? juce::String (lenBars) + " bar(s) = " + juce::String ((juce::int64) len) + " frames" : juce::String ("OFF (32 s limit)")));
         refresh(); repaintAll();
     }
@@ -478,10 +664,10 @@ private:
         const int n = s->tap.rec.frames();
         if (n >= 128)
         {
-            audio = s->copyTake (0, n);
-            audioName = {};
+            auto take = s->copyTake (0, n);
             logLine ("SAMPLING: recorded " + juce::String (n) + " frames (" + juce::String (n / (double) smp::kRate, 2) + " s)"
                      + (s->tap.rec.stoppedAtLimit() ? ", stopped at the 32 s sample limit" : ""));
+            takeArrived (take, recResample);                                 // [normalize] AUTO NORMALIZE, then shown
         }
         else { audio.reset(); fresh = false; modified = false; logLine ("SAMPLING: recording cancelled (nothing recorded)"); }
         s->tap.rec.reset();
@@ -595,6 +781,7 @@ private:
         char key[96];
         if (! popup_hit (&pop, x, y, key, sizeof key)) return;          // [sys]
         const juce::String k (key);
+        if (k == "bt_1_p0001_genbtn" && popup == Pop::NormDone) { closePop(); undoNormalize(); return; }   // [normalize] UNDO
         if (k == "bt_1_p0001_genbtn") { if (pop.kind == POP_MESSAGE) popOk (1); else if (popup == Pop::Save) popOk (0); else popCancel(); return; }
         if (k == "bt_2_p0001_genbtn") { popOk (1); return; }
         if (k == "bt_3_p0001_genbtn") { popOk (2); return; }
@@ -631,7 +818,7 @@ private:
         s->writeWav (f, data, a, b, 24, savedBpm, savedBar, [this, f, data, a, b, replace, t, savedBpm, savedBar] (juce::String err)
         {
             closePop();
-            if (err.isNotEmpty()) { message (Pop::Message, "WARNING", { "CANNOT SAVE SAMPLE" }, false); return; }
+            if (err.isNotEmpty()) { const juce::String w (smpui::failText (f)); message (Pop::Message, "WARNING", { w.upToFirstOccurrenceOf ("\n", false, false), w.fromFirstOccurrenceOf ("\n", false, false) }, false); return; }
             modified = false;
             if (replace) { fresh = false; audioName = f.getFileNameWithoutExtension(); }   // stock (emulator): after SAVE the
                                                                                            // box still reads RECORDED TEMP.
@@ -648,10 +835,10 @@ private:
                     refresh(); return;
                 }
                 app.projects->assignData (t, f, prj::toUrl (f), part);
-                if (t == track) { audio = part; selStart = 0; selEnd = b - a; view.reset (frames()); columns(); }
+                if (t == track) { audio = part; undoAudio.reset(); selStart = 0; selEnd = b - a; view.reset (frames()); columns(); }   // [normalize] no UNDO past a replace
             }
             refresh(); repaintAll();
-        });
+        }, "SAMPLING");
     }
 
     void leaveTo (PageId id)
@@ -737,7 +924,8 @@ private:
         const auto dst = sedit::uniqueFile (sedit::outFolder (src, prj::toUrl (src).isNotEmpty(), saveDir()), src.getFileNameWithoutExtension(), trim ? "_trim" : "_norm");
         toolOk = [this, trim, src, dst, a, b] { runTool (trim, src, dst, a, b); };
         message (Pop::Tool, title, { trim ? "Keep " + juce::String (a) + " - " + juce::String (b) + " (" + secText (b - a, rate()) + ") in a new file:"
-                                          : (whole ? juce::String ("Whole sample: peak to -0.1 dB in a new file:") : "Selection " + juce::String (a) + " - " + juce::String (b) + ": peak to -0.1 dB, new file:"),
+                                          : (whole ? "Whole sample: peak to " + juce::String (norm::targetName (app.settings.normTarget)) + " in a new file:"   // [normalize] the shared target
+                                                   : "Selection " + juce::String (a) + " - " + juce::String (b) + ": peak to " + norm::targetName (app.settings.normTarget) + ", new file:"),
                                      dst.getFileName(), "The original file stays unchanged." }, true);
     }
     void runTool (bool trim, const juce::File& src, const juce::File& dst, juce::int64 a, juce::int64 b)
@@ -753,13 +941,14 @@ private:
         const juce::int64 oldFrames = frames();
         auto out = std::make_shared<std::shared_ptr<SampleData>>();
         auto nr = std::make_shared<sedit::NormResult>();
+        const double tdb = norm::targetDb (app.settings.normTarget);           // [normalize] the NORMALIZE button's target
         message (Pop::Message, title, { "Writing " + dst.getFileName(), "BACK cancels" }, false);
         pop.kind = POP_PROGRESS; pop.progress = 0; pop.buttons[0] = pop.buttons[1] = nullptr;   // no button: BACK cancels
         const auto t0 = juce::Time::getMillisecondCounterHiRes();
-        seJob = fops::launch ([trim, src, dst, a, b, sbpm, mt, out, nr] (fops::Job& j)
+        seJob = fops::launch ([trim, src, dst, a, b, sbpm, mt, out, nr, tdb] (fops::Job& j)
         {
             juce::AudioFormatManager fm; fm.registerBasicFormats();
-            j.error = trim ? sedit::trimFile (fm, src, a, b, dst, sbpm, &j) : sedit::normalizeFile (fm, src, a, b, dst, sbpm, &j, nr.get());
+            j.error = trim ? sedit::trimFile (fm, src, a, b, dst, sbpm, &j) : sedit::normalizeFile (fm, src, a, b, dst, sbpm, &j, nr.get(), tdb);
             if (j.error.isNotEmpty() || j.cancel.load()) return;
             ProjectInfo scratch;                                            // decode here, not on the UI thread
             *out = prj::loadSample (scratch, dst, mt, fm);
@@ -820,6 +1009,134 @@ private:
         refresh(); repaintAll();
     }
 
+    // ---- [normalize] NORMALIZE (our button) + AUTO NORMALIZE ----------------------------------------------------------
+    // The button opens a drop-down: NORMALIZE TO 0 / -0.3 / -1 / -3 dBFS (a row = normalize the selection now and keep
+    // that target), AUTO NORMALIZE NEW TAKES OFF / RESAMPLE ONLY / ALL TAKES, and UNDO while there is one. It works on
+    // the editor's audio in RAM: a new buffer (normalizedCopy), never the track's own sample, which the engine plays;
+    // SAVE CHANGES writes it as any other change here (nothing is overwritten). One UNDO: the audio before.
+    songui::List nlist;
+    juce::String nlistTitle;
+    int nlistAcc = 0;
+    std::shared_ptr<SampleData> undoAudio;                                  // the audio before the last NORMALIZE
+    bool undoModified = false;
+    norm::Plan lastNorm;                                                    // what the last NORMALIZE / auto did
+    juce::String normNote;                                                  // the status line ("NORMALIZED +29.4 dB")
+    bool recResample = false;                                               // the running take's source (RSMPL)
+    enum { kUndoRow = 100, kAutoRow = 10 };
+    bool wholeSel() const { return selStart <= 0 && selEnd >= frames(); }
+    void openNormList()
+    {
+        if (busyRec()) return;
+        const int t = norm::clampTarget (app.settings.normTarget);
+        nlist.clear();                                                       // the title names the first section: 8 rows fit
+        nlistTitle = audio == nullptr ? "NORMALIZE TARGET (NO SAMPLE)" : wholeSel() ? "NORMALIZE TO" : "NORMALIZE SELECTION TO";
+        for (int i = 0; i < norm::kTargets; ++i) nlist.add (norm::targetName (i), false, i);
+        nlist.add (juce::String ("AUTO NORMALIZE NEW TAKES: ") + norm::autoName (app.settings.autoNormalize), true, -1);
+        for (int mo : { norm::AutoOff, norm::AutoResample, norm::AutoAll }) nlist.add (norm::autoName (mo), false, kAutoRow + mo);
+        if (undoAudio != nullptr && audio != nullptr)
+        {
+            nlist.add ("UNDO", true, -1);
+            nlist.add ("UNDO NORMALIZE " + juce::String (norm::dbText (lastNorm.gainDb)), false, kUndoRow);
+        }
+        nlist.show (nlistTitle.toRawUTF8(), 50, 8, t);
+        nlistAcc = 0;
+        editOpen = toolsOpen = false;
+        repaintAll();
+    }
+    void normChoose()
+    {
+        const int v = nlist.selected();
+        nlist.open = false;
+        if (v == kUndoRow) { undoNormalize(); return; }
+        if (v >= kAutoRow && v < kAutoRow + 3)
+        {
+            app.settings.autoNormalize = v - kAutoRow;
+            if (! app.settings.saveOurs()) logLine ("settings not saved");
+            logLine (juce::String ("SAMPLING: AUTO NORMALIZE ") + norm::autoName (app.settings.autoNormalize));
+            repaintAll(); return;
+        }
+        if (v < 0 || v >= norm::kTargets) { repaintAll(); return; }
+        if (app.settings.normTarget != v)
+        {
+            app.settings.normTarget = v;
+            if (! app.settings.saveOurs()) logLine ("settings not saved");
+            logLine (juce::String ("SAMPLING: NORMALIZE target ") + norm::targetName (v));
+        }
+        if (audio != nullptr) doNormalize (v);
+        repaintAll();
+    }
+    // the selection [S, E) of the editor's audio to target t (the whole take when the selection is all of it)
+    void doNormalize (int t)
+    {
+        if (audio == nullptr || busyRec()) return;
+        const juce::int64 a = juce::jmin (selStart, selEnd), b = juce::jmax (selStart, selEnd);
+        const auto t0 = juce::Time::getMillisecondCounterHiRes();
+        auto o = smpui::normalizedCopy (*audio, a, b, t);
+        const juce::String scope = wholeSel() ? juce::String ("whole sample") : "selection " + juce::String (a) + ".." + juce::String (b);
+        if (o.data == nullptr)
+        {
+            logLine ("SAMPLING: NORMALIZE " + juce::String (o.plan.why()) + ": peak " + norm::peakText (o.plan.peak) + ", " + scope + ", nothing changed");
+            message (Pop::Message, "NORMALIZE", { "TOO QUIET / SILENT", "PEAK " + juce::String (norm::peakText (o.plan.peak)) + ": NOTHING CHANGED." }, false);
+            return;
+        }
+        stopSel();
+        undoAudio = audio; undoModified = modified;
+        audio = o.data; lastNorm = o.plan;
+        modified = true;
+        normNote = "NORMALIZED " + juce::String (norm::dbText (o.plan.gainDb));
+        logLine ("SAMPLING: NORMALIZE " + juce::String (norm::dbText (o.plan.gainDb)) + " (peak " + norm::peakText (o.plan.peak) + " -> " + norm::targetName (t)
+                 + ", " + scope + " of " + juce::String (frames()) + " frames, " + juce::String (juce::Time::getMillisecondCounterHiRes() - t0, 0) + " ms)");
+        columns(); refresh();
+        message (Pop::NormDone, "NORMALIZE", { "NORMALIZE " + juce::String (norm::dbText (o.plan.gainDb)),
+                                               "PEAK " + juce::String (norm::peakText (o.plan.peak)) + " > " + norm::targetName (t),
+                                               wholeSel() ? juce::String ("WHOLE SAMPLE") : juce::String ("SELECTION") }, true);
+        pop.buttons[0] = "UNDO"; pop.buttons[1] = "OK";
+        repaintAll();
+    }
+    void undoNormalize()
+    {
+        if (undoAudio == nullptr) return;
+        stopSel();
+        audio = undoAudio; undoAudio.reset();
+        modified = undoModified || fresh;
+        normNote = {};
+        logLine ("SAMPLING: NORMALIZE undone (" + juce::String (norm::dbText (-lastNorm.gainDb)) + ")");
+        columns(); refresh(); repaintAll();
+    }
+    // a take ended (finishRec): AUTO NORMALIZE (setting + source), the raw take kept for one UNDO, then shown
+    void takeArrived (const std::shared_ptr<SampleData>& take, bool resample)
+    {
+        smpui::NormOut o;
+        auto shown = smpui::autoNormalize (take, resample, app.settings.autoNormalize, app.settings.normTarget, "SAMPLING", &o);
+        audio = shown; audioName = {};
+        undoAudio.reset(); normNote = {};
+        if (shown != take)
+        {
+            undoAudio = take; undoModified = true; lastNorm = o.plan;
+            normNote = "AUTO NORMALIZED " + juce::String (norm::dbText (o.plan.gainDb));
+        }
+    }
+public:
+    // [normalize] Mac page test (tools/uisweep_test.cpp): the editor's audio / UNDO, a take as REC stop delivers it
+    const SampleData* testAudio() const { return audio.get(); }
+    bool testHasUndo() const { return undoAudio != nullptr; }
+    const norm::Plan& testLastNorm() const { return lastNorm; }
+    void testTake (std::shared_ptr<SampleData> take, bool resample)
+    {
+        fresh = modified = true;
+        takeArrived (take, resample);
+        selStart = 0; selEnd = juce::jmax<juce::int64> (1, frames());
+        view.reset (frames());
+        columns(); refresh(); repaintAll();
+    }
+    uint32_t testPick() const { return pickMask; }                           // [restracks]
+    int testSource() const { return source; }
+    void testSelect (juce::int64 a, juce::int64 b) { selStart = a; selEnd = b; refresh(); repaintAll(); }
+    const popup_t& testPop() const { return pop; }
+    bool testListOpen() const { return nlist.open; }
+    int testListRows() const { return nlist.rows.size(); }
+private:
+
     // ---- view model
     juce::String thrText() const { return thr <= smp::kThrOff ? juce::String ("OFF") : thr >= smp::kThrPlay ? juce::String ("PLAY") : juce::String (thr) + "dB"; }
     void refresh()
@@ -830,6 +1147,8 @@ private:
         m.soft_limiter = softLimiter;
         m.edit_on = audio != nullptr && ! rec;
         m.save_on = audio != nullptr && ! rec;
+        m.norm_on = ! rec;                                                   // [normalize] (the AUTO setting also without audio)
+        m.status = normNote.isNotEmpty() && audio != nullptr ? normNote.toRawUTF8() : nullptr;
         trackText = fresh ? juce::String ("RECORDED TEMP.") : audioName;      // stock: the sample's name, red while fresh
         m.track_text = trackText.toRawUTF8();
         m.track_text_red = fresh;
@@ -841,7 +1160,17 @@ private:
             m.knob[i].gauge = 0; m.knob[i].dim = dim ? 1 : 0;
             (void) rec;
         };
-        k (0, "p0660_parametername", source ? "RSMPL" : "LINE IN", rec);
+        k (0, "p0660_parametername", sourceName (source), rec);              // [restracks] + TRACKS
+        if (! rec) sourceLine = source == kTracks ? tracksText (pickMask & audioMask()) : juce::String();   // (the running take's own while it runs)
+        m.source_line = sourceLine.isNotEmpty() ? sourceLine.toRawUTF8() : nullptr;
+        m.pick_open = pickOpen; m.pick_in = pickMask; m.check = utility_check_image();
+        if (pickOpen)
+        {
+            m.pick_can = audioMask();
+            const uint32_t mu = app.engine.muteBits(), so = app.engine.soloBits();
+            m.pick_muted = so != 0 ? mu | ~so : mu;
+            app.pickLamps = { true, pickMask & m.pick_can };
+        }
         k (1, "p0661_parametername", thrText(), rec);
         k (2, "p0756_parametername", lenBars ? juce::String (lenBars) : juce::String ("OFF"), rec);
         k (3, "p0662_parametername", juce::String (selStart), rec || audio == nullptr);
@@ -991,7 +1320,7 @@ public:
                 s->tap.rec.stop();
                 for (int i = 0; i < 4 && s->tap.rec.state() != smp::Recorder::Done; ++i) app.engine.waitAudioBlock();
                 if (s->tap.rec.state() == smp::Recorder::Done) finishTake();
-                else { s->tap.rec.cancel(); recTrack = -1; m.rec_track = -1; }
+                else { s->tap.rec.cancel(); recTrack = -1; m.rec_track = -1; m.waiting = 0; }
             }
             flushNudge();
             s->tap.setMonitor (0.0f);
@@ -1030,6 +1359,11 @@ public:
         {   // [sampling2] POSITION: stock +-220 samples per detent (SHIFT +-22), applied once the knob rests
             nudgePending += d * (app.held ("shift") ? 22 : 220); nudgeTrack = app.model.selected; nudgeAt = app.nowSec();
         }
+        if (const int d = ps.enc_delta[3]; d && ! rec)                        // [qrec] START: STEP / BAR / PATTERN
+        {
+            app.settings.liveStart = juce::jlimit (0, 2, app.settings.liveStart + (d > 0 ? 1 : -1)); if (! app.settings.saveOurs()) logLine ("settings not saved"); dock = true;
+            logLine (juce::String ("LIVE SAMPLING: START ") + MachineSettings::liveStartName (app.settings.liveStart));
+        }
         if (const int d = ps.enc_delta[5]) { inputMonitor = d > 0; if (auto* s = svc()) s->tap.setMonitor (inputMonitor ? smpui::monitorGain (100) : 0.0f); dock = true; }
         if (const int d = ps.enc_delta[6]; d && ! rec)
         {
@@ -1045,6 +1379,7 @@ public:
     {
         refresh();
         if (recTrack == i && lenIndex == 8) { svc()->tap.rec.stop(); logLine ("LIVE SAMPLING: MANUAL stop"); return; }
+        if (recTrack == i && svc()->tap.rec.waiting() && m.waiting) { svc()->tap.rec.stop(); logLine ("LIVE SAMPLING: WAITING cancelled"); return; }   // [qrec]
         if (recTrack >= 0) return;                                           // one take at a time
         if (! (m.recordable >> i & 1u))                                      // stock (emulator): a track with a sample
         {                                                                    // (saved or an unsaved take) plays and is
@@ -1122,6 +1457,11 @@ public:
         {
             const auto st = s->tap.rec.state();
             if (st == smp::Recorder::Recording && app.liveLamps.rec != recTrack) { app.liveLamps.rec = recTrack; app.liveLamps.recAt = app.nowSec(); }
+            if (m.waiting != 0)                                                // [qrec] WAITING blinks until the bar / pattern comes
+            {
+                const int w = st == smp::Recorder::Waiting ? (std::fmod (app.nowSec(), 0.5) < 0.25 ? 1 : 2) : 0;
+                if (w != m.waiting) { m.waiting = w; repaint ({ 0, 100, 720, 290 }); }
+            }
             if (st == smp::Recorder::Done) finishTake();
             else if (st == smp::Recorder::Recording && ticks % 10 == 0)
             {
@@ -1179,13 +1519,15 @@ private:
             logLine ("LIVE SAMPLING: " + juce::String (lenText (lenIndex)) + " at " + juce::String (tempo, 1) + " BPM is "
                      + juce::String (len / (double) smp::kRate, 1) + " s: stops at the " + juce::String (prj::sampleLimitSec(), 0) + " s sample limit");
         s->tap.rec.setBeatFrames (15.0 / juce::jmax (20.0, tempo) * smp::kRate);   // [sampling2] a 1/16 step
-        s->tap.rec.setLatency (smp::roundTripFrames (smp::outPeriod(), smp::outPeriods()));   // [testerfix] round trip (Sampler.h)
+        s->tap.rec.setLatency (smp::roundTripFrames (blk::outPeriod(), blk::outPeriods()));   // [testerfix] round trip (Sampler.h)
         const bool lim = app.project != nullptr && (bool) app.project->tree.getProperty ("bSoftLimitter", false);   // [sampling2] the one SOFT LIMITER
+        s->tap.rec.setStartAt (app.settings.liveStart);                        // [qrec]
         if (! s->tap.rec.start (smp::Recorder::LineIn, smp::kThrOff, len, lim, true)) return;
+        m.waiting = app.settings.liveStart > 0 && app.engine.isPlaying() ? 1 : 0;
         recTrack = t; app.model.selected = t;
         m.rec_track = t; m.progress = lenIndex == 8 ? -1 : 0;
         logLine ("LIVE SAMPLING: REC track " + juce::String (t + 1) + " " + lenText (lenIndex) + " = " + juce::String ((juce::int64) len)
-                 + " frames" + (app.engine.isPlaying() ? " (at the beat)" : ""));
+                 + " frames" + (app.engine.isPlaying() ? juce::String (" (at the ") + juce::String (MachineSettings::liveStartName (app.settings.liveStart)).toLowerCase() + ")" : juce::String()));
         refresh(); repaintAll();
     }
 
@@ -1194,10 +1536,11 @@ private:
         auto* s = svc();
         const int t = recTrack >= 0 ? recTrack : app.model.selected;
         const int n = s->tap.rec.frames();
-        recTrack = -1; m.rec_track = -1; app.liveLamps.rec = -1;
+        recTrack = -1; m.rec_track = -1; m.waiting = 0; app.liveLamps.rec = -1;
         s->tap.rec.reset();
         if (n < 128 || app.projects == nullptr) { logLine ("LIVE SAMPLING: take dropped (" + juce::String (n) + " frames)"); refresh(); repaintAll(); return; }
         auto data = s->copyTake (0, n);
+        data = smpui::autoNormalize (data, false, app.settings.autoNormalize, app.settings.normTarget, "LIVE SAMPLING");   // [normalize] ALL TAKES only (LINE IN)
         const double tempo = app.engine.getTempo();
         data->fileBpm = tempo;                                               // [sampling2] stock finalize +0x58: the take's tempo
         juce::String base = "bpm" + juce::String ((int) std::lround (tempo));      // stock: 120.5 -> "bpm121"
@@ -1232,7 +1575,7 @@ private:
         const int k = ((d % n) + n) % n;
         auto r = std::make_shared<SampleData>();
         r->audio.rotatedOf (tk.data->audio, k);                            // [pcm] in its own format
-        r->sampleRate = tk.data->sampleRate; r->fileBpm = tk.data->fileBpm;
+        r->sampleRate = tk.data->sampleRate; r->fileBpm = tk.data->fileBpm; r->recMono = tk.data->recMono;   // [clock]
         tk.data = r;
         assignTake (t, r, tk.name);
         if (loopAfter) app.engine.triggerPad (t, 1.0f);
@@ -1270,14 +1613,14 @@ private:
         {
             pop = {};
             auto* s2 = svc();
-            if (err.isNotEmpty()) { message ("WARNING", "CANNOT SAVE SAMPLE"); return; }
+            if (err.isNotEmpty()) { message ("WARNING", smpui::failText (f).upToFirstOccurrenceOf ("\n", false, false)); return; }
             if (s2->live[t].data == data)
             {
                 s2->live[t].saved = true; s2->live[t].name = f.getFileNameWithoutExtension();
                 if (app.projects != nullptr) app.projects->assignData (t, f, prj::toUrl (f), data);   // tree: the saved file
             }
             refresh(); repaintAll();
-        });
+        }, "LIVE SAMPLING");
     }
     void unloadSelected()
     {
@@ -1375,6 +1718,7 @@ private:
         k (0, "p0756_parametername", lenText (lenIndex), rec);              // stock: dim while a take runs
         k (1, "p0841_parametername", loopAfter ? "ON" : "OFF", false);
         k (2, "p0685_parametername", "< >", rec || ! hasTake (sel));       // stock: lit with a take
+        k (3, nullptr, MachineSettings::liveStartName (app.settings.liveStart), rec);   // [qrec]
         k (5, "p0834_parametername", inputMonitor ? "ON" : "OFF", false);
     }
 

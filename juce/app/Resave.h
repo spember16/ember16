@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // [integrate] STOCK RE-SAVE SAFETY (user 2026-11-26: option B; OPTIMIZATION_NOTES "STOCK RE-SAVE SAFETY").
 // Stock 1.60 opens our projects, but its own SAVE writes only what it knows: every unknown property and node is
 // dropped (banks B-D, FX3, LFO extras, follow rules, master key, guide bindings, ...) and projectFilePath is rewritten;

@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+/* Copyright (C) 2026 the EMBER16 authors */
 /* [voice] TRACK MENU > PLAYBACK / AMP ENVELOPE / LFO pages: the shared TRACK MENU frame (src/trackmenu.c,
  * trackmenu_walk_frame) with the chosen block focused and that block's parameters in the bottom dock (L_120,
  * trackmenu_walk_dock), like stock 1.60 (private/ref/stock_pages/tm_playback*.png, tm_ampenv.png, tm_lfo.png).

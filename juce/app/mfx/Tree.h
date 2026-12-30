@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // [midifx] MIDI FX storage: our own child of the track's node (stock 1.60 ignores it; a stock re-save drops it and the
 // re-save sidecar, Resave.h, restores it; scene copy / track SWAP / .scn export copy whole TrackData nodes, so it goes
 // along as every track setting does):

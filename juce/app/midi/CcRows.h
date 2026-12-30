@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // [ccrows] TRACK MENU hub of a MIDI / TORAIZ AS-1 track: the CC pages CC1..CC4 as four rows over stock's CC1 + CC2 tiles
 // (ours; stock 1.60 has two tiles CC1 / CC2 with fixed pictures, tt_midi.png / tt_as1.png). Each row: "CCn : <summary>"
 // + the ACTIVE count ("3/6"), dimmed while the page's MidiBypassFlg is set.

@@ -1,7 +1,11 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+/* Copyright (C) 2026 the EMBER16 authors */
 /* HOME page: which skin parts show, and in which state, for the current model. */
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
+#define PM_BASE 0                                           /* [optui] partmemo.h: the numbers of this file's questions */
+#include "partmemo.h"
 #include "sp16.h"
 #include "home.h"
 
@@ -39,26 +43,26 @@ static void decide(void *vctx, const char *path, const part_t *p, choice_t *ch)
 {
     home_model_t *m = vctx;
     const char *k = p->key;
-    int t = track_of(path);
+    const int t = PM_NUM(0, track_of(path));
 
     /* ---- top status bar (L_100) ---- */
-    if (strstr(path, "/ref_1_L_100/")) {
-        if (strstr(k, "_title") && !strstr(k, "titlebase")) {
-            if (strstr(k, "titlehome")) ch->state = g_home_page ? "on" : "off";   /* [uipolish] bright only on HOME itself:
+    if (PM_HAS(path, "/ref_1_L_100/")) {
+        if (PM_HAS(k, "_title") && !PM_HAS(k, "titlebase")) {
+            if (PM_HAS(k, "titlehome")) ch->state = g_home_page ? "on" : "off";   /* [uipolish] bright only on HOME itself:
                                                      * below HOME it is a crumb, dimmed like every crumb but the last (stock) */
             else ch->show = 0;
-        } else if (strstr(k, "_p0111_midi")) { if (m->sync_icon == 1) ch->state = "on"; else ch->show = 0; }
-        else if (strstr(k, "_p0110_link")) { if (m->sync_icon == 2) ch->state = "on"; else ch->show = 0; }
-        else if (strstr(k, "syncicon")) ch->show = 0;
-        else if (strstr(k, "recicon")) ch->state = m->recording ? "on" : "off";
-        else if (strstr(k, "playicon")) ch->state = m->playing ? "on" : "off";
-        else if (strstr(k, "ccin")) ch->state = m->midi_in ? "on" : "off";      /* [midiicons] */
-        else if (strstr(k, "ccout")) ch->state = m->midi_out ? "on" : "off";
+        } else if (PM_HAS(k, "_p0111_midi")) { if (m->sync_icon == 1) ch->state = "on"; else ch->show = 0; }
+        else if (PM_HAS(k, "_p0110_link")) { if (m->sync_icon == 2) ch->state = "on"; else ch->show = 0; }
+        else if (PM_HAS(k, "syncicon")) ch->show = 0;
+        else if (PM_HAS(k, "recicon")) ch->state = m->recording ? "on" : "off";
+        else if (PM_HAS(k, "playicon")) ch->state = m->playing ? "on" : "off";
+        else if (PM_HAS(k, "ccin")) ch->state = m->midi_in ? "on" : "off";      /* [midiicons] */
+        else if (PM_HAS(k, "ccout")) ch->state = m->midi_out ? "on" : "off";
         return;
     }
     /* ---- BPM / quantize / scene / pattern / position header (L_110_1) ---- */
-    if (strstr(path, "/ref_1_L_110_1/")) {
-        if (p->kind == P_F && strstr(k, "_p0152_gennum0")) {
+    if (PM_HAS(path, "/ref_1_L_110_1/")) {
+        if (p->kind == P_F && PM_HAS(k, "_p0152_gennum0")) {
             int digits[15], i = p->index - 1, bpm10 = (int)(m->bpm * 10 + 0.5);
             digits[0] = bpm10 / 1000 % 10; digits[1] = bpm10 / 100 % 10; digits[2] = bpm10 / 10 % 10; digits[3] = bpm10 % 10;
             digits[4] = m->scene / 10 % 10; digits[5] = m->scene % 10;
@@ -70,14 +74,14 @@ static void decide(void *vctx, const char *path, const part_t *p, choice_t *ch)
             if (i >= 0 && i < 15) ch->pic = digit_pic("gennum", digits[i]);
             return;
         }
-        if (strstr(k, "p0161_gendot")) { ch->show = 0; return; }   /* the BPM point: walk_bpm() */
-        if (strstr(k, "p0181_bpm")) { if (m->link_sync) ch->show = 0; return; }
-        if (strstr(k, "p0191_sync")) { if (!m->link_sync || m->sync_blink) ch->show = 0; return; }
-        if (strstr(k, "masternum") || strstr(k, "masterdot") || strstr(k, "p0190_master")
-            || strstr(k, "timetitle2")) { ch->show = 0; return; }
-        if (strstr(k, "quantizeoff")) { ch->pic = m->quantize_pic ? m->quantize_pic : "p0166_quantize16"; return; }   /* [sequencer] */
-        if (strstr(k, "p0195_scene") || strstr(k, "p0196_pattern")) { ch->state = "off"; return; }
-        if (strstr(k, "tracksettingicon") || strstr(k, "mixericon") || strstr(k, "songicon") || strstr(k, "utilityicon")) {
+        if (PM_HAS(k, "p0161_gendot")) { ch->show = 0; return; }   /* the BPM point: walk_bpm() */
+        if (PM_HAS(k, "p0181_bpm")) { if (m->link_sync) ch->show = 0; return; }
+        if (PM_HAS(k, "p0191_sync")) { if (!m->link_sync || m->sync_blink) ch->show = 0; return; }
+        if (PM_HAS(k, "masternum") || PM_HAS(k, "masterdot") || PM_HAS(k, "p0190_master")
+            || PM_HAS(k, "timetitle2")) { ch->show = 0; return; }
+        if (PM_HAS(k, "quantizeoff")) { ch->pic = m->quantize_pic ? m->quantize_pic : "p0166_quantize16"; return; }   /* [sequencer] */
+        if (PM_HAS(k, "p0195_scene") || PM_HAS(k, "p0196_pattern")) { ch->state = "off"; return; }
+        if (PM_HAS(k, "tracksettingicon") || PM_HAS(k, "mixericon") || PM_HAS(k, "songicon") || PM_HAS(k, "utilityicon")) {
             ch->state = "off"; return;
         }
         if (p->kind == P_DS && p->color == 7) { ch->show = 0; return; }
@@ -87,43 +91,40 @@ static void decide(void *vctx, const char *path, const part_t *p, choice_t *ch)
     if (t) {
         const track_view_t *tv = &m->track[t - 1];
         if (p->kind == P_REF) return;
-        if (tv->muted && p->kind != P_TEXT && !strstr(k, "padbtn")) ch->opacity = MUTED_OPACITY;   /* [pads] header strip dimmed */
-        if (strstr(k, "_p1011_padno1")) { static char b[24]; snprintf(b, sizeof b, "p%04d_padno%d", 1010 + t, t); ch->pic = b;
+        if (tv->muted && p->kind != P_TEXT && !PM_HAS(k, "padbtn")) ch->opacity = MUTED_OPACITY;   /* [pads] header strip dimmed */
+        if (PM_HAS(k, "_p1011_padno1")) { static char b[24]; snprintf(b, sizeof b, "p%04d_padno%d", 1010 + t, t); ch->pic = b;
                                           ch->tint = 0; return; }
         if (p->kind == P_TEXT) {                               /* sample name: left, clipped to the box */
             if (tv->type == 1) { ch->show = 0; return; }       /* [miditracks] THRU: walk_thru_tile */
             ch->text = tv->name; ch->text_size = NAME_SIZE; ch->text_xscale = NAME_XSCALE; ch->text_base = NAME_BASE;
             ch->text_inset = NAME_INSET; ch->text_align = 0; ch->text_color = (m->selected == t - 1) ? 0xffffffffu : 0xffcfd3de;   /* text_001 2slc / 1nrm */
-            if (tv->name_dim) ch->text_color = (m->selected == t - 1) ? 0xff8a96a0u : 0xff5a6973u;   /* [plugintype] UI_STYLE dim */
+            if (tv->name_dim) ch->text_color = (m->selected == t - 1) ? TEXT_DIM_GREY_SEL : TEXT_DIM_GREY;   /* [assetsmerge] marked dim   /* [plugintype] UI_STYLE dim */
             if (tv->motion) ch->text_trim = HOME_TILE_NAME_TRIM;   /* [mixermotion] the M badge's room: a long name ends earlier */
             return;
         }
-        if (tv->plugin && (strstr(k, "_p1031_smpl") || strstr(k, "p1038_tsoff") || strstr(k, "p1034_trigger")
-                           || strstr(k, "padindicatorc") || strstr(k, "padindicatorr"))) { ch->show = 0; return; }   /* [uipolish] A4 */
-        if (strstr(k, "_p1031_smpl")) { ch->pic = tv->type == 1 ? "p1032_thru" : tv->type == 2 ? "p1033_midi" : "p1031_smpl"; return; }
-        if (tv->type && (strstr(k, "p1038_tsoff") || strstr(k, "p1034_trigger") || strstr(k, "padindicatorc")
-                         || strstr(k, "padindicatorr"))) { ch->show = 0; return; }   /* [miditracks] THRU / MIDI: type badge only */
-        if (strstr(k, "_p1038_tsoff")) {
+        if (tv->plugin && (PM_HAS(k, "_p1031_smpl") || PM_HAS(k, "p1038_tsoff") || PM_HAS(k, "p1034_trigger")
+                           || PM_HAS(k, "padindicatorc") || PM_HAS(k, "padindicatorr"))) { ch->show = 0; return; }   /* [uipolish] A4 */
+        if (PM_HAS(k, "_p1031_smpl")) { ch->pic = tv->type == 1 ? "p1032_thru" : tv->type == 2 ? "p1033_midi" : "p1031_smpl"; return; }
+        if (tv->type && (PM_HAS(k, "p1038_tsoff") || PM_HAS(k, "p1034_trigger") || PM_HAS(k, "padindicatorc")
+                         || PM_HAS(k, "padindicatorr"))) { ch->show = 0; return; }   /* [miditracks] THRU / MIDI: type badge only */
+        if (PM_HAS(k, "_p1038_tsoff")) {
             if (tv->ts >= 3) { ch->show = 0; return; }        /* [grain] GRN / [wave] WAV: drawn by home_walk_ts after the walk */
             ch->pic = tv->ts == 1 ? "p1039_tsrsmpl" : tv->ts == 2 ? "p1040_tsmtmp" : "p1038_tsoff"; return;
         }
-        if (strstr(k, "_p1034_trigger")) {
+        if (PM_HAS(k, "_p1034_trigger")) {
             ch->pic = tv->gate ? (tv->loop ? "p1037_gateloop" : "p1035_gate") : (tv->loop ? "p1036_triggerloop" : "p1034_trigger");
             return;
         }
-        if (strstr(k, "padindicator") && !strstr(k, "padindicatorc")) { ch->tint = tv->color; return; }
-        if (strstr(k, "padindicatorc")) { ch->tint = tv->ts ? tv->color : 0xff5a616b; return; }  /* TS badge: grey when OFF */
-        if (strstr(k, "padbtn")) { ch->state = (m->selected == t - 1) ? "3fcs" : "1nrm"; return; }
+        if (PM_HAS(k, "padindicator") && !PM_HAS(k, "padindicatorc")) { ch->tint = tv->color; return; }
+        if (PM_HAS(k, "padindicatorc")) { ch->tint = tv->ts ? tv->color : 0xff5a616b; return; }  /* TS badge: grey when OFF */
+        if (PM_HAS(k, "padbtn")) { ch->state = (m->selected == t - 1) ? "3fcs" : "1nrm"; return; }
         return;
     }
     /* ---- parameter dock (L_120 / L_121) ---- */
-    if (strstr(path, "/ref_1_L_120/")) {
+    if (PM_HAS(path, "/ref_1_L_120/")) {
         if (p->kind == P_DS && p->color == 4) { ch->show = 0; return; }
-        if (strstr(k, "parametername")) {                      /* the knob's name picture */
-            const char *r = strstr(path, "/ref_");
-            int n = r ? atoi(r + 5) : 0;
-            r = r ? strstr(r + 1, "/ref_") : NULL;              /* inner ref_N_L_121 */
-            n = r ? atoi(r + 5) : 0;
+        if (PM_HAS(k, "parametername")) {                      /* the knob's name picture */
+            const int n = PM_NUM(2, ref_num(path, 2));          /* inner ref_N_L_121 */
             if (n >= 1 && n <= 6 && m->knob[n - 1].label) {
                 ch->pic = m->knob[n - 1].label;
                 if (m->knob[n - 1].dim) ch->opacity = 35;      /* stock greys an inactive parameter's name */
@@ -131,9 +132,9 @@ static void decide(void *vctx, const char *path, const part_t *p, choice_t *ch)
             }
             ch->show = 0; return;
         }
-        if (strstr(k, "_p0502_headt1")) { static char b[24]; snprintf(b, sizeof b, "p%04d_headt%d", 502 + m->selected, m->selected + 1);
+        if (PM_HAS(k, "_p0502_headt1")) { static char b[24]; snprintf(b, sizeof b, "p%04d_headt%d", 502 + m->selected, m->selected + 1);
                                           ch->pic = b; return; }
-        if (strstr(k, "parameterbase_2") || strstr(k, "recordframe")) ch->show = 0;
+        if (PM_HAS(k, "parameterbase_2") || PM_HAS(k, "recordframe")) ch->show = 0;
         return;
     }
     (void)ends;
@@ -248,16 +249,48 @@ static uint32_t meter_col_theme(float h, int theme)
     return 0xff000000u | (uint32_t)(r * 255.0f + 0.5f) << 16 | (uint32_t)(g * 255.0f + 0.5f) << 8 | (uint32_t)(b * 255.0f + 0.5f);
     }
 }
-static uint32_t meter_col(float h) { return meter_col_theme(h, g_meter_body); }
+const image_t *ramp_picture(int kind, int theme, uint32_t (*col)(int row, int h, int theme), int w, int h)
+{
+    static struct { image_t im; unsigned gen; } R[4][3];
+    image_t *im;
+    int r, c;
+    if (theme < 0 || theme > 2) theme = 0;
+    im = &R[kind & 3][theme].im;
+    if (!im->px || R[kind & 3][theme].gen != skin_generation()) {   /* another set (DAY): its colours */
+        const int had = im->px != NULL;
+        if (!had && !(im->px = malloc(sizeof(uint32_t) * (size_t)w * (size_t)h))) return NULL;
+        im->w = w; im->h = h;
+        for (r = 0; r < h; r++) for (c = 0; c < w; c++) im->px[(h - 1 - r) * w + c] = col(r, h, theme) | 0xff000000u;
+        R[kind & 3][theme].gen = skin_generation();
+        if (had) skin_image_dirty(im);
+    }
+    return im;
+}
+void ramp_bar(int kind, int theme, uint32_t (*col)(int row, int h, int theme), int x, int bottom, int w, int n, int h, emit_fn emit, void *ectx)
+{
+    draw_op_t o;
+    if (n > h) n = h;
+    if (n <= 0) return;
+    memset(&o, 0, sizeof o);
+    if (!(o.im = ramp_picture(kind, theme, col, w, h))) return;
+    o.kind = OP_IMAGE; o.x = x; o.y = bottom - n; o.w = w; o.h = n; o.sy = h - n; o.opacity = 100;
+    emit(ectx, &o);
+}
+static uint32_t meter_row(int row, int h, int theme)          /* in THEME DAY the renderer maps a fill's colour: so does the picture */
+{
+    (void)h;
+    return skin_op_color(meter_col_theme((float)row, theme), 0);
+}
+
+const image_t *home_meter_picture(int theme) { return ramp_picture(0, theme, meter_row, METER_W, METER_H); }
 
 static void walk_meter(const home_model_t *m, emit_fn emit, void *ectx)
 {
-    int c, row;
+    int c;
     for (c = 0; c < 2; c++) {
         int x = c ? METER_X1 : METER_X0, h = (int)(m->meter[c] + 0.5f), ph = (int)(m->peak[c] + 0.5f);
         if (h > METER_H) h = METER_H;
-        for (row = 0; row < h; row++)                                    /* bottom up, one colour per row */
-            fill(emit, ectx, x, METER_BOTTOM - 1 - row, METER_W, 1, meter_col((float)row));
+        ramp_bar(0, g_meter_body, meter_row, x, METER_BOTTOM, METER_W, h, METER_H, emit, ectx);
         if (ph >= 2) fill(emit, ectx, x, METER_BOTTOM - ph, METER_W, 2, meter_col_theme((float)ph, g_meter_peak));   /* peak marker */
     }
 }
@@ -340,7 +373,7 @@ static void walk_grn_tiles(const home_model_t *m, emit_fn emit, void *ectx)
             draw_op_t o;
             fill(emit, ectx, bx, by, 42, 15, m->track[i].color | 0xff000000u);
             memset(&o, 0, sizeof o);
-            o.kind = OP_TEXT; o.text = "PLUGIN"; o.x = bx; o.y = by + 13; o.w = 42; o.h = 15; o.clip_y = by; o.size = 13; o.xscale = 74;
+            o.kind = OP_TEXT; o.text = m->track[i].plugin == 2 ? "INST" : "PLUGIN"; o.x = bx; o.y = by + 13;   /* [instruments] 2 = INSTRUMENT */ o.w = 42; o.h = 15; o.clip_y = by; o.size = 13; o.xscale = 74;
             o.align = 1; o.argb = 0xff101010u;
             emit(ectx, &o);
         }
@@ -434,22 +467,23 @@ void dock_text_label_x(emit_fn emit, void *ectx, const char *text, int col, int 
 /* [uipolish] see home.h. The base picture p0121_titlebase (800x26) is cropped once per (x, w) into a cached picture. */
 void statusbar_restore(int x, int w, emit_fn emit, void *ectx)
 {
-    static struct { int x, w; image_t im; } cache[8];
+    static struct { int x, w; const image_t *src; image_t im; } cache[8];   /* [assetsday] src: a live set change re-crops */
     static int n = 0;
     const image_t *base = skin_picture("p0121_titlebase");
     image_t *im = NULL;
     draw_op_t o;
-    int i, r;
+    int i, r, k = -1;
     if (!base || w <= 0 || x < 0 || x + w > base->w) return;
-    for (i = 0; i < n; i++) if (cache[i].x == x && cache[i].w == w) im = &cache[i].im;
+    for (i = 0; i < n; i++) if (cache[i].x == x && cache[i].w == w) { k = i; if (cache[i].src == base) im = &cache[i].im; }
     if (!im) {
         uint32_t *px = malloc(sizeof *px * (size_t)w * (size_t)base->h);
         if (!px) return;
         for (r = 0; r < base->h; r++) memcpy(px + (size_t)r * w, base->px + (size_t)r * base->w + x, sizeof *px * (size_t)w);
-        i = n < 8 ? n++ : 7;
+        i = k >= 0 ? k : n < 8 ? n++ : 7;
         free(cache[i].im.px);
-        cache[i].x = x; cache[i].w = w; cache[i].im.w = w; cache[i].im.h = base->h; cache[i].im.px = px;
+        cache[i].x = x; cache[i].w = w; cache[i].src = base; cache[i].im.w = w; cache[i].im.h = base->h; cache[i].im.px = px;
         im = &cache[i].im;
+        if (k >= 0) skin_image_dirty(im);
     }
     memset(&o, 0, sizeof o);
     o.kind = OP_IMAGE; o.im = im; o.x = x; o.y = 0; o.w = im->w; o.h = im->h; o.opacity = 100;
@@ -494,3 +528,4 @@ int crumb_tail(const char *prev_pic, int prev_x, const char *text, emit_fn emit,
     emit(ectx, &o);
     return x + 220;
 }
+PM_CHECK(64);                                              /* [optui] */

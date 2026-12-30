@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // [sampling2] the SampleAdjunctData sidecar read back (JUCE core only, so tools/sampler_dat_test.cpp can use it).
 #pragma once
 #include <JuceHeader.h>

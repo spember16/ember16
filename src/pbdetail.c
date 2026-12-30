@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+/* Copyright (C) 2026 the EMBER16 authors */
 /* [touch] TRACK MENU > PLAYBACK full page, see pbdetail.h. Our own code; geometry and colours from LS_L_500 and the
  * stock screens (emulator, mastress.prj track 1: st_pb_*.png in the touch audit):
  *  - frame c083 1 px around 146..743 x 108..310; lane label column c083 148..160 with p4013_soundl / p4014_soundr;
@@ -12,6 +14,8 @@
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
+#define PM_BASE 64                                           /* [optui] partmemo.h: the numbers of this file's questions */
+#include "partmemo.h"
 #include "sp16.h"
 #include "pbdetail.h"
 #include "project.h"
@@ -50,18 +54,18 @@ static void decide500(void *vctx, const char *path, const part_t *p, choice_t *c
 {
     pbdetail_model_t *m = ((walk_ctx *)vctx)->m;
     const char *k = p->key;
-    if (strstr(path, "/ref_1_L_100/")) {                       /* status bar: crumbs drawn by title_walk */
+    if (PM_HAS(path, "/ref_1_L_100/")) {                       /* status bar: crumbs drawn by title_walk */
         home_decide(m->home, path, p, ch);
-        if (strstr(k, "_title") && !strstr(k, "titlebase") && !strstr(k, "titlehome")) ch->show = 0;
-        if (strstr(k, "f_1_p0051_titlejoint")) ch->show = 1;
+        if (PM_HAS(k, "_title") && !PM_HAS(k, "titlebase") && !PM_HAS(k, "titlehome")) ch->show = 0;
+        if (PM_HAS(k, "f_1_p0051_titlejoint")) ch->show = 1;
         return;
     }
-    if (strstr(path, "/ref_1_L_110_1/")) {                     /* HOME header values (icons right of 486 hidden) */
+    if (PM_HAS(path, "/ref_1_L_110_1/")) {                     /* HOME header values (icons right of 486 hidden) */
         home_decide(m->home, path, p, ch);
-        if (p->x >= 486 || strstr(k, "p0202_projecticon") || !strcmp(k, "bt_1_p0001_genbtn")) ch->show = 0;
+        if (p->x >= 486 || PM_HAS(k, "p0202_projecticon") || !strcmp(k, "bt_1_p0001_genbtn")) ch->show = 0;
         return;
     }
-    if (strstr(path, "/ref_1_L_113/")) {                       /* header: back icon, track box */
+    if (PM_HAS(path, "/ref_1_L_113/")) {                       /* header: back icon, track box */
         const int t = m->home->selected;
         if (p->kind == P_TEXT) {
             ch->text = m->home->track[t].name; ch->text_size = PJ_TEXT_SIZE; ch->text_xscale = PJ_TEXT_XSCALE;
@@ -69,22 +73,22 @@ static void decide500(void *vctx, const char *path, const part_t *p, choice_t *c
                                                                                      * grey 206,211,222 (song_lfo_full.png) */
             return;
         }
-        if (strstr(k, "p0223_padno1")) { static char n[24]; snprintf(n, sizeof n, "p%04d_padno%d", 223 + t, t + 1); ch->pic = n; return; }
-        if (strstr(k, "p0222_padindicator") || strstr(k, "p0221_trackframe")) { ch->tint = m->home->track[t].color; return; }
+        if (PM_HAS(k, "p0223_padno1")) { static char n[24]; snprintf(n, sizeof n, "p%04d_padno%d", 223 + t, t + 1); ch->pic = n; return; }
+        if (PM_HAS(k, "p0222_padindicator") || PM_HAS(k, "p0221_trackframe")) { ch->tint = m->home->track[t].color; return; }
         return;
     }
-    if (strstr(path, "/ref_1_L_120/")) { ch->show = 0; return; } /* the dock: trackmenu_walk_dock */
+    if (PM_HAS(path, "/ref_1_L_120/")) { ch->show = 0; return; } /* the dock: trackmenu_walk_dock */
     if (p->kind == P_REF) return;
-    if (!strncmp(k, "bt_", 3) && strstr(k, "genbtn")) {         /* bt_1 SET SLICE, bt_2 SET SCALE, bt_4 REVERSE, bt_3 GRID SNAP */
+    if (!strncmp(k, "bt_", 3) && PM_HAS(k, "genbtn")) {         /* bt_1 SET SLICE, bt_2 SET SCALE, bt_4 REVERSE, bt_3 GRID SNAP */
         const int n = p->index == 1 ? 1 : p->index == 2 ? 2 : p->index == 4 ? 3 : 4;
         ch->state = m->pressed == n ? "2slc" : "1nrm";
         return;
     }
-    if (strstr(k, "p0021_indicator")) {                         /* ot_1 REVERSE (y 253), ot_2 GRID SNAP (y 323) */
+    if (PM_HAS(k, "p0021_indicator")) {                         /* ot_1 REVERSE (y 253), ot_2 GRID SNAP (y 323) */
         ch->state = (p->index == 1 ? m->reverse : m->grid_snap) ? "on" : "off";
         return;
     }
-    if (strstr(k, "p4021_setslice") || strstr(k, "p4022_setscale") || strstr(k, "p4023_reverse") || strstr(k, "p4024_gridsnap")) return;
+    if (PM_HAS(k, "p4021_setslice") || PM_HAS(k, "p4022_setscale") || PM_HAS(k, "p4023_reverse") || PM_HAS(k, "p4024_gridsnap")) return;
     ch->show = 0;                                               /* everything else is drawn below */
 }
 
@@ -227,7 +231,7 @@ static void walk_overview(pbdetail_model_t *m, emit_fn emit, void *ectx)
  * HOME > TRACK MENU > <crumb2>, back icon, BPM ... BAR:BEAT:STEP, the track box): y 0..99 only */
 static void decide_head(void *vctx, const char *path, const part_t *p, choice_t *ch)
 {
-    if (!strstr(path, "/ref_1_L_100/") && !strstr(path, "/ref_1_L_110_1/") && !strstr(path, "/ref_1_L_113/")) {
+    if (!PM_HAS(path, "/ref_1_L_100/") && !PM_HAS(path, "/ref_1_L_110_1/") && !PM_HAS(path, "/ref_1_L_113/")) {
         if (p->kind != P_REF) ch->show = 0;
         return;
     }
@@ -294,3 +298,4 @@ int pbdetail_arrow_at(int x, int y)
     return 0;
 }
 int pbdetail_hit_back(int x, int y) { return in(x, y, 18, 36, 71, 50); }
+PM_CHECK(PM_WORDS * 32);                                              /* [optui] */

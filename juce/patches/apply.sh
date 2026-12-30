@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 the EMBER16 authors
 # Patches to JUCE 9.0.6 for the SP-16 (libX11 of 2009 has no XGetEventData/XFreeEventData; JUCE only needs them for
 # XInput2 events, which we build without). Idempotent.
 set -e

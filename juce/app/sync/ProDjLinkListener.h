@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // Pro DJ Link beat listener (see DjLink.h for the packet format).
 #pragma once
 #include <JuceHeader.h>

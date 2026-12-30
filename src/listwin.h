@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+/* Copyright (C) 2026 the EMBER16 authors */
 /* [ui] the scroll window of every list (popups, BROWSE, PROJECT, UTILITY ...): one rule set, C and C++.
  * Stock (emulator 2026-11-28, LFO DESTINATION 145 rows / SELECT CH / BROWSE TEXT): a knob turn moves the cursor and the
  * window follows it by the least amount (cursor on the last row going down, on the first row going up); a list opens

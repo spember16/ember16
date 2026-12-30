@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // [grain] GRAIN playback engine (our 1.63 feature, re-made for the new app): a track's sample played as a cloud of
 // short windowed grains instead of start to end. Port of our grain2.c (1.63 "second engine", GRAIN_SPEC.md sections
 // 10-13) as plain C++: no JUCE, no allocation, no locks, so it runs on the audio thread and builds in the Mac harness
@@ -25,6 +27,8 @@
 //     block-count tricks 1.63 needed inside one PlayerUnit are not needed.
 // Knob values (ints): SCATTER 0..127, SCAN -64..63, SIZE 0..127, DENSITY 0..127, SPRAY 0..127, SPREAD 0..127.
 #pragma once
+#include "Pcm.h"                        // [optdsp]
+#include "BlockLen.h"   // [lowlat]
 #include <atomic>
 #include <cstdint>
 #include <cstring>
@@ -177,8 +181,8 @@ inline void mixwin (float* oL, float* oR, const float* sL, const float* sR, int 
         for (; i + 4 <= m; i += 4)
         {
             const float32x4_t wl = vmulq_n_f32 (w, gl), wr = vmulq_n_f32 (w, gr);
-            vst1q_f32 (oL + i, vmlaq_f32 (vld1q_f32 (oL + i), vld1q_f32 (sL + i), wl));
-            vst1q_f32 (oR + i, vmlaq_f32 (vld1q_f32 (oR + i), vld1q_f32 (sR + i), wr));
+            vst1q_f32 (oL + i, simd::mla (vld1q_f32 (oL + i), vld1q_f32 (sL + i), wl));
+            vst1q_f32 (oR + i, simd::mla (vld1q_f32 (oR + i), vld1q_f32 (sR + i), wr));
             w = vaddq_f32 (w, d); d = vaddq_f32 (d, dd);
         }
     }
@@ -194,6 +198,15 @@ inline void mixwin (float* oL, float* oR, const float* sL, const float* sR, int 
         const float x = a + (float) i, w = x * (c1 - c2 * x);
         oL[i] += sL[i] * w * gl; oR[i] += sR[i] * w * gr;
     }
+}
+
+// [optdsp] pcm_read of cnt frames, several at once
+inline void native (const void* p, int fmt, int pos, int cnt, float* out)
+{
+    const int last = pos + cnt - 1;
+    if (fmt == pcm::S16) pcm::window<pcm::S16> (p, pos, cnt, last, out);
+    else if (fmt == pcm::S24) pcm::window<pcm::S24> (p, pos, cnt, last, out);
+    else pcm_read (p, fmt, pos, cnt, out);
 }
 
 // m output frames from src at inci + incf / 2^32 frames per frame (phase frac), linear interpolation, planar
@@ -220,8 +233,8 @@ inline void resample (const float* a, const float* b, float* dL, float* dR, int 
                                             vcombine_f32 (vld1_f32 (a + jj[2]), vld1_f32 (a + jj[3])));
         const float32x4x2_t pb = vuzpq_f32 (vcombine_f32 (vld1_f32 (b + jj[0]), vld1_f32 (b + jj[1])),
                                             vcombine_f32 (vld1_f32 (b + jj[2]), vld1_f32 (b + jj[3])));
-        vst1q_f32 (dL + i, vmlaq_f32 (pa.val[0], vsubq_f32 (pa.val[1], pa.val[0]), f));
-        vst1q_f32 (dR + i, vmlaq_f32 (pb.val[0], vsubq_f32 (pb.val[1], pb.val[0]), f));
+        vst1q_f32 (dL + i, simd::mla (pa.val[0], vsubq_f32 (pa.val[1], pa.val[0]), f));
+        vst1q_f32 (dR + i, simd::mla (pb.val[0], vsubq_f32 (pb.val[1], pb.val[0]), f));
     }
 #endif
     for (; i < m; ++i)
@@ -395,8 +408,8 @@ inline bool render (State& s, const int* prm, const Io& io, float& g0, float& g1
             if (io.fmt == 0) { sL = static_cast<const float*> (io.L) + g->pos; sR = static_cast<const float*> (io.R) + g->pos; }
             else
             {
-                pcm_read (io.L, io.fmt, g->pos, cnt, nL);
-                if (io.R != io.L) pcm_read (io.R, io.fmt, g->pos, cnt, nR);
+                native (io.L, io.fmt, g->pos, cnt, nL);
+                if (io.R != io.L) native (io.R, io.fmt, g->pos, cnt, nR);
                 sL = nL; sR = io.R != io.L ? nR : nL;
             }
             if (! unity) { resample (sL, sR, tL, tR, m, g->frac, g->incf, g->inci); sL = tL; sR = tR; }
@@ -417,7 +430,7 @@ inline bool render (State& s, const int* prm, const Io& io, float& g0, float& g1
     g0 = s.norm; g1 = normt;
     {
         const float d = g1 - g0;
-        if (d > 1e-4f || d < -1e-4f) { const float c = (float) n * (1.0f / 256.0f); g1 = g0 + d * (c < 1.0f ? c : 1.0f); }
+        if (d > 1e-4f || d < -1e-4f) { const float c = blk::len() == 64 ? (float) n * (1.0f / 256.0f) : 1.0f - blk::pow75 (n); g1 = g0 + d * (c < 1.0f ? c : 1.0f); }   // [lowlat]
     }
     s.norm = g1;
     if (! io.noend)

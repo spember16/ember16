@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // [knobfiles] FILES > "MOVE TO USB COPY" (OPTIMIZATION_NOTES.md NEXT UNIT FIX ROUND item 4). UI-free core (the Mac test
 // tools/m2u_test.cpp runs it on temp trees); the page is apps/FilesApp.h. Internal storage is small (eMMC ~7.3 GB) and
 // many internal samples also sit byte-identical on the stick: this frees the internal copies without breaking projects.

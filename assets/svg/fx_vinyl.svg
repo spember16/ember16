@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="57" height="57" viewBox="0 0 57 57">
+  <path d="M5 27 A20 20 0 1 0 45 27 A20 20 0 1 0 5 27 Z M23 27 A2 2 0 1 0 27 27 A2 2 0 1 0 23 27 Z " fill="{{fg}}" fill-opacity="0.58" fill-rule="evenodd"/>
+  <circle cx="25" cy="27" r="15.5" fill="none" stroke="{{fg}}" stroke-width="1.2"/>
+  <circle cx="25" cy="27" r="11.5" fill="none" stroke="{{fg}}" stroke-width="1.2"/>
+  <path d="M18.5 27 A6.5 6.5 0 1 0 31.5 27 A6.5 6.5 0 1 0 18.5 27 Z M23 27 A2 2 0 1 0 27 27 A2 2 0 1 0 23 27 Z " fill="{{fg}}" fill-rule="evenodd"/>
+  <path d="M37 49 L52 41.5 V45 L40 51 Z" fill="{{fg}}"/>
+  <path d="M30 51 L44 44.5 V47.5 L33 52.5 Z" fill="{{fg}}" fill-opacity="0.58"/>
+</svg>

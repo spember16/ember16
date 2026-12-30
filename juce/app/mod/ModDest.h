@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // [mod] Our 1.63 modulation destinations: one table of every target the track LFO (DEST 1 / DEST 2), the envelope
 // (ENV DEST) and aftertouch (AFTERTOUCH SETTING) can drive, with stock / 1.63 ids so saved projects keep their meaning.
 // Plain C++ (no JUCE): used by the audio thread (kind lookups) and the pages (names, list order). Read-only data.
@@ -9,16 +11,21 @@
 //   [wave] 43..48 WAVE POSITION SCAN (45 FRAME SIZE: reserved, never listed / routed) MORPH DETUNE TONE (ours, new)
 //   100*(slot+1) + off: FX1 / FX2 / FX3, off 0..55 stock effects, 56..61 REVERB, 62..67 TAPE ECHO, [merge] 68..94
 //   RING MOD / TREMOLO / AUTO PAN / AUTO WAH / LIMITER (fx/Mod.h)
+//   [lofidust] 97..99 LO-FI DUST / NOISE / TONE
 //   1000+ MIDI NOTE / CC1 / CC2 (MIDI tracks; not handled here, kept untouched)
 // Stock offsets per effect (LFO_FX_DEST_PLAN.md 1b; checked anchors: 125 = FX1 DELAY MIX RATIO, 327 = FX3 LO-FI
 // REDUCTION): CHORUS 0-4, FLANGER 5-10, 2BAND 11-16, MMF 17-21, DELAY 22-25, LO-FI 26-31, COMP 32-37, DIST 38-43,
 // PHASER 44-49, DUCKER 50-55 (one hidden). The parameter order inside an effect follows stock's LFO list strings
 // order inside every effect (only the two anchors above are confirmed), and which DUCKER offset is the hidden one
 // (we take 54).
+//   [airwindows] 3000..4151: loaded effects (fx/FxDef.h: 3000 + 36 * (uid - 1) + 12 * slot + k)
 //   [fxapps] 400..999: one-file effects (fx/FxDef.h: 400 + 36 * (uid - 1) + 12 * slot + k), names from their Def
 #pragma once
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
+#include <string>
+#include <vector>
 #include "../fx/FxDef.h"                                 // [fxapps]
 
 namespace mod
@@ -34,7 +41,8 @@ enum Kind : unsigned char
     KFx,          // FX1/FX2/FX3 parameter -> FX frame
     KGrain,       // GRAIN knob -> FX frame (the GRAIN agent reads its range)
     KMidi,        // MIDI track destinations (not ours)
-    KWave         // [wave] WAVE knob -> the ext frame (Voice.h renderWave); after KMidi so older kinds keep their numbers
+    KWave,        // [wave] WAVE knob -> the ext frame (Voice.h renderWave); after KMidi so older kinds keep their numbers
+    KInst         // [instruments] an INSTRUMENT engine parameter -> the ext frame (Engine::instPrePass); after KWave
 };
 
 enum Dest : int
@@ -45,7 +53,8 @@ enum Dest : int
     Prob = 33, Mute = 34, Decay = 35, Sustain = 36,
     GrainFirst = 37, GrainLast = 42,
     WaveFirst = 43, WaveFrameSize = 45, WaveLast = 48,           // [wave]
-    FxFirst = 100, FxLast = 397
+    InstFirst = 2000, InstCount = 70, InstLast = InstFirst + InstCount - 1,   // [instruments] 2000 + the engine param's position, 2064.. host VOICE params
+    FxFirst = 100, FxLast = 399                                // [lofidust] was 397
 };
 
 // FX effects in offset order (first offset, count) and their LFO-list display order (alphabetical, as stock lists
@@ -54,34 +63,35 @@ struct FxEffect { const char* name; const char* abbr; int first, count; const ch
 inline const FxEffect* fxEffects (int& n)
 {
     static const FxEffect e[] = {
-        { "2BAND EQ", "Eq", 11, 6, { "B1 Q", "B1 FREQUENCY", "B1 GAIN", "B2 Q", "B2 FREQUENCY", "B2 GAIN" },
-                                   { "1Q", "1Frq", "1Gn", "2Q", "2Frq", "2Gn" } },
-        { "CHORUS", "Cho", 0, 5, { "RATE", "WIDTH", "PHASE", "DELAY", "MIX RATIO" }, { "Rat", "Wid", "Phs", "Dly", "Mix" } },
-        { "COMPRESSOR", "Cmp", 32, 6, { "RATIO", "ATTACK", "RELEASE", "THRESHOLD", "OUTPUT GAIN", "MIX RATIO" },
-                                      { "Rto", "Atk", "Rel", "Thr", "Gn", "Mix" } },
-        { "DELAY", "Dly", 22, 4, { "TIME", "FEEDBACK", "HI CUT", "MIX RATIO" }, { "Tim", "Fb", "Cut", "Mix" } },
-        { "DISTORTION", "Dst", 38, 6, { "DRIVE", "LO FREQ", "HI FREQ", "DYNAMICS", "TONE", "MIX RATIO" },
-                                      { "Drv", "Lo", "Hi", "Dyn", "Ton", "Mix" } },
-        { "DUCKER", "Dck", 50, 6, { "ATTACK", "CURVE (ATTACK)", "RELEASE", "CURVE (RELEASE)", "", "DEPTH" },
-                                  { "Atk", "CvA", "Rel", "CvR", "", "Dep" } },
-        { "FLANGER", "Flg", 5, 6, { "RATE", "WIDTH", "PHASE", "DELAY", "FEEDBACK", "MIX RATIO" },
-                                  { "Rat", "Wid", "Phs", "Dly", "Fb", "Mix" } },
-        { "LO-FI", "Lfi", 26, 6, { "PREAMP", "REDUCTION", "BIT DEPTH", "CUTOFF", "RESONANCE", "MIX RATIO" },
-                                 { "Pre", "Red", "Bit", "Cut", "Res", "Mix" } },
-        { "MULTI MODE FILTER", "Flt", 17, 5, { "CUTOFF", "GAIN", "RESONANCE", "GLIDE", "MIX RATIO" },
-                                             { "Cut", "Gn", "Res", "Gld", "Mix" } },
-        { "PHASER", "Phs", 44, 6, { "RATE", "WIDTH", "PHASE", "FREQUENCY", "FEEDBACK", "MIX RATIO" },
-                                  { "Rat", "Wid", "Phs", "Frq", "Fb", "Mix" } },
-        { "REVERB", "Rvb", 56, 6, { "PRE DELAY", "ROOM SIZE", "DECAY", "DAMPING", "TONE", "MIX RATIO" },
-                                  { "Pre", "Siz", "Dcy", "Dmp", "Ton", "Mix" } },
-        { "TAPE ECHO", "Ech", 62, 6, { "TIME", "FEEDBACK", "TONE", "DRIVE", "FLUTTER", "MIX RATIO" },
-                                     { "Tim", "Fb", "Ton", "Drv", "Flt", "Mix" } },
+        { "2BAND EQ", "EQ", 11, 6, { "B1 Q", "B1 FREQUENCY", "B1 GAIN", "B2 Q", "B2 FREQUENCY", "B2 GAIN" },
+                                   { "B1Q", "B1F", "B1G", "B2Q", "B2F", "B2G" } },
+        { "CHORUS", "CHO", 0, 5, { "RATE", "WIDTH", "PHASE", "DELAY", "MIX RATIO" }, { "RATE", "WID", "PHS", "DLY", "MIX" } },
+        { "COMPRESSOR", "CMP", 32, 6, { "THRESHOLD", "RATIO", "ATTACK", "RELEASE", "OUTPUT GAIN", "MIX RATIO" },
+                                      { "THR", "RTIO", "ATK", "REL", "OUT", "MIX" } },
+        { "DELAY", "DLY", 22, 4, { "TIME", "FEEDBACK", "HI CUT", "MIX RATIO" }, { "TIME", "FB", "HCUT", "MIX" } },
+        { "DISTORTION", "DST", 38, 6, { "DRIVE", "TONE", "LO FREQ", "HI FREQ", "DYNAMICS", "MIX RATIO" },
+                                      { "DRV", "TONE", "LO", "HI", "DYN", "MIX" } },
+        { "DUCKER", "DCK", 50, 6, { "ATTACK", "CURVE (ATTACK)", "RELEASE", "CURVE (RELEASE)", "", "DEPTH" },
+                                  { "ATK", "ACV", "REL", "RCV", "", "DPTH" } },
+        { "FLANGER", "FLG", 5, 6, { "RATE", "WIDTH", "PHASE", "DELAY", "FEEDBACK", "MIX RATIO" },
+                                  { "RATE", "WID", "PHS", "DLY", "FB", "MIX" } },
+        { "LO-FI", "LFI", 26, 6, { "PREAMP", "REDUCTION", "BIT DEPTH", "CUTOFF", "RESONANCE", "MIX RATIO" },
+                                 { "PRE", "RED", "BITS", "CUT", "RES", "MIX" } },
+        { "LO-FI", "LFI", 97, 3, { "DUST", "NOISE", "TONE" }, { "DUST", "NOIS", "TONE" } },   // [lofidust] ours, same effect
+        { "MULTI MODE FILTER", "FLT", 17, 5, { "CUTOFF", "GAIN", "RESONANCE", "GLIDE", "MIX RATIO" },
+                                             { "CUT", "GAIN", "RES", "GLID", "MIX" } },
+        { "PHASER", "PHS", 44, 6, { "RATE", "WIDTH", "PHASE", "FREQUENCY", "FEEDBACK", "MIX RATIO" },
+                                  { "RATE", "WID", "PHS", "FRQ", "FB", "MIX" } },
+        { "REVERB", "RVB", 56, 6, { "PRE DELAY", "ROOM SIZE", "DECAY", "DAMPING", "TONE", "MIX RATIO" },
+                                  { "PRE", "SIZE", "DCAY", "DMP", "TONE", "MIX" } },
+        { "TAPE ECHO", "ECH", 62, 6, { "TIME", "FEEDBACK", "TONE", "DRIVE", "FLUTTER", "MIX RATIO" },
+                                     { "TIME", "FB", "TON", "DRV", "FLUT", "MIX" } },
         // [merge] ours (fx/Mod.h offsets 68..94)
-        { "RING MOD", "Rng", 68, 4, { "FREQUENCY", "DEPTH", "RATE", "MIX RATIO" }, { "Frq", "Dep", "Rat", "Mix" } },
-        { "TREMOLO", "Trm", 74, 4, { "RATE", "DEPTH", "SHAPE", "PHASE" }, { "Rat", "Dep", "Shp", "Phs" } },
-        { "AUTO PAN", "Pan", 80, 3, { "RATE", "DEPTH", "SHAPE" }, { "Rat", "Dep", "Shp" } },
-        { "AUTO WAH", "Wah", 86, 5, { "SENS", "FREQUENCY", "RANGE", "RESONANCE", "MIX RATIO" }, { "Sns", "Frq", "Rng", "Res", "Mix" } },
-        { "LIMITER", "Lim", 92, 3, { "GAIN", "CEILING", "RELEASE" }, { "Gn", "Ceil", "Rel" } },
+        { "RING MOD", "RM", 68, 4, { "FREQUENCY", "DEPTH", "RATE", "MIX RATIO" }, { "FRQ", "DPTH", "RATE", "MIX" } },
+        { "TREMOLO", "TRM", 74, 4, { "RATE", "DEPTH", "SHAPE", "PHASE" }, { "RATE", "DPTH", "SHPE", "PHS" } },
+        { "AUTO PAN", "APN", 80, 3, { "RATE", "DEPTH", "SHAPE" }, { "RATE", "DPTH", "SHPE" } },
+        { "AUTO WAH", "WAH", 86, 5, { "SENS", "FREQUENCY", "RANGE", "RESONANCE", "MIX RATIO" }, { "SNS", "FRQ", "RNG", "RES", "MIX" } },
+        { "LIMITER", "LIM", 92, 3, { "GAIN", "CEILING", "RELEASE" }, { "GAIN", "CEIL", "REL" } },
     };
     n = (int) (sizeof e / sizeof e[0]);
     return e;
@@ -129,27 +139,50 @@ inline Kind kindOf (int id)
     int s, e, p;
     if (fxResolve (id, s, e, p)) return KFx;
     { const fx::Def* d; if (fx::extDecode (id, d, s, p)) return KFx; }      // [fxapps]
+    if (fx::isExtDest (id)) return KNone;                      // [airwindows] a loaded effect that is not here
+    if (id >= InstFirst && id <= InstLast) return KInst;      // [instruments] (before KMidi: 1000+ is MIDI)
     if (id >= 1000) return KMidi;
     return KNone;
 }
 
-// Names: long (list / LFO page, stock style "FX1 > DELAY MIX RATIO") and short (7-character strip box, 1.63 style
-// "1DlyMix", "Pitch", "Prob"). Returns false for an unknown id.
+// Names: long (list / LFO page, stock style "FX1 > DELAY MIX RATIO") and short (the dock value box: 87 px at the dock
+// value font, VALUE_SIZE 21 / VALUE_XSCALE 80). [uxleft] Short-name rule (user 2026-12-20: "1CHORAT" is cryptic), all
+// CAPS (UI_STYLE 3):
+//   * FX: "<EFFECT><SLOT> <PARAM>": the effect's 2-3 letter code with the FX slot number (as "FX1"), a space, the
+//     parameter as a word of up to 4 letters (the whole word when it has 4 or fewer, else a plain abbreviation), its
+//     3-letter form only where the 4-letter one would not fit the box; one word = one abbreviation everywhere
+//     (PHASE = PHS, FREQUENCY = FRQ, EQ bands B1F / B1G / B1Q), except TAPE ECHO TONE = TON (ECH3 TONE is 88 px) and
+//     CHANNEL EQ's compound names (LO / MID / HI FREQ = LFQ / MFQ / HFQ, LO / HI CUT = LCT / HCT):
+//     "CHO1 RATE", "DLY2 MIX", "RVB3 DCAY", "EQ1 B1F". One-file effects the same from their abbr / pabbr.
+//   * the rest: the word in full ("PITCH", "VOLUME", "RELEASE"), a group's word after a 2-3 letter group code
+//     ("GRN SIZE", "WAV SCAN", "LP START"); MIDI CC slots "CC1 P3".
+// tools/modnames_test.sh checks every listed destination: CAPS, unique, and inside the 87 px box.
+// Returns false for an unknown id.
+// [instruments] INSTRUMENT parameters as destinations 2000 + index: the app tells the lists and names which engine
+// parameters the SELECTED track has (count = 0: not an INSTRUMENT track; names: "<ENGINE> > <PARAM>" / the short name)
+struct InstHook
+{
+    int (*count) (void* ctx) = nullptr;                                   // parameters (index 0..count-1)
+    bool (*modulatable) (void* ctx, int i) = nullptr;
+    bool (*names) (void* ctx, int i, char* longName, int ln, char* shortName, int sn) = nullptr;
+    void* ctx = nullptr;
+};
+inline InstHook& instHook() { static InstHook h; return h; }
 inline bool destNames (int id, char* longName, int ln, char* shortName, int sn)
 {
     static const struct { int id; const char* l; const char* s; } fixed[] = {
         { None, "NONE", "NONE" },   // [uipolish] stock: NONE in caps (LFO DESTINATION)
-        { Pitch, "PLAYBACK > PITCH", "Pitch" }, { Start, "PLAYBACK > START", "Start" },
-        { LoopStart, "PLAYBACK > LOOP START", "LpStart" }, { Length, "PLAYBACK > LENGTH", "Length" },
-        { Velocity, "AMP ENVELOPE > VELOCITY", "Veloc" }, { Attack, "AMP ENVELOPE > ATTACK", "Attack" },
-        { Hold, "AMP ENVELOPE > HOLD", "Hold" }, { Release, "AMP ENVELOPE > RELEASE", "Release" },
-        { Volume, "MIXER > VOLUME", "Volume" }, { Pan, "MIXER > PAN", "Pan" }, { Send, "MIXER > SEND AMOUNT", "Send" },
-        { Prob, "TRIG > PROBABILITY", "Prob" }, { Mute, "TRIG > MUTE", "Mute" },
-        { Decay, "AMP ENVELOPE > DECAY", "Decay" }, { Sustain, "AMP ENVELOPE > SUSTAIN", "Sustain" },
-        { 37, "GRAIN > JITTER", "GrJitr" }, { 38, "GRAIN > SPEED", "GrSpd" }, { 39, "GRAIN > SIZE", "GrSize" },
-        { 40, "GRAIN > DENSITY", "GrDens" }, { 41, "GRAIN > SPRAY", "GrSpry" }, { 42, "GRAIN > SPREAD", "GrSprd" },
-        { 43, "WAVE > POSITION", "WvPos" }, { 44, "WAVE > SCAN", "WvScan" }, { 46, "WAVE > MORPH", "WvMrph" },   // [wave]
-        { 47, "WAVE > DETUNE", "WvDtn" }, { 48, "WAVE > TONE", "WvTone" },
+        { Pitch, "PLAYBACK > PITCH", "PITCH" }, { Start, "PLAYBACK > START", "START" },
+        { LoopStart, "PLAYBACK > LOOP START", "LP START" }, { Length, "PLAYBACK > LENGTH", "LENGTH" },
+        { Velocity, "AMP ENVELOPE > VELOCITY", "VELOCITY" }, { Attack, "AMP ENVELOPE > ATTACK", "ATTACK" },
+        { Hold, "AMP ENVELOPE > HOLD", "HOLD" }, { Release, "AMP ENVELOPE > RELEASE", "RELEASE" },
+        { Volume, "MIXER > VOLUME", "VOLUME" }, { Pan, "MIXER > PAN", "PAN" }, { Send, "MIXER > SEND AMOUNT", "SEND" },
+        { Prob, "TRIG > PROBABILITY", "PROB" }, { Mute, "TRIG > MUTE", "MUTE" },
+        { Decay, "AMP ENVELOPE > DECAY", "DECAY" }, { Sustain, "AMP ENVELOPE > SUSTAIN", "SUSTAIN" },
+        { 37, "GRAIN > JITTER", "GRN JITTER" }, { 38, "GRAIN > SPEED", "GRN SPEED" }, { 39, "GRAIN > SIZE", "GRN SIZE" },
+        { 40, "GRAIN > DENSITY", "GRN DENS" }, { 41, "GRAIN > SPRAY", "GRN SPRAY" }, { 42, "GRAIN > SPREAD", "GRN SPRD" },
+        { 43, "WAVE > POSITION", "WAV POS" }, { 44, "WAVE > SCAN", "WAV SCAN" }, { 46, "WAVE > MORPH", "WAV MRPH" },   // [wave]
+        { 47, "WAVE > DETUNE", "WAV DTUN" }, { 48, "WAVE > TONE", "WAV TONE" },
     };
     for (const auto& f : fixed)
         if (f.id == id) { std::snprintf (longName, (size_t) ln, "%s", f.l); std::snprintf (shortName, (size_t) sn, "%s", f.s); return true; }
@@ -158,28 +191,37 @@ inline bool destNames (int id, char* longName, int ln, char* shortName, int sn)
     {
         int n = 0; const FxEffect* fx = fxEffects (n);
         std::snprintf (longName, (size_t) ln, "FX%d > %s %s", s + 1, fx[e].name, fx[e].params[p]);
-        std::snprintf (shortName, (size_t) sn, "%d%s%s", s + 1, fx[e].abbr, fx[e].pabbr[p]);
+        std::snprintf (shortName, (size_t) sn, "%s%d %s", fx[e].abbr, s + 1, fx[e].pabbr[p]);   // [uxleft] "CHO1 RATE"
         return true;
     }
     if (const fx::Def* d = nullptr; fx::extDecode (id, d, s, p))            // [fxapps] one-file effect
     {
         const auto* ty = d->type;
-        char pa[4] {}, ea[4] {};
-        auto shortOf = [] (char* o, const char* given, const char* name)   // given, else letters of the name
+        char pa[5] {}, ea[4] {};
+        auto shortOf = [] (char* o, int cap, const char* given, const char* name)   // given, else letters of the name; CAPS
         {
             int n = 0;
-            if (given != nullptr) { for (; given[n] && n < 3; ++n) o[n] = given[n]; o[n] = 0; return; }
-            for (const char* c = name; *c && n < 3; ++c) if (*c != ' ' && *c != '-') { o[n] = n == 0 ? *c : (char) (*c | 0x20); ++n; }
+            const char* from = given != nullptr ? given : name;
+            for (const char* c = from; *c && n < cap; ++c)
+                if (given != nullptr || (*c != ' ' && *c != '-')) { o[n++] = (*c >= 'a' && *c <= 'z') ? (char) (*c - 32) : *c; }
             o[n] = 0;
         };
-        shortOf (ea, d->abbr, ty->displayName);
-        shortOf (pa, d->pabbr[p], ty->params[p].name);
+        shortOf (ea, 3, d->abbr, ty->displayName);
+        shortOf (pa, 4, d->pabbr[p], ty->params[p].name);
         std::snprintf (longName, (size_t) ln, "FX%d > %s %s", s + 1, d->listName != nullptr ? d->listName : ty->displayName, ty->params[p].name);
-        std::snprintf (shortName, (size_t) sn, "%d%s%s", s + 1, ea, pa);
+        std::snprintf (shortName, (size_t) sn, "%s%d %s", ea, s + 1, pa);                    // [uxleft] "CEQ2 MID"
         return true;
     }
+    if (id >= InstFirst && id <= InstLast && instHook().names != nullptr)    // [instruments] the selected track's engine
+        if (instHook().names (instHook().ctx, id - InstFirst, longName, ln, shortName, sn)) return true;
+    if (fx::isExtDest (id) && id >= fx::kLoadDestFirst)                        // [airwindows] its folder is not here
+    {
+        std::snprintf (longName, (size_t) ln, "FX%d > MISSING EFFECT", (id - fx::kLoadDestFirst) % 36 / 12 + 1);
+        std::snprintf (shortName, (size_t) sn, "MISSING");
+        return false;
+    }
     std::snprintf (longName, (size_t) ln, "ID %d", id);
-    std::snprintf (shortName, (size_t) sn, "ID%d", id);
+    std::snprintf (shortName, (size_t) sn, "ID %d", id);
     return false;
 }
 
@@ -190,7 +232,7 @@ inline bool midiSlotNames (int id, char* longName, int ln, char* shortName, int 
     if (j < 0) return false;
     // stock's list rows "PARAMETER 1" .. "PARAMETER 6" under MIDI CC1 / MIDI CC2
     std::snprintf (longName, (size_t) ln, "MIDI CC%d > PARAMETER %d", midiSlotPage (j), midiSlotParam (j) + 1);
-    std::snprintf (shortName, (size_t) sn, "CC%dP%d", midiSlotPage (j), midiSlotParam (j) + 1);
+    std::snprintf (shortName, (size_t) sn, "CC%d P%d", midiSlotPage (j), midiSlotParam (j) + 1);   // [uxleft] "CC1 P3"
     return true;
 }
 
@@ -217,9 +259,13 @@ inline int destList (int which, int* ids, int cap)
     {
         for (int i = 0; i < ne; ++i)
             for (int k = 0; k < fx[i].count; ++k)
-                if (fx[i].params[k][0] && ! ((hide & HideExtraFx) && fx[i].first >= 56)) add (100 * (slot + 1) + fx[i].first + k);
+                if (fx[i].params[k][0] && ! ((hide & HideExtraFx) && fx[i].first >= 56 && fx[i].first != 97)) add (100 * (slot + 1) + fx[i].first + k);
         for (const ::fx::Def* d : ::fx::defs())                              // [fxapps] one-file effects, by uid
             if (d->uid > 0 && ! (hide & HideExtraFx))
+                for (int k = 0; k < d->type->numParams; ++k)
+                    if (d->modulates (k)) add (::fx::extDest (d->uid, slot, k));
+        for (const ::fx::Def* d : ::fx::loaded())                            // [airwindows] loaded effects (ids 3000..)
+            if (! (hide & HideExtraFx))
                 for (int k = 0; k < d->type->numParams; ++k)
                     if (d->modulates (k)) add (::fx::extDest (d->uid, slot, k));
     }
@@ -234,9 +280,36 @@ inline int destList (int which, int* ids, int cap)
         for (int g = GrainFirst; g <= GrainLast; ++g) add (g);
         for (int w = WaveFirst; w <= WaveLast; ++w) if (w != WaveFrameSize) add (w);   // [wave]
     }
+    if (which != 3 && instHook().count != nullptr)                             // [instruments] the INSTRUMENT's parameters
+        for (int i = 0, k = instHook().count (instHook().ctx); i < k && i < InstCount; ++i)
+            if (instHook().modulatable == nullptr || instHook().modulatable (instHook().ctx, i)) add (InstFirst + i);
     return n;
 }
 constexpr int kMaxDests = 1024;                       // [fxapps] 280 stock/1.63 + up to 16 one-file effects x 36
+
+// [modsize] every short name any destination list (0..3) shows, plus "-" (the MOD page's empty row): the set a
+// destination box draws at ONE size (Push: Canvas::listPx over it; user 2026-12-20 "the name size changes from name
+// to name"). Built once on first use (after Main set listHide()); a synth guide's parameter name is free text and
+// not in it (cut with "..." at the set's size). UI thread.
+inline const std::vector<std::string>& shortNameSet()
+{
+    static const std::vector<std::string> set = [] {
+        std::vector<std::string> v { "-" };
+        static int ids[kMaxDests];
+        for (int which = 0; which <= 3; ++which)
+        {
+            const int n = destList (which, ids, kMaxDests);
+            for (int i = 0; i < n; ++i)
+            {
+                char l[96], sh[32];
+                if (! midiSlotNames (ids[i], l, sizeof l, sh, sizeof sh)) destNames (ids[i], l, sizeof l, sh, sizeof sh);
+                if (std::find (v.begin(), v.end(), sh) == v.end()) v.push_back (sh);
+            }
+        }
+        return v;
+    }();
+    return set;
+}
 
 // Stock LFO DEPTH -> amount: pct = round(d*100/63) for d >= 0, round(d*100/64) below; amount = pct / 100
 inline float depthAmount (int d)

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // [midifx] TRACK MENU > MIDI FX1 / FX2 / FX3 (MIDI / AS-1 tracks; user 2026-11-30): PageId::TmMfx1..3 = the hub with the
 // row focused + the slot's six knobs in the dock, PageId::MfxFull1..3 = the full page (the FX page's look: icon + name,
 // six knobs, SELECT FX) with the MIDI FX picker as a popup on it. Drawing: src/fxpage.c (fxpage_walk / fxpicker_walk,
@@ -8,6 +10,7 @@
 //     layer = fine steps. A knob the effect does not use in its current mode is blank (e.g. GATE FIXED in SCALE mode).
 //   - no step locks / modulation destinations yet (docs/MIDI_FX.md "Not yet").
 #pragma once
+#include "PushListKit.h"           // [push2flow] the Push list browser
 #include "../Page.h"
 #include "../Log.h"
 #include "TrackShared.h"
@@ -26,7 +29,7 @@ public:
     MidiFxPage (AppContext& c, int slot_, bool full_) : Page (c), slot (slot_), full (full_)
     {
         std::vector<fx::IconFn> fns;
-        for (int i = 0; i < mfx::Registry::get().n; ++i) fns.push_back (mfx::Registry::get().defs[i]->icon);
+        for (int i = 0; i < mfx::Registry::get().n; ++i) if (const auto* d = mfx::Registry::get().defs[i]; d->icon != nullptr && fxicon_mfx (d->uid) < 0) fns.push_back (d->icon);
         fx::warmIcons (std::move (fns));
     }
     const char* title() const override
@@ -41,7 +44,8 @@ public:
         if (app.tm.home == nullptr) trackmenu_model_default (&app.tm, &app.model);
         app.tm.title_pic = nullptr;
         tracks::refreshTrackMenu (app);
-        if (app.tm.kind < 2 || ! feat::on (feat::MidiFx)) { app.go (PageId::TrackMenu); return; }   // MIDI / AS-1 only (user scope), as MidiPage; [package]
+        if ((app.tm.kind < 2 && ! plugT()) || ! feat::on (feat::MidiFx)) { app.go (PageId::TrackMenu); return; }   // MIDI / AS-1 only (user scope), as MidiPage; [package]
+        if (plugT() && ! full) { app.go (fullPage()); return; }             // [plugnotes] a PLUGIN track: the full page (PLUGIN > NOTES)
         app.tm.focus = trackmenu_mfx_focus (slot);
         lastTrack = app.model.selected;
         picking = false;
@@ -49,14 +53,51 @@ public:
         refresh();
     }
     void leave() override { picking = false; pop.kind = POP_NONE; popParam = -1; }
+    // [push2flow] the Push list browser: a box's drop-down, else the MIDI FX picker; Add Device = SELECT FX
+    bool pushList (PushList& l) override
+    {
+        if (pop.kind != POP_NONE) return false;
+        if (popParam >= 0) return pushlist::fromPop (vm, l);
+        if (! picking) return false;
+        pushlist::fromGrid (pm, "SELECT MIDI FX", l);
+        return true;
+    }
+    void pushListRow (int i, char* out, int n, bool& ok) override { if (popParam >= 0) pushlist::popRow (vm, i, out, n, ok); else pushlist::gridRow (pm, i, out, n, ok); }
+    void pushListMove (int i) override { if (popParam >= 0) pushlist::popMove (vm, i); else if (picking) pushlist::gridMove (pm, i); repaintAll(); }
+    void pushListChoose() override { if (popParam >= 0) commitList(); else if (picking) pickTile (pushlist::gridCursor (pm)); }
+    bool pushOpenPicker() override { if (! full) return false; if (! picking) openPicker(); return true; }
+    const char* pushName() override { return vm.name != nullptr ? vm.name : ""; }   // [pushlook2]
+    // [pushctl] the full page's buttons on Push's upper row; the FREEZE popup's two buttons while it is up
+    bool pushControls (PushControl (&c)[kPushControls], const char** notice) override
+    {
+        if (! full || app.project == nullptr) return false;
+        if (pop.kind != POP_NONE)
+        {
+            for (int i = 0; i < 2; ++i) if (pop.buttons[i] != nullptr) pushctl::put (c[i], 100 + i, pop.buttons[i]);
+            if (notice != nullptr) *notice = pop.lines[0] != nullptr ? pop.lines[0] : pop.title;
+            return true;
+        }
+        pushctl::fromFx (vm, c);
+        if (feat::on (feat::Freeze)) { pushctl::put (c[6], pushctl::kFreeze, "FREEZE"); c[6].dim = vm.freeze_dim != 0; }
+        return true;
+    }
+    void pushControl (int id) override
+    {
+        if (! full || app.project == nullptr || picking || popParam >= 0) return;
+        if (pop.kind != POP_NONE) { if (id == 100 || id == 101) popButton (id - 100); return; }
+        if (id == pushctl::kSelectFx) openPicker();
+        else if (id == pushctl::kFreeze) freeze (app.held ("shift"));
+        else if (const int h = id - pushctl::kBox - FXHIT_L0; h >= 0 && h < vm.n_list) openList (vm.list[h].param);
+    }
+    void treeEdited() override { if (picking || vm.pop_open || pop.kind != POP_NONE) return; tracks::refreshTrackMenu (app); refresh(); repaintAll(); }   // [pushpage]
     void tick() override
     {
         const bool sh = app.held ("shift");
-        if (app.model.selected != lastTrack || app.tm.kind < 2)
+        if (app.model.selected != lastTrack || (app.tm.kind < 2 && ! plugT()))
         {
             lastTrack = app.model.selected; tracks::refreshTrackMenu (app);
             popParam = -1;                                                  // [uipolish] a drop-down never commits into another track
-            if (app.tm.kind < 2) { picking = false; app.go (PageId::TrackMenu); return; }   // not a MIDI / AS-1 track (any more)
+            if (app.tm.kind < 2 && ! plugT()) { picking = false; app.go (PageId::TrackMenu); return; }   // not a MIDI / AS-1 / PLUGIN track (any more)
             refresh(); repaintAll(); return;
         }
         if (sh != shift) { shift = sh; refresh(); repaintBody(); }
@@ -208,7 +249,8 @@ private:
     char cap[mfx::kMaxUid + 1][24] {};
 
     int track() const { return app.model.selected; }
-    PageId dockPage() const { return slot == 0 ? PageId::TmMfx1 : slot == 1 ? PageId::TmMfx2 : PageId::TmMfx3; }
+    bool plugT() const { return app.tm.plugin_track != 0; }               // [plugnotes] PLUGIN tracks: full page only, back = PLUGIN
+    PageId dockPage() const { return plugT() ? PageId::Plugin : slot == 0 ? PageId::TmMfx1 : slot == 1 ? PageId::TmMfx2 : PageId::TmMfx3; }
     PageId fullPage() const { return slot == 0 ? PageId::MfxFull1 : slot == 1 ? PageId::MfxFull2 : PageId::MfxFull3; }
     void repaintBody() { repaint (full ? juce::Rectangle<int> { 0, 108, SCREEN_W, SCREEN_H - 108 } : juce::Rectangle<int> { 0, 108, SCREEN_W, SCREEN_H - 108 }); }   // [uipolish] + the header's SHIFT marker
     // [uipolish] C3: a param picked from a list of words (GATE / SHIFT / ARP MODE, LATCH, RATCHET SPAN / RAMP, SWING
@@ -320,9 +362,9 @@ private:
         // only while this pattern plays dry (frozen); SHIFT + the hub row turns it on again (manual)
         if (app.seq != nullptr && app.seq->patternMfxOff (track())) vm.info[0] = "MIDI FX OFF FOR THIS PATTERN";   // [freeze]
         vm.freeze_btn = full && feat::on (feat::Freeze) ? "FREEZE TO PATTERN" : nullptr;   // [package]                 // [freeze]
-        vm.freeze_dim = anyFx() ? 0 : 1;                                      // [uipolish] A16: nothing to freeze
+        vm.freeze_dim = anyFx() && app.tm.kind >= 2 ? 0 : 1;                                      // [uipolish] A16: nothing to freeze
         vm.fx_index = d != nullptr ? -1 : 0;                                  // [uipolish] A16: NONE = stock's NONE icon
-        vm.own_icon = d != nullptr && d->icon != nullptr ? fx::rasterIcon (d->icon) : nullptr;
+        vm.own_icon = picture (d, false);
         nameBuf = d != nullptr ? d->name : "NONE";
         vm.name = nameBuf.toRawUTF8();
         vm.shift_layer = hasLayer (d) ? (layer (d) ? 2 : 1) : 0;
@@ -376,6 +418,13 @@ private:
         logLine (juce::String (title()) + " track " + juce::String (track() + 1) + " " + p.name + " " + juce::String (b));
         return true;
     }
+    // [fxicons3] an effect's 57 px icon: src/fxicons.h by uid, else its code-drawn one; lit = the current tile
+    static const image_t* picture (const mfx::Def* d, bool lit)
+    {
+        if (d == nullptr) return nullptr;
+        if (const int ic = fxicon_mfx (d->uid); ic >= 0) return fxicon_picture (ic, 57, lit ? 1 : 0);
+        return d->icon != nullptr ? fx::rasterIcon (d->icon, lit) : nullptr;
+    }
     void openPicker()
     {
         const auto* cur = mfxtree::type (mfxui::track (app, track()), slot);
@@ -387,7 +436,7 @@ private:
         {
             std::snprintf (cap[i], sizeof cap[i], "%s", reg.defs[i]->name);
             pm.caption[pm.n] = cap[i]; pm.code[pm.n] = -1;
-            pm.own_icon[pm.n] = reg.defs[i]->icon != nullptr ? fx::rasterIcon (reg.defs[i]->icon) : nullptr;
+            pm.own_icon[pm.n] = picture (reg.defs[i], reg.defs[i] == cur);
             pm.ours[pm.n] = 0;
             if (reg.defs[i] == cur) pm.current = pm.n;
             ++pm.n;
@@ -404,8 +453,12 @@ private:
         const int i = fxpicker_hit (&pm, x, y);
         if (i == FXPICK_PREV || i == FXPICK_NEXT) { pm.page = juce::jlimit (0, fxpicker_pages (&pm) - 1, pm.page + (i == FXPICK_NEXT ? 1 : -1)); repaintAll(); return true; }
         if (i == -1) return true;
+        return pickTile (i);
+    }
+    bool pickTile (int i)                                           // [push2flow] a tap on tile i (also Push's pick)
+    {
         picking = false;
-        if (i >= 0 && i < pm.n && app.tm.kind >= 2)
+        if (i >= 0 && i < pm.n && mfxui::notesTrack (app))              // [testerfix] PLUGIN tracks too (was kind >= 2 only)
         {
             const mfx::Def* d = i == 0 ? nullptr : mfx::Registry::get().defs[i - 1];
             auto td = mfxui::track (app, track());

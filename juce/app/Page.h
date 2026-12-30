@@ -1,7 +1,10 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // A screen of the app (HOME, UTILITY, ...). The shell owns all pages, shows one at a time and routes input to it.
 // Global controls the shell handles first: PLAY / STOP, the gear (UTILITY), HOME; pads play their tracks unless the
 // page claims them (wantsPads). Everything else goes to the current page. All calls are on the UI thread.
 #pragma once
+#include "push/PushPicData.h"      // [pushlook2] push::FxPic
 #include "AppContext.h"
 #include "JuceRenderer.h"
 #include "Focus.h"                                    // [bigknob]
@@ -49,11 +52,20 @@ public:
     }
     virtual void listScroll (int dy) { (void) dy; }                                // [touch2] finger moved dy px (List)
     virtual void tick() {}                                      // every 5 ms while shown
+    // [pushpage] the project was changed elsewhere (the other of SP-16 / Push): show it. The page keeps its place (popup, scroll)
+    virtual void treeEdited() { midiEdited(); repaintAll(); }
     virtual void midiEdited() {}                                // [midiincc] MIDI IN CC changed track values: re-read them
     virtual bool wantsPads() const { return false; }            // true: pads go to pad() instead of playing tracks
+    // [push2nav] the Push navigator's level of a page whose PageId does not tell it (PLAYBACK full page, AMP graph): 1 =
+    // a full page shown inside a dock page
+    virtual int navDepth() const { return 0; }
     virtual bool modal() const { return false; }                // [system] true: the shell's header icons are off
     virtual bool popupOpen() const { return modal(); }          // [integrate] a popup dims the page: no KEY status item
     virtual void pad (int index, float velocity) { (void) index; (void) velocity; }
+    // [restracks] a picker on the page takes the pads in EVERY pad mode (pad() toggles, nothing plays); a pad-mode button
+    // ends it (padsPickEnd), so the pads then do what that button says. AppContext::pickLamps tells PadModes
+    virtual bool padsPick() const { return false; }
+    virtual void padsPickEnd() {}
     virtual void padUp (int index) { (void) index; }            // [chords] a pad the page took (pad()) went up
     virtual void syncIconChanged() {}                           // the status bar's sync icon changed
     // [motionrec] dock cell 0..5 -> the track and motion destination it shows (SHIFT + tap = CLEAR that lane); false = none
@@ -64,6 +76,28 @@ public:
     // [bigknob] the selector focus walk (Focus.h): fill l and return true while the selector has no other meaning here
     // (no popup, no value / list it edits); focusMoved = the page draws its own focus (l.pageDraws) and moves it to id;
     // focusPush = stock's push on id (false: the Shell taps the item's centre)
+    // [push2flow] the Push list browser (push/PushList.h): the list / drop-down / picker open on this page now, read and
+    // driven by Push. pushList: false = none open (else its title, rows, cursor). pushListRow: row i's text, pickable =
+    // not a header / disabled row. pushListMove: the cursor to row i, drawn on the SP-16 as by the big knob (scrolls,
+    // pages). pushListChoose / pushListCancel: what the selector push / BACK do on that list (default: exactly those
+    // calls on this page). pushOpenPicker: Add Device on this page = its SELECT FX / SELECT PLUGIN FX (true = opened).
+    struct PushList { const char* title = ""; int n = 0, cursor = 0; };
+    virtual bool pushList (PushList& l) { (void) l; return false; }
+    virtual void pushListRow (int i, char* out, int n, bool& pickable) { (void) i; if (n > 0) out[0] = 0; pickable = false; }
+    virtual void pushListMove (int i) { (void) i; }
+    virtual void pushListChoose() { button ("selector", true); button ("selector", false); }
+    virtual void pushListCancel() { button ("back", true); button ("back", false); }
+    virtual bool pushOpenPicker() { return false; }
+    // [pushctl] the page's own touch buttons for Push's 8 upper display buttons: c[slot] = its name, what a list shows now,
+    // a toggle's state; id = the page's (0 = an empty slot). Returns false = none (Push keeps its blocks there).
+    // pushControl (id) = that button touched (SHIFT held counts, as on the screen). notice = a popup's question
+    struct PushControl { char name[16] {}, value[16] {}; int id = 0; bool lit = false, list = false, dim = false; };
+    static constexpr int kPushControls = 8;
+    virtual bool pushControls (PushControl (&c)[kPushControls], const char** notice) { (void) c; (void) notice; return false; }
+    virtual void pushControl (int id) { (void) id; }
+    // [pushlook2] the effect shown, as a picture for Push's screen and by name (false = this page has none)
+    virtual bool pushPicture (push::FxPic& p) { (void) p; return false; }
+    virtual const char* pushName() { return ""; }
     virtual bool focusList (focus::List& l) { (void) l; return false; }
     virtual void focusMoved (int id) { (void) id; }
     virtual bool focusPush (int id) { (void) id; return false; }

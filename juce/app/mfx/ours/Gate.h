@@ -1,10 +1,11 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // [midifx] GATE: note length scale (10 % .. 400 %) or a fixed length (note values). uid 1.
 // A held note (pad / MIDI in, length unknown until its release): SCALE above 100 % delays the release by the extra
 // share of the time it was held; below 100 % a held note is left as played (its end is not known in advance).
 // FIXED gives a held note the fixed length and swallows its release.
 #pragma once
 #include "../Core.h"
-#include "../../fx/IconShapes.h"
 
 namespace mfx { namespace gatefx {
 enum { Length, Mode, Fixed, kParams };
@@ -61,14 +62,6 @@ inline void format (char* o, int k, int v, const int32_t*)
     else if (k == Mode) std::snprintf (o, 16, "%s", kModes[v ? 1 : 0]);
     else std::snprintf (o, 16, "%s", kFixed[v < 0 ? 0 : v > 9 ? 9 : v]);
 }
-inline int icon (float x, float y)
-{   // [uipolish] a note bar and the arrow it is stretched by; filled, inside stock's 42 x 37 icon box (x 7.5 .. 49.5, y 10 .. 47)
-    using namespace fx::icon;
-    if (rbox (x, y, 8.0f, 17.0f, 33.0f, 40.0f, 3.0f)) return 1;
-    if (box (x, y, 35.0f, 27.0f, 43.0f, 30.0f)) return 2;
-    if (tri (x, y, 42.0f, 20.0f, 49.5f, 28.5f, 42.0f, 37.0f)) return 2;
-    return 0;
-}
 inline const Def& def()
 {
     static const Def d = []
@@ -80,7 +73,7 @@ inline const Def& def()
         x.params[Mode] = { "MODE", 0, 1, 0, kModes };
         x.params[Fixed] = { "FIXED", 0, 9, 3, kFixed };
         x.stateBytes = (int) sizeof (State);
-        x.init = init; x.process = process; x.stop = stop; x.format = format; x.icon = icon; x.shown = shown;
+        x.init = init; x.process = process; x.stop = stop; x.format = format; x.shown = shown;
         x.summary = [] (char* o, const int32_t* v) { if (v[Mode]) std::snprintf (o, 16, "%s", kFixed[v[Fixed] < 0 ? 0 : v[Fixed] > 9 ? 9 : v[Fixed]]); else std::snprintf (o, 16, "%d%%", (int) v[Length]); };
         return x;
     }();

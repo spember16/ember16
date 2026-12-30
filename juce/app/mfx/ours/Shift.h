@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // [midifx] SHIFT: moves notes in time by up to one step either way, in ticks (24 a step = 96 PPQ, follows the tempo)
 // or ms (capped at one step at the current tempo). uid 3.
 //   later (+): every note (sequencer, pads, MIDI in) waits in the slot's queue; its release moves with it.
@@ -7,7 +9,6 @@
 //     dropped (as a negative OFFSET on step 1: the next pass plays it).
 #pragma once
 #include "../Core.h"
-#include "../../fx/IconShapes.h"
 
 namespace mfx { namespace shiftfx {
 constexpr int kUid = 3;
@@ -38,14 +39,6 @@ inline void format (char* o, int k, int v, const int32_t*)
     else if (k == Ticks) std::snprintf (o, 16, "%+d", v);
     else std::snprintf (o, 16, "%+dms", v);
 }
-inline int icon (float x, float y)
-{   // [uipolish] a note bar and an arrow both ways; filled, inside stock's 42 x 37 icon box (x 7.5 .. 49.5, y 10 .. 47)
-    using namespace fx::icon;
-    if (rbox (x, y, 17.0f, 11.0f, 40.0f, 27.0f, 3.0f)) return 1;
-    if (box (x, y, 13.0f, 36.0f, 44.0f, 39.0f)) return 2;
-    if (tri (x, y, 7.5f, 37.5f, 15.0f, 30.5f, 15.0f, 44.5f) || tri (x, y, 49.5f, 37.5f, 42.0f, 30.5f, 42.0f, 44.5f)) return 2;
-    return 0;
-}
 inline const Def& def()
 {
     static const Def d = []
@@ -56,7 +49,7 @@ inline const Def& def()
         x.params[Mode] = { "MODE", 0, 1, 0, kModes };
         x.params[Ticks] = { "TICKS", -24, 24, 0, nullptr };
         x.params[Ms] = { "TIME", -250, 250, 0, nullptr };
-        x.process = process; x.format = format; x.icon = icon; x.shown = shown;
+        x.process = process; x.format = format; x.shown = shown;
         x.summary = [] (char* o, const int32_t* v) { if (v[Mode]) std::snprintf (o, 16, "%+dms", (int) v[Ms]); else std::snprintf (o, 16, "%+d", (int) v[Ticks]); };
         return x;
     }();

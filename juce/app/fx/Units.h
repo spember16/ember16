@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // [uipolish] Value text house style (docs/UI_STYLE.md section 3, UI sweep C2) for the texts our code formats (our
 // effects' Def::format, the MIDI FX's Def::format / value lists): a space between a number and its unit ("250 ms",
 // "1.0 kHz", "-6.0 dB", "3.5 oct"; "%" stays attached: "100%"), and a sign only on a non-zero value ("0", "0.0 dB",

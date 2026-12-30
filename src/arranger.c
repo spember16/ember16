@@ -1,6 +1,10 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+/* Copyright (C) 2026 the EMBER16 authors */
 /* [song] ARRANGER drawing (stock 1.60 look; geometry LS_L_270_1, see arranger.h). Our own code. */
 #include <stdio.h>
 #include <string.h>
+#define PM_BASE 64                                           /* [optui] partmemo.h: the numbers of this file's questions */
+#include "partmemo.h"
 #include "sp16.h"
 #include "arranger.h"
 #include "trackmenu.h"
@@ -41,17 +45,17 @@ static void text(emit_fn emit, void *ectx, const char *s, int x, int y, int w, i
 static void decide(void *ctx, const char *path, const part_t *p, choice_t *ch)
 {
     arranger_model_t *m = ctx;
-    const int in_bar = strstr(path, "/ref_1_L_100/") != NULL, in_head = strstr(path, "/ref_1_L_110_1/") != NULL;
+    const int in_bar = PM_HAS(path, "/ref_1_L_100/"), in_head = PM_HAS(path, "/ref_1_L_110_1/");
     if (!in_bar && !in_head) {
         if (p->kind == P_REF && (!strcmp(p->pic, "100") || !strcmp(p->pic, "110_1"))) return;
-        if (strstr(p->key, "p1001_master") || strstr(p->key, "p1002_masterdiv")) return;   /* MASTER meter scale */
+        if (PM_HAS(p->key, "p1001_master") || PM_HAS(p->key, "p1002_masterdiv")) return;   /* MASTER meter scale */
         if (p->kind == P_DS && (p->color == 4 || p->color == 11 || p->color == 12)) return;
         ch->show = 0;
         return;
     }
     home_decide(m->home, path, p, ch);
-    if (in_bar && strstr(p->key, "f_1_p0051_titlejoint")) ch->show = 1;
-    if (in_head && strstr(p->key, "songicon")) ch->state = "on";
+    if (in_bar && PM_HAS(p->key, "f_1_p0051_titlejoint")) ch->show = 1;
+    if (in_head && PM_HAS(p->key, "songicon")) ch->state = "on";
     if (in_head && !strcmp(p->key, "bt_4_p0016_trsptbtn")) ch->state = "2slc";
 }
 
@@ -142,3 +146,4 @@ void arranger_walk(arranger_model_t *m, emit_fn emit, void *ectx)
     }
     trackmenu_walk_dock(m->knob, NULL, emit, ectx);
 }
+PM_CHECK(PM_WORDS * 32);                                              /* [optui] */

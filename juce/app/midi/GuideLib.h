@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // [midiguides] The instrument guides on the unit: <root>/MIDI/Guides/ on internal storage and on the USB stick
 // (OPTIMIZATION_NOTES FOLDERS: PIONEER DJ SAMPLER/MIDI/Guides, created when first needed - the INSTRUMENT list opens;
 // stock never looks there). The dataset's layout <Manufacturer>/<Device>.csv is used as is (copy the repository's
@@ -6,6 +8,7 @@
 // Per track: TrackData > MidiTrackData property sp16Guide = "<Manufacturer>/<Device>.csv" (relative; looked up on the
 // stick first, then internal storage). Stock ignores the property.
 #pragma once
+#include "../../../src/plat/plat_storage.h"     // [plat] the data / internal / stick paths
 #include "../Features.h"   // [package] app folder
 #include <JuceHeader.h>
 #include <map>
@@ -189,7 +192,7 @@ private:
     {
         if (! dir.isDirectory()) return false;
         const auto path = dir.getFullPathName();
-        if (! path.startsWith ("/media/")) return true;
+        if (! path.startsWith (PLAT_MEDIA_DIR)) return true;
         const juce::File pm ("/proc/mounts");
         if (! pm.existsAsFile()) return true;
         juce::StringArray lines;

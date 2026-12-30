@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // [fxapps] Our effects from before the one-file scheme, registered with the numbers 1.62 / 1.63 gave them (picker
 // position, stock picker code / Track Menu picture index, LFO offset base in 100 * (slot + 1) + off). These numbers
 // are in saved projects: never change them. The Units stay where they are (Reverb.h, TapeEcho.h, stock/Extras.h).
@@ -6,7 +8,6 @@
 #include <cmath>
 #include <cstdio>
 #include "../FxDef.h"
-#include "../IconShapes.h"
 #include "Reverb.h"
 #include "TapeEcho.h"
 #include "../stock/StockFx.h"
@@ -21,13 +22,16 @@ inline void hzText (char* o, double f)
     else if (f >= 10.0) std::snprintf (o, 16, "%.1fHz", f);
     else std::snprintf (o, 16, "%.2fHz", f);
 }
-// LFO RATE knob (stock::lfoHz): FREE = Hz, SYNC = the cycle length as a note value
+// LFO RATE knob (stock::lfoHz): FREE = Hz, SYNC = the cycle length in beats (stock's text)
 inline void rateText (char* o, int v, bool sync)
 {
     const float n = v / 100.0f;
     if (! sync) { hzText (o, 0.05 * std::pow (400.0, (double) n)); return; }
-    static const char* const names[8] = { "1/16", "1/8", "1/4", "1/2", "1BAR", "2BAR", "4BAR", "8BAR" };   // kLfoSync beats
-    std::snprintf (o, 16, "%s", names[std::clamp ((int) std::floor (n * 7.0f + 0.5f), 0, 7)]);
+    // [stockdiv] stock's PHASER RATE list and text (stock::syncText): 64/1 .. 1/1, 3/4, 1/2 .. 1/16 beats per cycle
+    const float b = stock::kPhaserSync[std::clamp ((int) std::floor (n * (stock::kLfoSyncN - 1) + 0.5f), 0, stock::kLfoSyncN - 1)];
+    if (b >= 1.0f) std::snprintf (o, 16, "%d/1", (int) b);
+    else if (b == 0.75f) std::snprintf (o, 16, "3/4");
+    else std::snprintf (o, 16, "1/%d", (int) std::lround (1.0f / b));
 }
 inline void reverbFormat (char* o, int k, int v, const int*, double)
 {
@@ -65,29 +69,6 @@ inline void limiterFormat (char* o, int k, int v, const int*, double)
     else std::snprintf (o, 16, "%dms", v);
 }
 
-// [uipolish] code-drawn icons that replace stock's spare art on the page, the picker and the TRACK MENU row (the stock
-// codes / Track Menu indices below stay: they are in saved projects). AUTO WAH's spare picture was AUTO PAN's circles
-// again; TREMOLO's (a note, 48 px tall) overran stock's 42 x 37 icon box.
-inline int autoWahIcon (float x, float y)          // a resonant band-pass peak (light) over a sweep arrow (dark)
-{
-    using namespace fx::icon;
-    if (box (x, y, 8.0f, 34.0f, 49.0f, 37.0f)) return 1;                                   // the filter's floor
-    if (x >= 10.0f && x <= 47.0f && y < 34.0f && y >= 37.0f - 26.0f * std::exp (-(x - 28.5f) * (x - 28.5f) / 22.0f)) return 1;
-    if (box (x, y, 13.0f, 42.0f, 44.0f, 44.0f)) return 2;                                  // the sweep: <-->
-    if (tri (x, y, 7.5f, 43.0f, 14.0f, 39.0f, 14.0f, 47.0f) || tri (x, y, 49.5f, 43.0f, 43.0f, 39.0f, 43.0f, 47.0f)) return 2;
-    return 0;
-}
-inline int tremoloIcon (float x, float y)          // bars whose height follows one LFO cycle (the gain going up and down)
-{
-    using namespace fx::icon;
-    for (int i = 0; i < 8; ++i)
-    {
-        const float x0 = 8.0f + i * 5.4f, hh = 4.0f + 14.5f * (0.5f + 0.5f * std::cos (6.2831853f * (i + 0.5f) / 8.0f - 3.1415927f));
-        if (box (x, y, x0, 28.5f - hh, x0 + 3.5f, 28.5f + hh)) return 1;
-    }
-    return 0;
-}
-
 inline Def make (const TypeInfo& t, int order, int code, int tm, int lfo, const char* iconFile = nullptr, FormatFn f = nullptr)
 {
     Def d;
@@ -97,9 +78,9 @@ inline Def make (const TypeInfo& t, int order, int code, int tm, int lfo, const 
 inline const Def& reverb()   { static const Def d = make (reverbType(), 11, 0xb, 11, 56, nullptr, reverbFormat); return d; }
 inline const Def& tapeEcho() { static const Def d = make (tapeEchoType(), 12, -1, -1, 62, "fx_tapeecho", tapeEchoFormat); return d; }
 inline const Def& ringMod()  { static const Def d = make (fx::stock::kRingModType, 13, 4, 4, 68, nullptr, ringModFormat); return d; }
-inline const Def& tremolo()  { static const Def d = [] { Def x = make (fx::stock::kTremoloType, 14, 5, 5, 74, nullptr, lfoGainFormat); x.icon = tremoloIcon; return x; }(); return d; }
+inline const Def& tremolo()  { static const Def d = make (fx::stock::kTremoloType, 14, 5, 5, 74, nullptr, lfoGainFormat); return d; }
 inline const Def& autoPan()  { static const Def d = make (fx::stock::kAutoPanType, 15, 6, 6, 80, nullptr, lfoGainFormat); return d; }
-inline const Def& autoWah()  { static const Def d = [] { Def x = make (fx::stock::kAutoWahType, 16, 7, 7, 86, nullptr, autoWahFormat); x.icon = autoWahIcon; return x; }(); return d; }
+inline const Def& autoWah()  { static const Def d = make (fx::stock::kAutoWahType, 16, 7, 7, 86, nullptr, autoWahFormat); return d; }
 inline const Def& limiter()  { static const Def d = make (fx::stock::kLimiterType, 17, 0xf, 15, 92, nullptr, limiterFormat); return d; }
 }}}
 

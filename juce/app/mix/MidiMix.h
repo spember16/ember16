@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // [midimixer] MIDI MIXER (user 2026-11-30, OPTIMIZATION_NOTES "QUEUED" + "MIDI MIXER meter"): on a MIDI / TORAIZ AS-1
 // track the TRACK MENU MIXER tile dock and the track's MIXER strip drive the external instrument by CC:
 //   VOLUME 0..127 -> CC 7, PAN L64..R63 -> CC 10 (C = 64), SEND 0..127 -> CC 91 (reverb send)

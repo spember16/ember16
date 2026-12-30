@@ -1,0 +1,4 @@
+{
+  global: e16_get_effect_set;
+  local: *;
+};

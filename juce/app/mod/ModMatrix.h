@@ -1,10 +1,14 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // [modmatrix] PROTOTYPE (not wired into the app yet): the per-track MOD MATRIX + the one global XY pad.
 //
 // Rules (user + design 2026-12-13, docs: EMBER16-xy mock-ups):
 //   * a row = one SOURCE -> one DESTINATION x AMOUNT (-1..+1 = minus / plus the destination's FULL range), with an
 //     optional VIA source that scales the amount (scale = 1 - viaDepth + viaDepth x via, via taken as 0..1);
 //   * any source -> any destination of mod::destList (0) (the LFO DEST list = everything a sample track can modulate);
-//     MIDI ids, NONE and unknown ids are refused;
+//     NONE and unknown ids are refused; [modmidi] of the MIDI ids only a MIDI / AS-1 track's CC page slots
+//     (mod::midiSlotOf: PITCH BEND, AFTER TOUCH, CC1..CC4 PARAMETER n) are rows (they act only while the track is
+//     MIDI / AS-1: mod::Bus::midiAmt -> midi::OutCore::modSlots; on another track type the row is kept, inactive);
 //   * one source may sit in many rows (one -> many); many rows may share a destination: they ADD (many -> one), the
 //     consumer clamps the sum to the destination's range (Targets / fx::Host / the voice, as LFO + ENV already do);
 //   * note-start destinations (START, LOOP START, LENGTH, VELOCITY, ATTACK, HOLD, RELEASE) are read when a note starts
@@ -35,9 +39,11 @@ enum Src : int8_t
     Lfo, Env, At, Vel, Rand,                               // this track: LFO wave, amp envelope, pressure, hit velocity,
     kSrcCount                                              //   one random value per note
 };
+// display names only (saved rows store the numbers): [modsize] AFTTCH (was AFTERTOUCH: 99 px in the 87 px SP-16 dock
+// box; user 2026-12-20), so the Push SOURCE / VIA list draws at 24 px
 inline const char* srcName (int s)
 {
-    static const char* n[kSrcCount] = { "X", "Y", "DIST", "CIRCLE", "LFO", "ENV", "AFTERTOUCH", "VELOCITY", "RANDOM" };
+    static const char* n[kSrcCount] = { "X", "Y", "DIST", "CIRCLE", "LFO", "ENV", "AFTTCH", "VELOCITY", "RANDOM" };
     return s >= 0 && s < kSrcCount ? n[s] : "NONE";
 }
 inline bool bipolar (int s) { return s == PadX || s == PadY || s == Lfo || s == Rand; }
@@ -56,7 +62,7 @@ inline Verdict check (const Row& r)
     if (r.dest == None)                                    // being set up on the page: a source, no destination yet (kept,
         return finite (r.amount) && finite (r.viaDepth) && (r.via == SNone || (r.via >= 0 && r.via < kSrcCount)) ? Ok : BadNumber;   // does nothing)
     const Kind k = kindOf (r.dest);
-    if (k == KNone || k == KMidi) return BadDest;
+    if (k == KNone || (k == KMidi && midiSlotOf (r.dest) < 0)) return BadDest;   // [modmidi] MIDI CC slots allowed
     if (r.via != SNone && (r.via < 0 || r.via >= kSrcCount)) return BadVia;
     if (! finite (r.amount) || ! finite (r.viaDepth)) return BadNumber;
     return Ok;
@@ -77,12 +83,15 @@ struct Pad
     std::atomic<float> x { 0.5f }, y { 0.5f };
     std::atomic<bool> touch { false }, hold { false };
     std::atomic<float> releaseMs { 300.0f }, glideMs { 20.0f };
+    // [push2xy] DEPTH 0..1 (Push pad pressure): scales what the rows get from the pad (X / Y / DIST / CIRCLE); 1 = as before
+    std::atomic<float> depth { 1.0f };
     static constexpr float kMinGlideMs = 15.0f;          // a finger jump never steps (an instant pitch jump clicks)
 
     // audio thread
     float cx = 0.5f, cy = 0.5f;                            // where the pad is now (glides)
     float rx = 0.5f, ry = 0.5f, relLeft = 0.0f, relLen = 0.0f;   // release glide: from, samples left / total
     bool wasDown = false;
+    float dep = 1.0f;                                      // [push2xy] DEPTH, glided as the point
     float v[4] {};                                         // X Y DIST CIRCLE of this block
     std::atomic<float> shownX { 0.5f }, shownY { 0.5f };   // where the pad is now, for the page (audio writes)
 
@@ -126,6 +135,11 @@ struct Pad
         // noise, so it fades in over the first 15 % of DIST
         const float fade = v[2] >= 0.15f ? 1.0f : v[2] / 0.15f;
         v[3] = d > 1.0e-6f ? fade * 0.5f * (1.0f - X / d) : 0.0f;
+        {   // [push2xy] DEPTH: pressure steps arrive ~10 ms apart; glide it so the amount never steps
+            const float t = depth.load (std::memory_order_relaxed), g = std::max (kMinGlideMs, glideMs.load (std::memory_order_relaxed));
+            dep += ((std::isfinite (t) ? std::min (1.0f, std::max (0.0f, t)) : 1.0f) - dep) * (1.0f - std::exp (-(float) n / (g * 0.001f * (float) sr)));
+            if (dep < 0.9999f) for (float& s : v) s *= dep;
+        }
     }
 };
 

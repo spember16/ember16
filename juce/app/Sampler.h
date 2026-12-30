@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // [sampling] Audio input, recorder and monitor: the audio-thread side of TRACK MENU > SAMPLING/EDIT and LIVE SAMPLING.
 // Plain C++ (no JUCE), so tools/sampler_test.cpp runs it on the Mac.
 //
@@ -47,9 +49,6 @@ inline long beatsToFrames (int num, int den, double bpm) { if (num <= 0 || den <
 // UNVERIFIED on the unit: docs/HW_TEST_PLAN.md 12.18 TF1 measures the remainder (set kCodecFrames from it). Stock links
 // compensates anywhere else).
 constexpr int kCodecFrames = 0;
-// the ALSA period / periods as granted (Main sets them at audio open; 64 x 2 until then)
-inline int& outPeriod() { static int v = 64; return v; }
-inline int& outPeriods() { static int v = 2; return v; }
 inline int roundTripFrames (int period, int periods)
 {
     period = period > 0 ? period : 64; periods = periods >= 2 ? periods : 2;
@@ -71,7 +70,7 @@ class Recorder
 {
 public:
     enum State { Idle = 0, Waiting = 1, Recording = 2, Done = 3 };
-    enum Source { LineIn = 0, Resample = 1 };
+    enum Source { LineIn = 0, Resample = 1, Tracks = 2 };             // [restracks] Tracks: the chosen tracks' sum (Engine::mixPiece)
 
     // ---- UI thread
     // The buffer (two channels of cap floats). Only while Idle / Done.
@@ -89,8 +88,8 @@ public:
         if (bl == nullptr || capacity <= 0) return false;
         src = s; thr = thresholdDb; target = lengthFrames > 0 ? (int) std::min<long> (lengthFrames, capacity) : capacity;
         limit = soft; quantise = nextBeat; delay = -1; startIndex = 0;
-        stopReq.store (false); n.store (0, std::memory_order_relaxed); hitLimit.store (false);
-        wasPlaying = playingNow;
+        stopReq.store (false); cancelReq.store (false); n.store (0, std::memory_order_relaxed); hitLimit.store (false);   // [bugfix] a cancel() in Idle / Done no longer aborts this take
+        wasPlaying = playingNow; heldArm = nextBeat && startAt != AtStep && playingNow; first = true;   // [qrec]
         st.store (thresholdDb > kThrOff || nextBeat ? Waiting : Recording, std::memory_order_release);
         return true;
     }
@@ -98,9 +97,25 @@ public:
     // once (cap last, release); armed only while LIVE SAMPLING is shown; beatFrames = one beat at the tempo (0 = off)
     void setPreroll (float* l, float* r, int cap) { if (pcap.load() == 0) { pl = l; pr = r; pcap.store (cap, std::memory_order_release); } }
     void setPrerollOn (bool on) { prerollOn.store (on); }
+    // [qrec] where a quantised take begins while the sequencer plays (bloomtone's QREC, the 1.61 mod): AtStep = the nearest 1/16 step (as
+    // before), AtBar = the next bar, AtPattern = when the pattern comes round to step 1. Set before start(). Pressed up to half a step late =
+    // still that bar / pattern (from the pre-roll ring). Stopped while waiting: the take waits on and begins with the next PLAY.
+    enum StartAt { AtStep = 0, AtBar, AtPattern };
+    void setStartAt (int m) { startAt = m < AtStep ? AtStep : m > AtPattern ? AtPattern : m; }
+    // audio thread, before process(): frames from this block's start to the next bar line and to the pattern's top (0 = on it), and since the last ones
+    void setClock (double toBar, double sinceBar, double toTop, double sinceTop) { ckTo[0] = toBar; ckSince[0] = sinceBar; ckTo[1] = toTop; ckSince[1] = sinceTop; }
+    bool waiting() const { return state() == Waiting; }
     void setBeatFrames (double f) { beatFrames.store (f); }        // the boundary length (0 = framesToBeat as given)
     void setLatency (int f) { latency.store (f < 0 ? 0 : f > 4096 ? 4096 : f); }   // [testerfix] round trip, frames
     int latencyFrames() const { return latency.load(); }
+    // [restracks] the tracks of a Source Tracks take (bit per track), set before start()
+    void setTracks (uint32_t mask) { trackMask = mask; }
+    // audio thread, at the top of a block: the tracks this block must sum for the recorder (0 = none: nothing to do)
+    uint32_t tracksWanted() const
+    {
+        const int s = st.load (std::memory_order_acquire);
+        return (s == Waiting || s == Recording) && src == Tracks ? trackMask : 0u;
+    }
     void stop() { stopReq.store (true); }                // audio thread ends the take at its next block
     void reset() { if (st.load() == Done) st.store (Idle); }   // after the UI took the take
     void cancel() { stopReq.store (true); cancelReq.store (true); }
@@ -113,13 +128,17 @@ public:
 
     // ---- audio thread. in = the input (LINE IN), mix = the main out before the monitor; framesToBeat = frames from
     // this block's start to the next beat (used when quantised and the sequencer plays), playing = sequencer running.
-    void process (const float* inL, const float* inR, const float* mixL, const float* mixR, int nf, bool playing, double framesToBeat)
+    // [restracks] tkL / tkR = the chosen tracks' sum of this block (nullptr: tracksWanted() was 0 at its top)
+    void process (const float* inL, const float* inR, const float* mixL, const float* mixR, int nf, bool playing, double framesToBeat,
+                  const float* tkL = nullptr, const float* tkR = nullptr)
     {
         playingNow = playing;
-        const int s0 = st.load (std::memory_order_relaxed);
+        const int s0 = st.load (std::memory_order_acquire);              // [bugfix] pairs with start()'s release (ARMv7)
+        // [restracks] armed while this block was already rendering: it has no track sum, the take is on from the next one
+        if ((s0 == Waiting || s0 == Recording) && src == Tracks && tkL == nullptr && ! cancelReq.load()) return;
         if (s0 == Idle || s0 == Done) { wasPlaying = playing; ring (inL, inR, nf, playing); return; }
-        const float* a = src == Resample ? mixL : inL;
-        const float* b = src == Resample ? mixR : inR;
+        const float* a = src == Resample ? mixL : src == Tracks ? tkL : inL;
+        const float* b = src == Resample ? mixR : src == Tracks ? tkR : inR;
         if (cancelReq.exchange (false)) { n.store (0, std::memory_order_release); st.store (Done, std::memory_order_release); return; }
         int from = 0;
         if (s0 == Waiting)
@@ -128,7 +147,23 @@ public:
             bool go = false;
             if (quantise)
             {
-                if (! playing) go = true;                                                          // stopped: at once
+                if (heldArm)                                                                       // [qrec] BAR / PATTERN
+                {
+                    const int c = startAt == AtBar ? 0 : 1;
+                    const double lat = (double) latency.load (std::memory_order_relaxed), bf = beatFrames.load (std::memory_order_relaxed);
+                    if (playing && delay < 0)
+                    {
+                        if (first && wasPlaying && ckSince[c] <= bf * 0.5)                         // a little late: the bar that just began
+                        {
+                            const int r = retro (ckSince[c] < 1e-6 ? 0.0 : bf - ckSince[c], lat);
+                            if (r == 1) go = true;
+                        }
+                        if (! go && delay < 0 && ckTo[c] < nf) delay = (long) std::ceil (ckTo[c] + lat - 1e-9);   // it comes in this block
+                    }
+                    if (playing) first = false;
+                    if (! go && delay >= 0) { if (delay < nf) { go = true; from = (int) delay; } else delay -= nf; }
+                }
+                else if (! playing) go = true;                                                     // stopped: at once
                 else
                 {
                     const double bf = beatFrames.load (std::memory_order_relaxed);           // [sampling2] boundary
@@ -228,8 +263,11 @@ private:
     float* bl = nullptr; float* br = nullptr;
     int capacity = 0, target = 0, thr = kThrOff, startIndex = 0;
     Source src = LineIn;
+    uint32_t trackMask = 0;                                 // [restracks]
     bool limit = false, quantise = false, wasPlaying = false, playingNow = false;
     long delay = -1;
+    int startAt = AtStep; bool heldArm = false, first = false;                // [qrec]
+    double ckTo[2] {}, ckSince[2] {};
     std::atomic<int> st { Idle }, n { 0 };
     std::atomic<bool> stopReq { false }, cancelReq { false }, hitLimit { false };
 };
@@ -258,14 +296,15 @@ public:
     }
     // [integrate] the app: the engine pulls the capture ring ONCE per block (Engine::render, shared with THRU tracks
     // through ain::audioInput()) and hands this block's input here - never a second pull
-    void process (float* L, float* R, int nf, bool playing, double framesToBeat, const float* inL, const float* inR)
+    void process (float* L, float* R, int nf, bool playing, double framesToBeat, const float* inL, const float* inR,
+                  const float* tkL = nullptr, const float* tkR = nullptr)                  // [restracks]
     {
         nf = std::min (nf, 256);
         float pl = 0, pr = 0;
         for (int i = 0; i < nf; ++i) { pl = std::max (pl, std::fabs (inL[i])); pr = std::max (pr, std::fabs (inR[i])); }
         float o = pkL.load(); while (pl > o && ! pkL.compare_exchange_weak (o, pl)) {}
         o = pkR.load(); while (pr > o && ! pkR.compare_exchange_weak (o, pr)) {}
-        rec.process (inL, inR, L, R, nf, playing, framesToBeat);
+        rec.process (inL, inR, L, R, nf, playing, framesToBeat, tkL, tkR);
         if (const float g = monitor.load(); g > 0.0f)
             for (int i = 0; i < nf; ++i) { L[i] += inL[i] * g; R[i] += inR[i] * g; }
     }

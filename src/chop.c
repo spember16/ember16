@@ -1,4 +1,6 @@
-/* [chop] UTILITY > APPS > CHOP page drawing (see chop.h). Our own code; geometry from SET SLICE (songpages.c). */
+/* SPDX-License-Identifier: AGPL-3.0-only */
+/* Copyright (C) 2026 the EMBER16 authors */
+/* [chop] UTILITY > SYSTEM > APPS > CHOP page drawing (see chop.h). Our own code; geometry from SET SLICE (songpages.c). */
 #include <stdio.h>
 #include <string.h>
 #include "sp16.h"
@@ -116,7 +118,7 @@ void chop_walk(chop_model_t *m, emit_fn emit, void *ectx)
     int i;
     fill(emit, ectx, 0, 0, SCREEN_W, SCREEN_H, 0xff000000u);
     header_walk2(m->home, "p0061_titleutility", NULL, emit, ectx);
-    statusbar_restore(74, 420, emit, ectx);                    /* crumbs: UTILITY > APPS > CHOP ([uipolish] the bar's base,
+    statusbar_restore(74, 420, emit, ectx);                    /* crumbs: UTILITY > SYSTEM > APPS > CHOP ([uipolish] the bar's base,
                                                                 * not a #000 box) */
     pic(emit, ectx, "p0061_titleutility_off", 74, 10, 100);
     {
@@ -125,7 +127,7 @@ void chop_walk(chop_model_t *m, emit_fn emit, void *ectx)
         draw_op_t o;
         pic(emit, ectx, "p0051_titlejoint", jx, 13, 100);
         memset(&o, 0, sizeof o);
-        o.kind = OP_TEXT; o.text = "APPS > CHOP"; o.x = jx + 13; o.y = 22; o.w = 300; o.h = 18; o.size = 15; o.xscale = 90;
+        o.kind = OP_TEXT; o.text = "SYSTEM > APPS > CHOP"; o.x = jx + 13; o.y = 22; o.w = 300; o.h = 18; o.size = 15; o.xscale = 90;
         o.argb = TXT_WHITE;
         emit(ectx, &o);
     }

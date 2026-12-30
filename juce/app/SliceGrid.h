@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // [song] A track's slice grid (stock SliceGridHolder): SliceData nGrids = slice count; "grids" = juce::Array<int> of
 // SET SLICE on mastress: slice 1 = 0 .. 41344 = 661500 / 16). Manual arrays are the n + 1 boundaries: [slice1] VERIFIED
 // 2026-12-01 by a stock 1.60 SAVE after moving slice 1's END (emulator): grids = [0, 52750, 82688, .., 661500], nGrids 16.

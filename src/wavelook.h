@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+/* Copyright (C) 2026 the EMBER16 authors */
 /* [wavelook] WAVEFORM STYLE: STOCK (stock 1.60's one-colour peak columns) or TWO TONE (our 1.63 line's approved
  * "style A": out/165 gfxd.c, the user's pick of 2026-11-22). TWO TONE per column of a lane:
  *   - the peak envelope (min .. max of the column's frames, each column overlapping its right neighbour by 2 frames
@@ -16,7 +18,18 @@
 #include <stdint.h>
 #include "sp16.h"
 
-enum { WL_STOCK = 0, WL_TWO_TONE = 1 };
+enum { WL_STOCK = 0, WL_TWO_TONE, WL_3BAND, WL_OUTLINE, WL_BARS, WL_GLOW, WL_HEAT, WL_COUNT };
+/* [wavestyles] user 2026-12-27 "more options for the waveform". All are drawn from TWO TONE's columns (same peaks, same
+ * loudness, same repaint gate); only raster() differs:
+ *   3 BAND   bass blue, middle amber, treble white, mixed per column (wpyr_add_bands; until they are there: TWO TONE)
+ *   OUTLINE  the edge of the peaks as a line, a faint fill
+ *   BARS     bars of 3 px with a gap (not at deep zoom, where the exact curve counts)
+ *   GLOW     bright in the middle, darker towards the peaks
+ *   HEAT     quiet parts dark, loud parts bright to white */
+#if defined(__GNUC__)
+__attribute__((weak)) int wavelook_look = WL_TWO_TONE;        /* the style raster() draws (weak: the header alone is enough) */
+__attribute__((weak)) int wavelook_light = 0;                 /* THEME = DAY, a light ground: what goes to white elsewhere goes dark */
+#endif
 /* The walkers draw TWO TONE where their model's wl (= wavelook_emit) is set: the app sets it only in that style
  * (juce/app/WaveLook.h), so the walkers do not depend on wavelook.c and programs without it still link. */
 

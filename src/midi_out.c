@@ -1,12 +1,17 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+/* Copyright (C) 2026 the EMBER16 authors */
 /* [midi] MIDI output through the ALSA sequencer: client "sp16-app-out", port 0 "DIN OUT" and port 1 "USB OUT".
  * Each port is subscribed to the hardware port of its kind (DIN = snd-din-midi, client 28 on the unit; USB = the
  * gadget f_midi, client 24 - kinds by name as in midi_in.c, UNVERIFIED names). Events are sent direct (not queued):
  * the app's sender thread already waits until each event's time. Stock's MIDI OUT MODE (DIN) THRU (MIDI IN) is the
  */
+#include "plat/plat_midi.h"                /* [ember16-612] PLAT_MIDI_RAWMIDI: 6.12 uses src/midi_raw.c */
+#if !PLAT_MIDI_RAWMIDI
 #include <alsa/asoundlib.h>
 #include <stdio.h>
 #include <string.h>
 #include "midi_in.h"
+#include "plat/plat_midi.h"                /* [plat] DIN hardware THRU */
 
 static snd_seq_t *g_out;
 static int g_ports[2] = { -1, -1 };
@@ -97,13 +102,7 @@ int midi_out_send(int port, const unsigned char *b, int n)
     return snd_seq_event_output_direct(g_out, &ev) < 0 ? -1 : 0;
 }
 
-int midi_out_set_through(int on)
-{
-    FILE *f = fopen("/proc/midi_through", "w");
-    if (!f) return -1;
-    fprintf(f, "%d\n", on ? 1 : 0);
-    return fclose(f) == 0 ? 0 : -1;
-}
+int midi_out_set_through(int on) { return plat_midi_set_through(on); }
 
 void midi_out_close(void)
 {
@@ -112,3 +111,4 @@ void midi_out_close(void)
     g_ports[0] = g_ports[1] = -1;
     g_dest[0][0] = g_dest[0][1] = g_dest[1][0] = g_dest[1][1] = -1;
 }
+#endif /* !PLAT_MIDI_RAWMIDI */

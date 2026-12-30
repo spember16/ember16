@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="59" height="62" viewBox="0 0 59 62">
+  <!-- placed at 6,32 in layout 616: centre 29.5,24.5 = the ring's centre (35.5,56.5 in the knob box) -->
+  <circle cx="29.5" cy="24.5" r="21" fill="{{knob.face}}" stroke="{{knob.rim}}" stroke-width="1"/>
+  <circle cx="29.5" cy="24.5" r="17" fill="none" stroke="{{knob.inner}}" stroke-width="1"/>
+</svg>

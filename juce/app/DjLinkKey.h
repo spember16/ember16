@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // [djkey] PRO DJ LINK key follow (user 2026-12-14): the master player's track key becomes the MASTER KEY.
 // Written from Deep Symmetry's protocol documentation only (djl-analysis.deepsymmetry.org: startup.html, vcdj.html,
 // track_metadata.html), no Beat Link code. Plain C++ (no JUCE) so the Mac tests can feed it bytes.

@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+/* Copyright (C) 2026 the EMBER16 authors */
 /* TRACK MENU hub (stock LS_L_300 + header LS_L_112): drawing shared by the hub page and its sub-pages
  * (PLAYBACK, AMP ENVELOPE, FX1/FX2, LFO, SEQUENCE). A sub-page draws trackmenu_walk_frame() (black, status bar,
  * TRACK MENU header, the block with its tile focused) and then its own dock (L_120) on top. */
@@ -24,6 +26,7 @@ enum { TM_PLUG_NONE = 0, TM_PLUG_UP, TM_PLUG_LOADING, TM_PLUG_NOTFOUND, TM_PLUG_
 #define TM_THUMB_H 41
 #define TM_MAX_FX 3                    /* stock 2; FX3 (our 1.63 extra) needs code-laid rows: L_300 has 2 slots only */
 #define TM_FX_TYPES 17                 /* stock's TrackMenuFxImageParts table: NONE .. DUCKER */
+enum { TM_TO_PLAYBACK = 1, TM_TO_AMP = 2, TM_TO_FX1 = 4, TM_TO_FX2 = 8, TM_TO_FX3 = 16, TM_TO_MIXER = 32 };   /* [fix163] lfo_to */
 #define TM_WAVE_N 92                   /* PLAYBACK thumbnail columns (LS_L_300 da_1 at 45,229 92x37) */
 
 typedef struct {
@@ -35,6 +38,7 @@ typedef struct {
     int nfx;                           /* insert FX slots shown (2) */
     int fx_type[TM_MAX_FX];            /* 0..TM_FX_TYPES-1, see trackmenu_fx_index() */
     const char *fx_name[TM_MAX_FX];    /* [fxframe] name of a type outside the stock table (e.g. "TAPE ECHO"), else NULL */
+    unsigned lfo_to;                   /* [fix163] TM_TO_* bits: the tiles the LFO's destinations act on (the arrows below the tiles) */
     int bypass_play, bypass_amp, bypass_lfo, bypass_fx[TM_MAX_FX];
     float amp_attack, amp_hold, amp_release;   /* AmpEnvelopeData *Norm 0..1 (thumbnail) */
     float amp_decay, amp_sustain;      /* [mod] 1.63 AMP DECAY / SUSTAIN 0..1 (DECAY 0 = OFF): A-H-D-S-R thumbnail */
@@ -58,6 +62,8 @@ typedef struct {
     int seq_lock;                      /* [tidy3] held step's SEQUENCE locks (bit 0 OFFSET, 1 RETRIG CNT, 2 SPD): tile blue */
     unsigned motion_mask;              /* [motionrec] steps 0..15 of the shown bar with motion points: a cyan line under them */
     const char *title_pic;             /* status bar title after "HOME >" (NULL = "TRACK MENU") */
+    const char *crumb_text;            /* [sp16conf] HOME > TRACK MENU > <this> (text, the PLUGIN page); NULL = none */
+    int hide_tracktype;                /* [plughdr] the header without its TRACK TYPE box (the PLUGIN page's KEY + NOTES sit there) */
     /* [tracktypes] the selected track's TRACK TYPE block: 0 SAMPLE (LS_L_300), 1 THRU (LS_L_301 look: SOFT LIMITER,
      * input meter, SOURCE: LINE IN, empty PLAYBACK / AMP / SEQUENCE boxes), 2 MIDI / 3 TORAIZ AS-1 (LS_L_302: MIDI CH.n,
      * SELECT CH, BANK SELECT, PROG CHANGE, SET SCALE, NOTE / CC1 / CC2 tiles at the PLAYBACK / AMP / FX1 places) */
@@ -76,6 +82,12 @@ typedef struct {
     const float *lfo_trace;
     const char *preset;                /* [miditracks] AS-1 F-bank program name after MIDI CH.n (stock), NULL / "" none */
     const char *synth;                 /* [synthpick] MIDI: the picked synth (midi.guide) on the SYNTH button, "NONE"; NULL = no button */
+    /* [multitrack] NOTES TO (MIDI tracks, docs/PLUGIN_MULTITRACK_DESIGN.md): the button left of SYNTH (142,118 100x50, SYNTH's
+     * look) reads notes_to ("MIDI OUT", "T1 PLUGIN"; NULL = no button), dimmed when the route is dead; route = the strip
+     * text instead of MIDI CH.n ("T1 CH.2", dead: "T1 CH.2 --" dim); "" = MIDI CH.n */
+    const char *notes_to;
+    int notes_to_dead;
+    char route[20];
     /* [ccrows] MIDI / AS-1 (kind >= 2): the CC pages CC1..CC4 as four rows over the CC1 + CC2 tiles (ours, styled as
      * the FX rows): row text "CCn : <cc_text>", <cc_active> right ("3/6", none if 0), dimmed when MidiBypassFlg */
     char cc_text[4][40];
@@ -95,10 +107,12 @@ typedef struct {
      * the plug-in's name + maker (+ a state badge), SELECT PLUGIN (566,118 206x50); tiles SCREEN (TM_PLAYBACK's place),
      * KNOBS (TM_AMP's), four rows FX1 / FX2 / FX3 / PLUGIN FX (22 px at a 24 px pitch over 308..574 x 188..284),
      * MIXER, LFO, SEQUENCE. */
-    int plugin_track;
+    int plugin_track;                  /* [instruments] 1 = PLUGIN, 2 = INSTRUMENT (an EMBER16 engine) */
     int plugfx_hide;                   /* [package] PLUGIN FX switched off: the hub shows three rows (FX1-3) */
     int plug_state;                    /* TM_PLUG_*: what the name row / SCREEN tile show */
+    int motion_rec;                    /* [motionswitch] MOTION REC above SEQUENCE: 0 not shown, 1 off, 2 on */
     int plug_inert;                    /* SCREEN / KNOBS dimmed and inert (no instance: none / loading / not found ...) */
+    int plug_bypass;                   /* [sp16conf] the plug-in is bypassed (BYPASS mode + SCREEN / KNOBS tap): tiles dimmed */
     int plug_anim;                     /* LOADING: running bar phase 0..63 */
     char plug_name[48];                /* the plug-in's name ("" = none chosen: "NO PLUGIN") */
     char plug_maker[32];               /* its vendor, caps, "" = none */
@@ -114,8 +128,9 @@ typedef struct {
     int mfx_rows;
     char mfx_text[3][32];
     int mfx_bypass[3];
-    /* [uipolish] the row icon (22x22, rasterised by the walker): mfx_fn = the effect's code-drawn icon; NULL with
-     * mfx_none set = an empty slot (stock's NONE icon), NULL without = no icon */
+    /* [uipolish] the row icon (22x22, rasterised by the walker): [fxicons3] mfx_uid = the effect's icon in
+     * fxicons.h; else mfx_fn = its code-drawn one; neither: mfx_none = an empty slot (the NONE icon), else no icon */
+    int mfx_uid[3];
     fxa_iconfn mfx_fn[3];
     int mfx_none[3];
 } trackmenu_model_t;
@@ -144,10 +159,16 @@ int trackmenu_fx_tiles(void);
 int trackmenu_hit(const trackmenu_model_t *m, int x, int y);
 int trackmenu_hit_back(int x, int y);         /* the back icon (18,36 71x50) */
 int trackmenu_hit_tracktype(int x, int y);    /* TRACK TYPE box (504,36 136x50) */
+int trackmenu_hit_motionrec(const trackmenu_model_t *m, int x, int y);   /* [motionswitch] */
+#define TM_MREC_X 634
+#define TM_MREC_Y 287
+#define TM_MREC_W 138
+#define TM_MREC_H 21
 int trackmenu_hit_bypass(int x, int y);       /* BYPASS (646,36 136x50) */
 /* [tracktypes] MIDI / AS-1 hub buttons: 1 SELECT CH (354,118), 2 BANK SELECT (460,118), 3 PROG CHANGE (566,118);
  * THRU: 4 SOFT LIMITER (566,118); [plugintype] PLUGIN: 6 SELECT PLUGIN (566,118 206x50); [synthpick] MIDI: 7 SYNTH
- * (248,118 100x50, left of SELECT CH); 0 none. SET SCALE / SAMPLING-EDIT stay the TM_SAMPLING tile. */
+ * (248,118 100x50, left of SELECT CH); [multitrack] MIDI: 8 NOTES TO (142,118 100x50, left of SYNTH); 0 none.
+ * SET SCALE / SAMPLING-EDIT stay the TM_SAMPLING tile. */
 int trackmenu_hit_typebtn(const trackmenu_model_t *m, int x, int y);
 int trackmenu_tile_bounds(int focus, int *x, int *y, int *w, int *h);   /* screen box of a tile, 0 if none */
 /* [fxframe] FX slot of a focus (TM_FX1 -> 0, TM_FX2 -> 1, TM_FX3 -> 2), -1 = not an FX tile; and back */
@@ -160,6 +181,8 @@ int trackmenu_fx_row_bounds(int slot, int *x, int *y, int *w, int *h);
 int trackmenu_row_bounds(const trackmenu_model_t *m, int slot, int *x, int *y, int *w, int *h);
 /* [plugintype] the screen box of a focus id on this model's hub (rows, CC / MIDI FX rows, tiles), 0 if not shown */
 int trackmenu_tile_bounds_m(const trackmenu_model_t *m, int focus, int *x, int *y, int *w, int *h);
+/* [bugfix] the box the selector focus uses for a TRACK MENU tile (tracks::tileBox): the split LFO tile = its top half */
+int trackmenu_focus_box(const trackmenu_model_t *m, int focus, int *x, int *y, int *w, int *h);
 #define TM_SELPLUG_X 566                /* [plugintype] SELECT PLUGIN (trackmenu_hit_typebtn 6) */
 #define TM_SELPLUG_Y 118
 #define TM_SELPLUG_W 206

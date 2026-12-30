@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // [multicore] Multi-core audio (OPTIMIZATION_NOTES.md item 20). The audio thread (core 1) and up to two helper threads
 // (roles audio_help1 / audio_help2: FIFO 79 on cores 2 and 3, src/threads.h) render the 16 tracks of each mix piece
 // (Engine::mixPiece) between them; everything that crosses tracks (bus / send sums in track order 0..15, MIXER meters,
@@ -14,8 +16,19 @@
 //      (claims and renders itself) the tracks of a helper that has not started this piece within wakeUs, and every
 //      unclaimed track once the block passes stealPct of its budget. A track a helper already claimed cannot be taken
 //      back: the audio thread then waits for it (spin, then futex with a 100 us timeout) and counts a late wait.
+//      [optaudio] ALL CORES (balance): the owners only say where each core starts. Every track is claimed, `remaining` counts
+//      them all, and a core that is through with its own takes the dearest one nobody has begun (claimAny). Unit
+//      2026-12-22, the user's song: 398 / 402 / 397 us of track work a block on the three cores.
 //   4. helpers spin spinUs after each piece (the block's next piece comes soon), then sleep in the futex until the next
 //      block's bell (so the spin watchdog, threads_watchdog, sees them block every period).
+// [lazywake] (unit 2026-12-18, a heavy song playing: 1 core cost the audio thread LESS than 3 cores, 661 vs 679 us
+// per block on stock, 735 vs 764 on 6.12, with only 1.5-3 % of blocks handed out): in OVERFLOW mode a block that hands
+// nothing out costs what a 1-core block does. No clock read of its own (the block start is the audio loop's shared
+// stamp, beginBlock), no bell / futex wake (the old hold kept the core-3 helper ARMED, i.e. woken at every block start,
+// for 3 s after each overflow: with an overflow every few seconds that was a FUTEX_WAKE + a helper wake-up and re-park in
+// EVERY block - 7809 wakes in 7624 blocks), no helper counters touched. A helper is woken only by a publish that gives
+// IT tracks, and parks right after. The per-track costs are sampled in 1 block of sampleEvery (17 clock reads then),
+// and the in-piece overrun watch (3 reads) runs only for a piece predicted near the keep target (watchPct).
 // Engine default = 1 core, no threads (Mac tests make many Engines); Main.cpp starts the helpers (setting audioCores).
 #pragma once
 #include <algorithm>
@@ -33,6 +46,7 @@
 #include <sys/resource.h>
 #include <sys/syscall.h>
 #include <unistd.h>
+#include "FutexT64.h"                                      // [t64] futex_time64 on the 64-bit time_t (hf) build
 #endif
 #include "../../src/threads.h"
 
@@ -61,7 +75,7 @@ inline void futexWait (std::atomic<uint32_t>& w, uint32_t v, long timeoutNs)
 {
 #ifdef __linux__
     timespec ts { 0, timeoutNs }, * tp = timeoutNs > 0 ? &ts : nullptr;
-    syscall (SYS_futex, reinterpret_cast<uint32_t*> (&w), FUTEX_WAIT_PRIVATE, v, tp, nullptr, 0);
+    syscall (sp16t64::futexNr, reinterpret_cast<uint32_t*> (&w), FUTEX_WAIT_PRIVATE, v, tp, nullptr, 0);
 #else
     timespec ts { 0, timeoutNs > 0 && timeoutNs < 50000 ? timeoutNs : 50000 };
     if (w.load() == v) nanosleep (&ts, nullptr);
@@ -70,7 +84,7 @@ inline void futexWait (std::atomic<uint32_t>& w, uint32_t v, long timeoutNs)
 inline void futexWake (std::atomic<uint32_t>& w)
 {
 #ifdef __linux__
-    syscall (SYS_futex, reinterpret_cast<uint32_t*> (&w), FUTEX_WAKE_PRIVATE, INT_MAX, nullptr, nullptr, 0);
+    syscall (sp16t64::futexNr, reinterpret_cast<uint32_t*> (&w), FUTEX_WAKE_PRIVATE, INT_MAX, nullptr, nullptr, 0);
 #else
     (void) w;
 #endif
@@ -117,7 +131,11 @@ struct Config
     // [overflow] HYSTERESIS: after a block overflowed, the preferred helper stays ARMED (woken at each block start,
     // parks right after its piece, no spin) until holdMs after the last overflow - a heavy passage pays no wake-up
     // latency per block; then it is disarmed (woken only by a publish again)
-    int holdMs = 3000;
+    int holdMs = 0;          // [lazywake] 0 (was 3000): no early bell at all; a helper is woken by the publish that needs it
+    int sampleEvery = 16;    // [lazywake] per-track costs timed in 1 block of this many (was 4: 17 clock reads a sample)
+    int watchPct = 50;       // [lazywake] inline piece predicted below this % of the keep target: no overrun watch (no
+                             // clock read); at / above it the watch as before (0 = always, the old behaviour)
+    bool testNoWake = false; // tests: a publish bumps the bell but never calls FUTEX_WAKE (a lost wake-up: steals must finish)
 };
 
 class Pool
@@ -193,57 +211,196 @@ public:
 
     // ---- audio thread --------------------------------------------------------------------------------------------
     // top of Engine::render: the block's start, its steal deadline, and the early bell (helpers wake during prep / seq)
-    void beginBlock (double budgetS)
+    // [lazywake] startS = the block's start on CLOCK_MONOTONIC, read once by the audio loop and shared (audio_block_t0);
+    // < 0 = read it here (Mac tests, a render outside the audio loop)
+    void beginBlock (double budgetS, double startS = -1.0, double leadS = 0.0)
     {
         if (const int a = want.load (std::memory_order_acquire); a != active) { active = a; adopted.store (a, std::memory_order_release); }   // [overflowfix]
         blocksBegun.fetch_add (1, std::memory_order_release);
+        // [instsched] the block's start and length for blockFraction (also on 1 core: an instrument's deadline check)
+        // (only with the audio loop's own start: the Mac tests render as fast as they can, no deadline, no drops)
+        // [buffer128] leadS: a later piece of the period started early (the one before was quick): its deadline is its place
+        // in the period, so no voice drops while the period has room
+        blockT0.store (startS >= 0.0 ? startS + leadS : startS, std::memory_order_relaxed);
+        blockLenS.store (budgetS, std::memory_order_relaxed);
         if (active < 2) return;
-        t0 = now();
+        t0 = startS >= 0.0 ? startS : now();
         deadline = t0 + budgetS * conf.stealPct / 100.0;
-        sampleBlock = (++blockNo & 3u) == 0;                    // per-track costs measured in 1 of 4 blocks
+        const uint32_t every = conf.sampleEvery > 1 ? (uint32_t) conf.sampleEvery : 1u;
+        sampleBlock = ++blockNo % every == 0;                   // [lazywake] per-track costs measured in 1 of sampleEvery blocks
         mainUs = 0.0; steals = 0; lates = 0; wakeMax = 0.0; forked = 0; offloaded = 0; wakes = 0;
         budgetUs = budgetS * 1e6;
+        if (budgetS > 0.0 && budgetS * 44100.0 < 63.5) budgetUs *= 64.0 / (budgetS * 44100.0);   // [lowlat] costs are per 64 frames: the budget too
         if (conf.overflow)
         {   // [overflow] hysteresis: the armed helper is woken early; disarmed once holdMs passed without an overflow
+            // [lazywake] holdMs 0 (the default): never armed, no bell here
             if (armed && t0 - lastOvf > conf.holdMs * 1e-3) { armed = false; ++disarms; }
             if (armed) ringOne (active - 1);
         }
-        else if (lastTotalUs >= conf.minParUs) ring();
+        else if (lastTotalUs >= conf.minParUs)
+            for (int w = 1; w <= nh; ++w) { hs[w].early.store (true, std::memory_order_relaxed); ringOne (w); }
     }
     // one mix piece of n frames: fn (ctx, t) for every track t, on some core; returns when all are done
-    void run (int n)
+    // [optaudio] only = the tracks that have work (bit t); the others are not touched (nor handed out, nor timed)
+    // again: a runJobs follows within microseconds (Engine's mix jobs): the helpers stay up for it
+    void run (int n, uint32_t only = 0xffffu, bool again = false)
     {
-        if (active < 2) { for (int t = 0; t < kTracks; ++t) fn (ctx, t); return; }
+        more.store (again, std::memory_order_relaxed);
+        mask = only & 0xffffu;
+        if (mask == 0) return;
+        if (active < 2) { for (int t = 0; t < kTracks; ++t) if (has (t)) fn (ctx, t); return; }
+        inPass.store (true, std::memory_order_seq_cst);                    // [instsched] engines may publish side jobs
+        struct Off { std::atomic<bool>& b; ~Off() { b.store (false, std::memory_order_release); } } off { inPass };
         const double scale = (double) n / 64.0;
         double total = 0.0;
-        for (int t = 0; t < kTracks; ++t) total += cost[t];
+        for (int t = 0; t < kTracks; ++t) if (has (t)) total += cost[t];
         pieceTotal = std::max (pieceTotal, total);
         if (conf.overflow && ! conf.spread && total <= keepUs()) { inlineWatch (scale, total); return; }   // [overflowfix]
         if (! conf.overflow && total < conf.minParUs) { inlineAll (scale); return; }
         if (conf.overflow && ! conf.spread) assignOverflow(); else assign (scale);
+        if (! conf.spread && (mask & (mask - 1u)) == 0) for (auto& o : owner) o = 0;   // [optaudio] one track: here, no hand-over (an INSTRUMENT's voices still go round)
+        sortByCost();
         const uint32_t g = gen.load (std::memory_order_relaxed) + 1;
-        int forHelpers = 0;
-        for (int t = 0; t < kTracks; ++t) { tk[t].store (g * 4u + (uint32_t) owner[t], std::memory_order_relaxed); forHelpers += owner[t] != 0; }
+        // [optaudio] ALL CORES: the owners are only where each core STARTS. A core that is through with its own tracks takes the
+        // largest one nobody has begun yet, so the pass ends when the work ends, not when the unluckiest core does (the
+        // costs are a prediction: note starts, an INSTRUMENT's voices and steps make a block dearer than the last). Every
+        // track is claimed then, the audio thread's own ones too, and `remaining` counts all of them.
+        const bool open = ! conf.overflow && ! conf.spread;
+        int forHelpers = 0, all = 0;
+        for (int t = 0; t < kTracks; ++t)
+        {
+            if (has (t)) ++all;
+            if (! has (t)) { tk[t].store (g * 4u + 3u, std::memory_order_relaxed); continue; }   // [optaudio] as if claimed
+            tk[t].store (g * 4u + (uint32_t) owner[t], std::memory_order_relaxed); forHelpers += owner[t] != 0;
+        }
         offloaded = std::max (offloaded, forHelpers);
-        remaining.store ((uint32_t) forHelpers, std::memory_order_relaxed);
+        remaining.store ((uint32_t) (open ? all : forHelpers), std::memory_order_relaxed);
+        openPass.store (open, std::memory_order_relaxed);
         const double tp = now();
         tPub.store (tp, std::memory_order_relaxed);
         sampleNow.store (sampleBlock, std::memory_order_relaxed);
         gen.store (g, std::memory_order_seq_cst);
         ++forked;
-        if (forHelpers > 0) ring();
-        // the audio thread's own share
+        if (forHelpers > 0) ringOwners();                       // [lazywake] only the helpers that got tracks (was: all)
+        // the audio thread's own share, longest first ([instsched]: an INSTRUMENT track starts early; voices it
+        // publishes are helped between tracks)
         double ta = tp;
-        for (int t = 0; t < kTracks; ++t)
-            if (owner[t] == 0)
+        for (int i = 0; i < kTracks; ++i)
+        {
+            const int t = byCost[i];
+            if (owner[t] != 0 || ! has (t)) continue;
+            if (helpSide() && sampleBlock) ta = now();          // (voices taken are not this track's cost)
+            if (open && ! claimTrack (t, g, 0)) continue;       // [optaudio] another core was free first
+            fn (ctx, t);
+            if (sampleBlock) { const double tb = now(); measure (t, tb - ta, scale); ta = tb; }
+            if (open) remaining.fetch_sub (1, std::memory_order_acq_rel);
+        }
+        if (open)
+            for (int t; (t = claimAny (g)) >= 0;)                // [optaudio]
             {
+                if (helpSide() && sampleBlock) ta = now();
                 fn (ctx, t);
                 if (sampleBlock) { const double tb = now(); measure (t, tb - ta, scale); ta = tb; }
+                remaining.fetch_sub (1, std::memory_order_acq_rel);
             }
         if (! sampleBlock) ta = now();
         mainUs += (ta - tp) * 1e6;
-        if (forHelpers > 0) join (g, scale);
+        if (open || forHelpers > 0) join (g, scale);
     }
+    // [instruments] a JOB pass on the same helpers (E16Instrument's voice pass): fn2 (ctx2, j) for j = 0..n-1 (n <= 16),
+    // job j on core j % cores (the audio thread takes j % cores == 0 and steals what a late helper has not started),
+    // returns when all are done. Audio thread only, never inside run() (no nesting). The track costs, owners and
+    // sampling are not touched (the OVERFLOW prediction stays the tracks'); the jobs' time is added to the audio
+    // thread's share (mainUs) as measured. 1 core: inline.
+    void runJobs (int n, Fn fn2, void* ctx2)
+    {
+        if (n <= 0) return;
+        if (n > kTracks) n = kTracks;
+        if (active < 2 || n < 2) { for (int j = 0; j < n; ++j) fn2 (ctx2, j); return; }
+        more.store (false, std::memory_order_relaxed);
+        const Fn f0 = fn; void* const c0 = ctx;
+        fn = fn2; ctx = ctx2;
+        jobPass = true;
+        const uint32_t g = gen.load (std::memory_order_relaxed) + 1;
+        int forHelpers = 0;
+        unsigned ringMask = 0;
+        for (int t = 0; t < kTracks; ++t)
+        {
+            const int w = t < n ? t % active : -1;
+            tk[t].store (w < 0 ? g * 4u + 3u : g * 4u + (uint32_t) w, std::memory_order_relaxed);   // past n: already "claimed"
+            if (w > 0) { ++forHelpers; ringMask |= 1u << w; }
+        }
+        remaining.store ((uint32_t) forHelpers, std::memory_order_relaxed);
+        const double tp = now();
+        tPub.store (tp, std::memory_order_relaxed);
+        sampleNow.store (false, std::memory_order_relaxed);
+        openPass.store (false, std::memory_order_relaxed);
+        gen.store (g, std::memory_order_seq_cst);
+        ++forked;
+        for (int w = 1; w <= nh; ++w) if (ringMask >> w & 1u) ringOne (w);
+        for (int t = 0; t < n; ++t)
+        {
+            uint32_t e = g * 4u;                                  // the audio thread's own (owner 0)
+            if (t % active != 0) continue;
+            if (tk[t].compare_exchange_strong (e, g * 4u + 3u, std::memory_order_acq_rel)) fn2 (ctx2, t);
+        }
+        for (int t = 0; t < n; ++t)                               // [optaudio] a job no helper has begun by now: done here
+        {
+            uint32_t e = tk[t].load (std::memory_order_relaxed);
+            if ((e & 3u) == 3u || ! tk[t].compare_exchange_strong (e, g * 4u + 3u, std::memory_order_acq_rel)) continue;
+            fn2 (ctx2, t);
+            remaining.fetch_sub (1, std::memory_order_acq_rel);
+        }
+        mainUs += (now() - tp) * 1e6;
+        if (forHelpers > 0) join (g, 1.0);
+        jobPass = false;
+        fn = f0; ctx = c0;
+    }
+    // [instsched] SIDE JOBS: an engine's voice jobs published from INSIDE a track job (any core), so an INSTRUMENT
+    // track renders in the same parallel pass as the other tracks: its core publishes the voices, every core that
+    // finishes a track (or waits in join) takes voices before its next track, the publisher renders what is left and
+    // waits for the ones others took, then sums them (slot order) and runs the engine's shared part and the track's
+    // FX itself while the other cores go on with their tracks. Any thread. Outside a pass (audio thread): runJobs.
+    // 1 core / BACKUP: inline. Up to kSides instruments publish at once (more: inline).
+    void shareJobs (int n, Fn fn2, void* ctx2)
+    {
+        if (n <= 0) return;
+        if (active < 2 || n < 2) { for (int j = 0; j < n; ++j) fn2 (ctx2, j); return; }
+        if (! inPass.load (std::memory_order_acquire)) { runJobs (n, fn2, ctx2); return; }
+        int k = 0;
+        for (; k < kSides; ++k) { bool e = false; if (side[k].owned.compare_exchange_strong (e, true, std::memory_order_acq_rel)) break; }
+        if (k == kSides) { for (int j = 0; j < n; ++j) fn2 (ctx2, j); return; }
+        Side& S = side[k];
+        // a new sequence, CLOSED first (index kClosed: nothing to claim), then the job, then opened at index 0: a core that
+        // read the previous sequence's tick can no longer claim with it (its CAS fails), so it never runs a job of this
+        // publication with that sequence's index (TSan found that: n / f / c changed under a stale tick, a job ran twice)
+        const uint64_t seq = (S.tick.load (std::memory_order_relaxed) >> 32) + 1;
+        S.tick.store ((seq << 32) | kClosed, std::memory_order_seq_cst);
+        S.f.store (fn2, std::memory_order_relaxed); S.c.store (ctx2, std::memory_order_relaxed); S.n.store (n, std::memory_order_relaxed);
+        S.done.store (0, std::memory_order_relaxed);
+        S.tick.store (seq << 32, std::memory_order_seq_cst);                  // published: index 0 of this sequence
+        sidesPublished.fetch_add (1, std::memory_order_relaxed);
+        for (int w = 1; w <= nh; ++w)                                         // idle helpers: wake (atomics only)
+            if (hs[w].sleeping.load (std::memory_order_seq_cst)) { hs[w].bell.fetch_add (1, std::memory_order_seq_cst); futexWake (hs[w].bell); }
+        int done = 0;
+        for (int j; (j = claim (S)) >= 0; ++done) fn2 (ctx2, j);
+        if (done) S.done.fetch_add (done, std::memory_order_acq_rel);
+        while (S.done.load (std::memory_order_acquire) < n) relax();         // the ones others took (short: a voice)
+        S.owned.store (false, std::memory_order_release);
+    }
+    // [instsched] the part of this block's period used so far (any thread in the block; 0 = unknown, e.g. 1 core on
+    // the Mac without the audio loop's start time)
+    float blockFraction() const
+    {
+        const double b0 = blockT0.load (std::memory_order_relaxed), len = blockLenS.load (std::memory_order_relaxed);
+        if (b0 < 0.0 || len <= 0.0) return 0.0f;
+        return (float) ((now() - b0) / len);
+    }
+    // [optaudio] the pass just predicted / measured is worth a second round (us of track work a piece, all cores)
+    bool heavy (float us) const { return active >= 2 && std::max (pieceTotal, lastTotalUs) >= (double) us; }
+    long sideJobsHelped() const { return sideHelped.load(); }                // tests: voices other cores took
+    long sidesPublishedCount() const { return sidesPublished.load(); }
+
     // end of Engine::render: the block's figures to the per-block profile (audio.c)
     void endBlock()
     {
@@ -251,17 +408,22 @@ public:
         lastTotalUs = pieceTotal; pieceTotal = 0.0;
         double hb[kMaxCores] {};
         long hf = 0;
-        for (int w = 1; w <= nh; ++w)
-        {
-            hb[w - 1] = (double) hs[w].busyNs.exchange (0, std::memory_order_relaxed) / 1000.0;
-            hf += hs[w].faults.exchange (0, std::memory_order_relaxed);
-        }
-        if (conf.overflow && offloaded > 0) { lastOvf = t0; if (! armed) { armed = true; ++arms; } }   // [overflow] hysteresis
+        if (forked > 0)                                         // [lazywake] the helpers' counters only after a hand-out
+            for (int w = 1; w <= nh; ++w)
+            {
+                hb[w - 1] = (double) hs[w].busyNs.exchange (0, std::memory_order_relaxed) / 1000.0;
+                hf += hs[w].faults.exchange (0, std::memory_order_relaxed);
+            }
+        if (conf.overflow && offloaded > 0 && conf.holdMs > 0) { lastOvf = t0; if (! armed) { armed = true; ++arms; } }   // [overflow] hysteresis
         audio_mc_block (active, mainUs, hb, nh, steals, lates, wakeMax * 1e6, forked, hf, offloaded, wakes, arms, disarms);
         arms = disarms = 0;
-        totalSteals += steals; totalLates += lates; totalForked += forked;
+        totalSteals += steals; totalLates += lates; totalForked += forked; totalWakes += wakes;
     }
     long stealCount() const { return totalSteals; }            // tests
+    long ringCount() const { return totalRings; }              // [lazywake] tests: bells rung (each may be a FUTEX_WAKE)
+    long wakeCount() const { return totalWakes; }              // [lazywake] tests: FUTEX_WAKE calls on a parked helper
+    long sampledBlocks() const { return totalSampled; }        // [lazywake] tests
+    long watchedPieces() const { return totalWatched; }        // [lazywake] tests
     long lateCount() const { return totalLates; }
     long forkedCount() const { return totalForked; }
     long helperTracks() const { long n = 0; for (int w = 1; w <= nh; ++w) n += hs[w].tracks.load(); return n; }
@@ -277,6 +439,7 @@ private:
         std::atomic<int> sleeping { 0 };
         std::atomic<uint32_t> bell { 0 };                     // its futex word (one per helper: wake one, not all)
         std::atomic<uint32_t> ack { 0 };
+        std::atomic<bool> early { false };                    // [optaudio] this bell is beginBlock's: a piece follows soon
         std::atomic<long long> busyNs { 0 };
         std::atomic<long> tracks { 0 };                       // tracks it rendered (tests)
         std::atomic<long> faults { 0 };                       // page faults (minor + major) while rendering
@@ -317,20 +480,83 @@ private:
     std::atomic<int> mainSleeping { 0 };
     alignas(64) std::atomic<uint32_t> tk[kTracks] {};
     std::atomic<double> tPub { 0.0 };
-    std::atomic<bool> sampleNow { false };
+    std::atomic<bool> sampleNow { false }, openPass { false }, more { false };   // [optaudio] openPass: any core may take any track (run)
     // audio thread only
     float cost[kTracks] {};                                   // us per 64 frames, smoothed
     int owner[kTracks] {};
+    uint32_t mask = 0xffffu;                                  // [optaudio] this piece's tracks
+    bool has (int t) const { return (mask >> t & 1u) != 0; }
     double t0 = 0.0, deadline = 0.0, mainUs = 0.0, wakeMax = 0.0, lastTotalUs = 0.0, pieceTotal = 0.0;
     int steals = 0, lates = 0, forked = 0, offloaded = 0, wakes = 0, arms = 0, disarms = 0;
     bool armed = false;                                       // [overflow] hysteresis
+    bool jobPass = false;                                     // [instruments] inside runJobs
+    // [instsched] side jobs (shareJobs)
+    static constexpr int kSides = 4;
+    static constexpr uint32_t kClosed = 0x7fffffffu;          // a tick index no job count reaches
+    struct alignas(64) Side
+    {
+        std::atomic<bool> owned { false };
+        std::atomic<uint64_t> tick { 0 };                     // sequence << 32 | the next unclaimed job
+        std::atomic<Fn> f { nullptr };
+        std::atomic<void*> c { nullptr };
+        std::atomic<int> n { 0 }, done { 0 };
+    };
+    Side side[kSides];
+    std::atomic<bool> inPass { false };
+    std::atomic<double> blockT0 { -1.0 }, blockLenS { 0.0 };                       // a track pass is on (the audio thread sets it)
+    std::atomic<long> sideHelped { 0 }, sidesPublished { 0 };
+    // one job of S, -1 none left (or the slot moved on): the CAS on tick proves the sequence did not change since the
+    // reads, so f / c / n belong to it
+    static int claim (Side& S)
+    {
+        uint64_t t = S.tick.load (std::memory_order_acquire);
+        while (true)
+        {
+            const int n = S.n.load (std::memory_order_relaxed);
+            const uint32_t j = (uint32_t) (t & 0xffffffffu);
+            if ((int) j >= n) return -1;
+            if (S.tick.compare_exchange_weak (t, t + 1, std::memory_order_acq_rel)) return (int) j;
+        }
+    }
+    // any core between its tracks / while it waits: help a published instrument (its voices are on the critical path)
+    bool sideWork()                                            // a published side job not yet claimed
+    {
+        for (int k = 0; k < kSides; ++k)
+            if (side[k].owned.load (std::memory_order_seq_cst) && (int) (side[k].tick.load (std::memory_order_seq_cst) & 0xffffffffu) < side[k].n.load (std::memory_order_relaxed)) return true;
+        return false;
+    }
+    bool helpSide()
+    {
+        bool any = false;
+        for (int k = 0; k < kSides; ++k)
+        {
+            Side& S = side[k];
+            if (! S.owned.load (std::memory_order_acquire)) continue;
+            int done = 0;
+            while (true)
+            {
+                uint64_t t = S.tick.load (std::memory_order_acquire);
+                const int n = S.n.load (std::memory_order_relaxed);
+                const uint32_t j = (uint32_t) (t & 0xffffffffu);
+                if ((int) j >= n) break;
+                const Fn f = S.f.load (std::memory_order_relaxed);
+                void* const c = S.c.load (std::memory_order_relaxed);
+                if (! S.tick.compare_exchange_weak (t, t + 1, std::memory_order_acq_rel)) continue;
+                f (c, (int) j);
+                ++done;
+            }
+            if (done) { S.done.fetch_add (done, std::memory_order_acq_rel); sideHelped.fetch_add (done, std::memory_order_relaxed); any = true; }
+        }
+        return any;
+    }
     double lastOvf = -1e9;
     double budgetUs = 1451.0;
     float keepUs() const { return conf.keepUs >= 0.0f ? conf.keepUs : (float) (budgetUs * conf.keepPct / 100.0); }
-    long totalSteals = 0, totalLates = 0, totalForked = 0;
+    long totalSteals = 0, totalLates = 0, totalForked = 0, totalRings = 0, totalWakes = 0, totalSampled = 0, totalWatched = 0;
     uint32_t blockNo = 0;
     bool sampleBlock = false;
-    long spinIters = 1000;
+    long spinIters = 1000, bellIters = 0;
+    static constexpr double kBellUs = 150.0;                  // [optaudio] at most this long after the early bell
     double nsPerIter = 1.0, clockCostNs = 0.0;
     static constexpr float kStickUs = 15.0f;
 
@@ -347,6 +573,7 @@ private:
         const double d = now();
         nsPerIter = (d - c) / (double) iters * 1e9;
         if (nsPerIter < 0.1) nsPerIter = 0.1;
+        bellIters = conf.overflow ? 0 : (long) (kBellUs * 1000.0 / nsPerIter);
         spinIters = conf.overflow ? 0 : (long) (conf.spinUs * 1000.0 / nsPerIter);   // [overflow] no spin
     }
     void stopFrom (int first)
@@ -367,24 +594,39 @@ private:
         pthread_join (h.th, nullptr);
     }
     void ring() { for (int w = 1; w <= nh; ++w) ringOne (w); }
+    void ringOwners()                                         // [lazywake] the helpers named in owner[]
+    {
+        unsigned m = 0;
+        for (int t = 0; t < kTracks; ++t) if (has (t)) m |= 1u << owner[t];
+        for (int w = 1; w <= nh; ++w) if (m >> w & 1u) ringOne (w);
+    }
     void ringOne (int w)
     {
         auto& h = hs[w];
+        ++totalRings;
         h.bell.fetch_add (1, std::memory_order_seq_cst);
-        if (h.sleeping.load (std::memory_order_seq_cst)) { futexWake (h.bell); ++wakes; }
+        if (h.sleeping.load (std::memory_order_seq_cst) && ! conf.testNoWake) { futexWake (h.bell); ++wakes; }
     }
     // [overflowfix] scale = this piece's frames / 64 (was 1.0: a short piece between two steps read as a whole block's
     // cost, so the per-64-frame costs were too low and the OVERFLOW prediction never passed keep %)
     void inlineAll (double scale)
     {
+        if (! sampleBlock)
+        {   // [lazywake] no clock read: the audio thread's share is the prediction
+            double total = 0.0;
+            for (int t = 0; t < kTracks; ++t) if (has (t)) { fn (ctx, t); total += cost[t]; }
+            mainUs += total * scale;
+            return;
+        }
+        ++totalSampled;
         double ta = now();
         const double t1 = ta;
         for (int t = 0; t < kTracks; ++t)
         {
+            if (! has (t)) continue;
             fn (ctx, t);
-            if (sampleBlock) { const double tb = now(); measure (t, tb - ta, scale); ta = tb; }
+            const double tb = now(); measure (t, tb - ta, scale); ta = tb;
         }
-        if (! sampleBlock) ta = now();
         mainUs += (ta - t1) * 1e6;
     }
     // [overflowfix] OVERFLOW, predicted to fit: the audio thread renders the tracks itself but watches the clock (the
@@ -395,24 +637,35 @@ private:
     void inlineWatch (double scale, double total)
     {
         const double cap = keepUs();
+        if (! sampleBlock && total < cap * conf.watchPct / 100.0)
+        {   // [lazywake] far below the keep target (and not a sampling block): rendered as 1 core does, no clock read; the
+            // audio thread's share is the prediction (the alive line's figure)
+            for (int t = 0; t < kTracks; ++t) if (has (t)) fn (ctx, t);
+            mainUs += total * scale;
+            return;
+        }
+        if (sampleBlock) ++totalSampled; else ++totalWatched;
         double ta = now();
         const double t1 = ta;
         double rest = total * scale, predDone = 0.0;
-        // [opt] every track timed only in the cost-sampling blocks (1 of 4, as run() does); in the others the overrun
-        // check runs every 4th track: 17 clock reads a block -> 5 (each one a system call on the unit's 3.0 kernel)
+        // [opt] every track timed only in the cost-sampling blocks (1 of sampleEvery, as run() does); in the others the
+        // overrun check runs every 4th track: 17 clock reads a block -> 5 (each one a system call on the unit's 3.0 kernel)
         const bool timeEach = sampleBlock;
+        double tail = 0.0;                                    // [lazywake] predicted cost since the last check (no end read)
         for (int t = 0; t < kTracks; ++t)
         {
+            if (! has (t)) continue;
             if (t > 0 && (timeEach || (t & 3) == 0))
             {
                 if (! timeEach) ta = now();
+                tail = 0.0;
                 const double el = (ta - t0) * 1e6, done = (ta - t1) * 1e6;
                 // a dear block runs dear on most tracks: the rest is scaled by how far this block's tracks so far ran
                 // over their prediction (1..4x, once there is enough to judge)
                 const double rate = predDone > 20.0 ? std::min (4.0, std::max (1.0, done / predDone)) : 1.0;
                 if (rest * rate >= kMinOffloadUs && el + rest * rate > cap) { mainUs += done; offloadRest (t, scale); return; }
             }
-            rest -= cost[t] * scale; predDone += cost[t] * scale;
+            rest -= cost[t] * scale; predDone += cost[t] * scale; tail += cost[t] * scale;
             fn (ctx, t);
             if (timeEach)
             {
@@ -421,8 +674,7 @@ private:
                 ta = tb;
             }
         }
-        if (! timeEach) ta = now();
-        mainUs += (ta - t1) * 1e6;
+        mainUs += (ta - t1) * 1e6 + (timeEach ? 0.0 : tail);  // [lazywake] was a clock read at the end
     }
     void offloadRest (int from, double scale)
     {
@@ -431,15 +683,16 @@ private:
         int k = 0;
         for (int t = 0; t < kTracks; ++t)
         {
-            const bool off = t >= from;
+            const bool off = t >= from && has (t);
             owner[t] = off ? w : 0;
-            tk[t].store (g * 4u + (uint32_t) (off ? w : 0), std::memory_order_relaxed);
+            tk[t].store (g * 4u + (uint32_t) (has (t) ? off ? w : 0 : 3), std::memory_order_relaxed);
             k += off;
         }
         offloaded = std::max (offloaded, k);
         remaining.store ((uint32_t) k, std::memory_order_relaxed);
         tPub.store (now(), std::memory_order_relaxed);
         sampleNow.store (true, std::memory_order_relaxed);
+        openPass.store (false, std::memory_order_relaxed);
         gen.store (g, std::memory_order_seq_cst);
         ++forked;
         ringOne (w);
@@ -447,10 +700,39 @@ private:
         join (g, scale);
     }
     static constexpr double kMinOffloadUs = 30.0;             // not worth a wake-up below this
+    // [instsched] the tracks by cost, largest first (each core renders its tracks in this order: an INSTRUMENT track,
+    // usually the dearest, starts first and publishes its voices early). Written before gen is published.
+    std::atomic<int> byCost[kTracks] { {0}, {1}, {2}, {3}, {4}, {5}, {6}, {7}, {8}, {9}, {10}, {11}, {12}, {13}, {14}, {15} };
+    void sortByCost()
+    {
+        int order[kTracks];
+        for (int t = 0; t < kTracks; ++t) order[t] = t;
+        for (int i = 1; i < kTracks; ++i)
+            for (int j = i; j > 0 && cost[order[j]] > cost[order[j - 1]]; --j) std::swap (order[j], order[j - 1]);
+        for (int i = 0; i < kTracks; ++i) byCost[i].store (order[i], std::memory_order_relaxed);
+    }
     void measure (int t, double s, double scale)
     {
         const float us = (float) (s * 1e6 / scale);
         cost[t] = cost[t] == 0.0f ? us : 0.5f * (cost[t] + us);
+    }
+    // [optaudio] ALL CORES: track t of pass g for this core, if nobody has it (w = its owner)
+    bool claimTrack (int t, uint32_t g, uint32_t w)
+    {
+        uint32_t e = g * 4u + w;
+        return tk[t].load (std::memory_order_relaxed) == e && tk[t].compare_exchange_strong (e, g * 4u + 3u, std::memory_order_acq_rel);
+    }
+    // the dearest track of pass g nobody has begun, whoever it was meant for (-1 = none left)
+    int claimAny (uint32_t g)
+    {
+        for (int i = 0; i < kTracks; ++i)
+        {
+            const int t = byCost[i].load (std::memory_order_relaxed);
+            uint32_t e = tk[t].load (std::memory_order_relaxed);
+            if (e >> 2 != (g & 0x3fffffffu) || (e & 3u) == 3u) continue;
+            if (tk[t].compare_exchange_strong (e, g * 4u + 3u, std::memory_order_acq_rel)) return t;
+        }
+        return -1;
     }
     void assign (double scale)
     {
@@ -469,6 +751,7 @@ private:
         for (int i = 0; i < kTracks; ++i)
         {
             const int t = order[i];
+            if (! has (t)) continue;                          // [optaudio]
             int best = 0;
             for (int w = 1; w < active; ++w) if (load[w] < load[best]) best = w;
             const int prev = owner[t] < active ? owner[t] : 0;
@@ -498,6 +781,7 @@ private:
         for (int i = 0; i < kTracks; ++i)
         {
             const int t = order[i];
+            if (! has (t)) continue;                          // [optaudio]
             if (load[0] + cost[t] <= cap) { owner[t] = 0; load[0] += cost[t]; }
             else rest[nr++] = t;
         }
@@ -524,7 +808,7 @@ private:
             const double a = now();
             fn (ctx, t);
             const double b = now();
-            if (sampleBlock || ! isSteal) measure (t, b - a, scale);
+            if (! jobPass && (sampleBlock || ! isSteal)) measure (t, b - a, scale);   // [instruments] not a job's
             mainUs += (b - a) * 1e6;
             if (isSteal) ++steals;
             remaining.fetch_sub (1, std::memory_order_acq_rel);
@@ -539,6 +823,7 @@ private:
         unsigned spins = 0;
         while (remaining.load (std::memory_order_acquire) != 0)
         {
+            helpSide();                                       // [instsched] an instrument's voices on a helper's core
             if (shared || (++spins & 63u) == 0)
             {
                 const double tn = now();
@@ -561,7 +846,7 @@ private:
             const double wk = hs[w].wake.load (std::memory_order_relaxed);
             if (wk > wakeMax) wakeMax = wk;
         }
-        foldHelperCosts (scale);
+        if (! jobPass) foldHelperCosts (scale);                   // [instruments] a job pass has no track costs
     }
 
     static void* helperMain (void* arg)
@@ -588,17 +873,21 @@ private:
         while (true)
         {
             uint32_t g = gen.load (std::memory_order_acquire);
-            for (long s = spinIters; g == seen && s > 0 && ! stopping.load (std::memory_order_relaxed); --s)
+            // [optaudio] woken by the block's early bell: stay up until the first piece comes (prep + sequencer, 30-60 us on
+            // the unit). It parked again at once before, so every block paid a second FUTEX_WAKE on the audio thread and the
+            // wake-up latency (18 us on average) inside the pass
+            for (long s = h.early.exchange (false, std::memory_order_relaxed) || more.load (std::memory_order_relaxed) ? bellIters : spinIters; g == seen && s > 0 && ! stopping.load (std::memory_order_relaxed); --s)
             {
                 relax();
                 g = gen.load (std::memory_order_acquire);
             }
             if (stopping.load() || h.ready.load (std::memory_order_relaxed) < 0) break;
+            if (g == seen && helpSide()) continue;                // [instsched] woken (or still up) for side jobs
             if (g == seen)
             {   // park until the next bell (beginBlock / a publish while parked / stop)
                 const uint32_t b = h.bell.load (std::memory_order_seq_cst);
                 h.sleeping.store (1, std::memory_order_seq_cst);
-                if (gen.load (std::memory_order_seq_cst) == seen && ! stopping.load() && h.ready.load() > 0) futexWait (h.bell, b, 0);
+                if (gen.load (std::memory_order_seq_cst) == seen && ! stopping.load() && h.ready.load() > 0 && ! sideWork()) futexWait (h.bell, b, 0);
                 h.sleeping.store (0, std::memory_order_relaxed);
                 continue;
             }
@@ -608,16 +897,28 @@ private:
             h.ack.store (g, std::memory_order_release);
             const bool sample = sampleNow.load (std::memory_order_relaxed);
             double ta = ts;
-            for (int t = 0; t < kTracks; ++t)
+            for (int i = 0; i < kTracks; ++i)
             {
+                const int t = byCost[i].load (std::memory_order_relaxed);
                 uint32_t e = g * 4u + (uint32_t) w;
                 if (tk[t].load (std::memory_order_relaxed) != e) continue;
+                if (helpSide() && sample) ta = now();         // [instsched] an instrument's voices first (not this track's cost)
                 if (! tk[t].compare_exchange_strong (e, g * 4u + 3u, std::memory_order_acq_rel)) continue;
                 fn (ctx, t);
                 h.tracks.fetch_add (1, std::memory_order_relaxed);
                 if (sample) { const double tb = now(); measureHelper (t, tb - ta); ta = tb; }
                 if (remaining.fetch_sub (1, std::memory_order_seq_cst) == 1 && mainSleeping.load (std::memory_order_seq_cst)) futexWake (remaining);
             }
+            if (openPass.load (std::memory_order_relaxed))       // [optaudio] its own are done: what nobody has begun
+                for (int t; (t = claimAny (g)) >= 0;)
+                {
+                    if (helpSide() && sample) ta = now();
+                    fn (ctx, t);
+                    h.tracks.fetch_add (1, std::memory_order_relaxed);
+                    if (sample) { const double tb = now(); measureHelper (t, tb - ta); ta = tb; }
+                    if (remaining.fetch_sub (1, std::memory_order_seq_cst) == 1 && mainSleeping.load (std::memory_order_seq_cst)) futexWake (remaining);
+                }
+            helpSide();                                       // [instsched] an instrument still rendering
             if (! sample) ta = now();
             h.busyNs.fetch_add ((long long) ((ta - ts) * 1e9), std::memory_order_relaxed);
 #ifdef __linux__

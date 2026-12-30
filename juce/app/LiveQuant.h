@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // [quantfx3] LIVE QUANTIZE: where a live hit (pad, MIDI IN note) sounds and is recorded while the transport plays, as
 // stock 1.60 does it. No JUCE: Mac-tested (tools/livequant_test.cpp).
 //

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // [integrate] MASTER KEY popup (user 2026-11-26): opened by tapping the KEY status-bar item (Shell, any page with the
 // stock status bar; stock has no touch action there - stockcheck cap1 hw-tap_statusline*.png). Drawn over the page it
 // was opened from (src/songpages.c keypop_walk). Big encoder = Camelot steps (fifths), SHIFT + encoder = semitones

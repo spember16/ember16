@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // [synthpick] The SYNTH button on a MIDI track's TRACK MENU (user 2026-12-07 / 12-08: "add that select button for the
 // MIDI synth ... click the button, type in their synth, and it will auto update all of the features on that page").
 // Picking a synth (a midi.guide CSV, GuideLib.h) sets the track's guide and fills its CC slots with the synth's most

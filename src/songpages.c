@@ -1,8 +1,12 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+/* Copyright (C) 2026 the EMBER16 authors */
 /* [song] LFO full page, SET SCALE, SET SLICE and the list popup (see songpages.h). Our own code; geometry from the
  * skin layouts LS_L_620 / LS_L_502 / LS_L_501 and the stock captures (private/ref/stock_pages/song_*.png). */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#define PM_BASE 64                                           /* [optui] partmemo.h: the numbers of this file's questions */
+#include "partmemo.h"
 #include "sp16.h"
 #include "songpages.h"
 #include "listwin.h"
@@ -129,8 +133,6 @@ static void value_box(int y, const char *picname, const char *txt, emit_fn emit,
 
 void lfofull_walk(lfofull_model_t *m, emit_fn emit, void *ectx)
 {
-    int x;
-    const uint32_t col = track_colour(m->home);
     fill(emit, ectx, 0, 100, SCREEN_W, 291, 0xff000000u);
     pbdetail_walk_header(m->home, "p0071_titlelfo", emit, ectx);
     left_button(0, emit, ectx); left_button(1, emit, ectx); left_button(2, emit, ectx); left_button(3, emit, ectx);
@@ -141,7 +143,17 @@ void lfofull_walk(lfofull_model_t *m, emit_fn emit, void *ectx)
     pic(emit, ectx, "p5072_setup", 21, 264, 100, 0);
     pic(emit, ectx, "p5073_sync", 21, 334, 100, 0);
     skin_sliced("p0021_indicator", m->sync ? "on" : "off", 26, 323, 96, 4, emit, ectx);
-    /* graph: frames c001 (3 px) / c083 (1 px), centre line c132, the wave in the track colour, 2 px */
+    lfofull_walk_graph(m, emit, ectx);
+}
+/* graph: frames c001 (3 px) / c083 (1 px), centre line c132, the wave in the track colour, 2 px. [lfoanim] head
+ * (head > 0: playing, UTILITY ANIMATED FX ICONS on): the TRACK MENU LFO tile's look - the wave at 0.3 of the track colour, a trail
+ * of one cycle behind the head brightening to full, and a head (6x6, the track colour lifted halfway to white) */
+void lfofull_walk_graph(const lfofull_model_t *m, emit_fn emit, void *ectx)
+{
+    int x;
+    const uint32_t col = track_colour(m->home);
+    const int trail = LFOG_W / 4, hx = m->head - 1;
+    fill(emit, ectx, LFOG_BOX_X, LFOG_BOX_Y, LFOG_BOX_W, LFOG_BOX_H, 0xff000000u);
     frame(emit, ectx, 145, 107, 638, 276, 3, skin_color(1));
     frame(emit, ectx, 146, 108, 636, 274, 1, skin_color(83));
     fill(emit, ectx, 148, 245, 632, 1, skin_color(132));
@@ -150,7 +162,18 @@ void lfofull_walk(lfofull_model_t *m, emit_fn emit, void *ectx)
         int y0 = LFOG_Y + (int)((1.0f - v0) * 0.5f * (LFOG_H - 2) + 0.5f);
         int y1 = LFOG_Y + (int)((1.0f - v1) * 0.5f * (LFOG_H - 2) + 0.5f);
         const int top = y0 < y1 ? y0 : y1, bot = y0 < y1 ? y1 : y0;
-        fill(emit, ectx, LFOG_X + x, top, 2, bot - top + 2, col);
+        uint32_t c = col;
+        if (hx >= 0) {
+            const int d = (hx - x + LFOG_W) % LFOG_W;
+            const float k = d < trail ? 1.0f - 0.7f * (float)d / trail : 0.3f;
+            c = 0xff000000u | (uint32_t)((col >> 16 & 255) * k) << 16 | (uint32_t)((col >> 8 & 255) * k) << 8 | (uint32_t)((col & 255) * k);
+        }
+        fill(emit, ectx, LFOG_X + x, top, 2, bot - top + 2, c);
+    }
+    if (hx >= 0 && hx < LFOG_W) {
+        const int y = LFOG_Y + (int)((1.0f - m->wave[hx]) * 0.5f * (LFOG_H - 2) + 0.5f);
+        const uint32_t r = col >> 16 & 255, g = col >> 8 & 255, b = col & 255;
+        fill(emit, ectx, LFOG_X + hx - 2, y - 2, 6, 6, 0xff000000u | (r + (255 - r) / 2) << 16 | (g + (255 - g) / 2) << 8 | (b + (255 - b) / 2));
     }
 }
 int lfofull_button_at(int x, int y)
@@ -433,16 +456,16 @@ int gridslice_hit(int x, int y)
 static void sm_decide(void *ctx, const char *path, const part_t *p, choice_t *ch)
 {
     scenemgr_model_t *m = ctx;
-    const int in_bar = strstr(path, "/ref_1_L_100/") != NULL, in_head = strstr(path, "/ref_1_L_110_1/") != NULL;
+    const int in_bar = PM_HAS(path, "/ref_1_L_100/"), in_head = PM_HAS(path, "/ref_1_L_110_1/");
     if (!in_bar && !in_head) {
         if (p->kind == P_REF && (!strcmp(p->pic, "100") || !strcmp(p->pic, "110_1"))) return;
         ch->show = 0;
         return;
     }
     home_decide(m->home, path, p, ch);
-    if (in_bar && strstr(p->key, "f_1_p0051_titlejoint")) ch->show = 1;
+    if (in_bar && PM_HAS(p->key, "f_1_p0051_titlejoint")) ch->show = 1;
     if (in_head && !strcmp(p->key, "bt_1_p0016_trsptbtn")) ch->state = "2slc";      /* the SCENE / PATTERN box lit */
-    if (in_head && (strstr(p->key, "p0195_scene") || strstr(p->key, "p0196_pattern"))) ch->state = "on";   /* [uipolish]
+    if (in_head && (PM_HAS(p->key, "p0195_scene") || PM_HAS(p->key, "p0196_pattern"))) ch->state = "on";   /* [uipolish]
                                                      * stock (song_scenemgr_pattern.png): the lit box's labels are white */
 }
 static uint32_t dark(uint32_t c, float k) { return mix(0xff000000u, c, k); }
@@ -783,18 +806,18 @@ static void sbpm_decide(void *ctx, const char *path, const part_t *p, choice_t *
     if (p->kind == P_TEXT) {
         const char *u = strchr(k, '_');
         const int i = u ? atoi(u + 1) : 0;
-        ch->text = strstr(k, "text_011") ? "SET SCENE BPM" : i >= 1 && i <= 4 ? SBPM_BT[i - 1] : NULL;
+        ch->text = PM_HAS(k, "text_011") ? "SET SCENE BPM" : i >= 1 && i <= 4 ? SBPM_BT[i - 1] : NULL;
         ch->text_size = 20; ch->text_xscale = 90; ch->text_base = 19; ch->text_align = 1; ch->text_color = 0xffced3deu;
-        if (strstr(k, "text_011")) ch->text_color = 0xffffffffu;
+        if (PM_HAS(k, "text_011")) ch->text_color = 0xffffffffu;
         return;
     }
-    if (strstr(k, "p0370_bpmnumbar")) { ch->show = sbpm10 < 0; return; }
-    if (strstr(k, "p0395_bpmdot")) { ch->show = sbpm10 >= 0; return; }
-    if (strstr(k, "p0385_bpmnums")) {
+    if (PM_HAS(k, "p0370_bpmnumbar")) { ch->show = sbpm10 < 0; return; }
+    if (PM_HAS(k, "p0395_bpmdot")) { ch->show = sbpm10 >= 0; return; }
+    if (PM_HAS(k, "p0385_bpmnums")) {
         if (sbpm10 < 0) { ch->show = 0; return; }
         snprintf(d[3], 24, "p%04d_bpmnums%d", 385 + sbpm10 % 10, sbpm10 % 10); ch->pic = d[3]; return;
     }
-    if (strstr(k, "p0375_bpmnum")) {
+    if (PM_HAS(k, "p0375_bpmnum")) {
         const int i = p->index - 1, v = i == 0 ? sbpm10 / 1000 % 10 : i == 1 ? sbpm10 / 100 % 10 : sbpm10 / 10 % 10;
         if (sbpm10 < 0) { ch->show = 0; return; }       /* stock: "060.0" (leading zero kept) */
         snprintf(d[i], 24, "p%04d_bpmnum%d", 375 + v, v); ch->pic = d[i]; return;
@@ -811,3 +834,4 @@ int scenebpm_hit(int x, int y)
     for (i = 0; i < 4; i++) if (sp16_in(x, y, i < 2 ? 128 + 136 * i : 406 + 136 * (i - 2), 310, 130, 50)) return i;
     return sp16_in(x, y, 109, 104, 582, 272) ? -1 : -2;
 }
+PM_CHECK(PM_WORDS * 32);                                              /* [optui] */

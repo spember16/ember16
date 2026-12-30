@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // [grainpower] The power-off (standby) sequence, in the order that keeps the unit quiet and the sticks clean
 // (docs/ATLAS_COMPARE.md item 1, OPTIMIZATION_NOTES item 22(a)). Plain C++, no JUCE: the Shell hands in the real
 // operations (Shell::goStandby), the Mac test (tools/bootmenu_test.cpp) fakes them and checks the order.
@@ -29,6 +31,7 @@
 // After a successful read-only remount nothing can be written to the stick, so the log has "... trying (holders: ...)"
 // before the remount and "... failed ..." after a failure: "trying" with no "failed" after it = it went read-only.
 #pragma once
+#include "../../src/plat/plat_power.h"          // [plat] what standby makes read-only
 #include <cerrno>
 #include <cstdio>
 #include <cstdlib>
@@ -68,7 +71,7 @@ inline std::vector<Target> roTargets (const std::string& table)
             p = q == std::string::npos ? line.size() : q;
         }
         const std::string& dir = f[1];
-        const bool want = dir.rfind ("/media/", 0) == 0 || dir == "/mnt/emmc";
+        const bool want = dir.rfind (PLAT_POWER_RO_PREFIX, 0) == 0 || dir == PLAT_POWER_RO_DIR;   // [plat]
         const bool rw = f[3] == "rw" || f[3].rfind ("rw,", 0) == 0;
         if (! want || ! rw) continue;
         bool dup = false;
@@ -272,7 +275,7 @@ struct Ops                                                   // (virtuals, not s
 // run from the internal eMMC (/mnt/emmc/sp16boot), so the log's home is not always a stick.
 inline bool holdsLog (const std::string& dir, const std::string& logFile)
 {
-    if (logFile.empty()) return dir.rfind ("/media/", 0) == 0;
+    if (logFile.empty()) return dir.rfind (PLAT_MEDIA_DIR, 0) == 0;
     return logFile.rfind (dir + "/", 0) == 0;
 }
 

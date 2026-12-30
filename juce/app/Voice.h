@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // [voice] The sample voice: everything that shapes one track's sound, as plain C++ (no JUCE, no allocation, no locks)
 // so it runs on the audio thread and builds natively in the Mac harness (tools/voice_test.cpp).
 //
@@ -30,6 +32,7 @@
 // Measured earlier on stock (emulator, sp16-new-app notes): volume (v/127)^2 [fxstock2: square law re-measured, was 1.44*(v/127)^2.08], balance pan, pad velocity
 // (V/127)^2.08 when bVelocityEffective, RESMPL/M.TMP tempo rule.
 #pragma once
+#include "Simd.h"                                       // [optaudio]
 #include "Stretch.h"
 #include "PitchPath.h"            // [pitchpath] stock varispeed read
 #define VC_STRETCH_POOL 1                  // [opt] B6: TrackVoices::ensureStretch exists (tests use it)
@@ -136,10 +139,36 @@ inline double lfoHz (int idx)
     const double x = std::max (0, std::min (127, idx)) / 127.0;
     return 1.0 / (0.0625 + 15.9375 * x * x);
 }
+// SYNC ([stockrates] stock 1.60, docs/STOCK_RATES.md): speed index 0..11 = round (norm * 11) -> cycle length in 16th steps
+// only EMBER16 before 2.0 had (its triplets): kept for old projects (LfoData sp16xLfoSync), the knob does not reach them.
+constexpr int kLfoSyncStock = 12, kLfoSyncAll = 16;
 inline double lfoSyncSteps (int idx)
 {
-    static const double s[12] = { 64, 32, 16, 8, 4, 2, 1, 0.5, 16.0 / 3, 8.0 / 3, 4.0 / 3, 2.0 / 3 };
-    return s[std::max (0, std::min (11, idx))];
+    static const double s[kLfoSyncAll] = { 0.5, 1, 2, 3, 4, 8, 12, 16, 32, 48, 64, 128, 2.0 / 3, 4.0 / 3, 8.0 / 3, 16.0 / 3 };
+    return s[std::max (0, std::min (kLfoSyncAll - 1, idx))];
+}
+inline const char* lfoSyncName (int idx)
+{
+    static const char* const s[kLfoSyncAll] = { "1/2", "1", "2", "3", "4", "8", "12", "16", "32", "48", "64", "128", "2/3", "4/3", "8/3", "16/3" };
+    return s[std::max (0, std::min (kLfoSyncAll - 1, idx))];
+}
+inline int lfoSyncIndex (double norm) { return std::max (0, std::min (kLfoSyncStock - 1, (int) std::nearbyint ((float) norm * 11.0f))); }   // half to even, as stock
+inline double lfoSyncNorm (int idx) { return (double) (float) (std::max (0, std::min (kLfoSyncStock - 1, idx)) / 11.0f); }
+inline int lfoSyncNearest (int idx)                       // stock's entry closest in length (ratio)
+{
+    int best = 0;
+    for (int i = 1; i < kLfoSyncStock; ++i)
+        if (std::fabs (std::log (lfoSyncSteps (i) / lfoSyncSteps (idx))) < std::fabs (std::log (lfoSyncSteps (best) / lfoSyncSteps (idx))) - 1e-9) best = i;
+    return best;
+}
+inline int lfoSyncTurn (int idx, int d)                   // the knob: stock's entries; from an old triplet to its neighbour
+{
+    if (idx >= kLfoSyncStock)
+    {
+        int up = 0; while (up < kLfoSyncStock - 1 && lfoSyncSteps (up) < lfoSyncSteps (idx)) ++up;
+        idx = d > 0 ? up - 1 : up;
+    }
+    return std::max (0, std::min (kLfoSyncStock - 1, idx + d));
 }
 
 enum class Stretch : int { Off = 0, Resample = 1, MT = 2 };
@@ -189,6 +218,7 @@ struct VoiceParams
     // LfoData
     int lfoShape = Sine, lfoSpeed = 21, lfoDepth = 63, lfoPhase = 0, lfoDest = DestNone;
     bool lfoSync = false, lfoRetrigger = true, lfoBypass = false;
+    bool lfoTrigHalf = false;                           // [lfofix] TRIGGER ON = FULL & HALF (stock LfoData triggerOn "FullAndHalf")
     uint32_t lfoSeed = 0;
     // SliceData
     int slices = 1;
@@ -215,12 +245,13 @@ struct StepOverrides
     // step locks (stock StepData ids, see applyStepLocks); -1 / INT_MIN = the track's value
     int64_t start = -1, loopStart = -1, length = -1;  // absolute samples
     int attack = -1, hold = -1, release = -1;         // envelope indices 0..127
-    int lfoSpeed = -1, lfoDepth = INT_MIN;            // track LFO (held until the next hit that has no lock)
+    int lfoSpeed = -1, lfoDepth = INT_MIN;            // (lfoSpeedLockOf) track LFO (held until the next hit that has no lock)
     int decay = -1, sustain = -1;                     // [mod] 1.63 DECAY / SUSTAIN locks (step ids 0x11 / 0x12, 0..127)
     unsigned grainLockSet = 0;                        // [grain] bit k: knob k locked by the step (ids 0x13..0x15)
     int grainLock[grn::NumKnobs] {};
     unsigned waveLockSet = 0;                         // [wave] bit k: knob k locked (ids 0x13..0x15 tagged WAVE, Wave.h)
     int waveLock[wav::NumKnobs] {};
+    bool step = false;                                // [ringout] a sequencer step's hit (false: a pad / MIDI IN note, held by hand)
     int volume = -1, pan = INT_MIN, send = -1;        // [fxstock2] VOLUME / PAN / SEND AMOUNT locks (ids 0xd / 0xe / 0xf)
 };
 
@@ -230,6 +261,8 @@ struct StepOverrides
 constexpr int32_t kNoLock = -0x8000;
 constexpr double kLockNorm = 2097151.0;
 inline int lockIndex (int32_t v) { return (int) std::lround (std::max (0.0, std::min (1.0, v / kLockNorm)) * 127.0); }
+// [stockrates] LFO SPEED lock (id 8, norm): FREE index in the low byte, SYNC entry above it (the track's SYNC decides)
+inline int lfoSpeedLockOf (int32_t raw) { return lockIndex (raw) | lfoSyncIndex (std::max (0.0, raw / kLockNorm)) << 8; }
 inline void applyStepLocks (StepOverrides& o, const int32_t* lock, int n, float velocity01)
 {
     auto get = [&] (int id) { return id < n ? lock[id] : kNoLock; };
@@ -241,7 +274,7 @@ inline void applyStepLocks (StepOverrides& o, const int32_t* lock, int n, float 
     if (get (5) != kNoLock) o.attack = lockIndex (get (5));
     if (get (6) != kNoLock) o.hold = lockIndex (get (6));
     if (get (7) != kNoLock) o.release = lockIndex (get (7));
-    if (get (8) != kNoLock) o.lfoSpeed = lockIndex (get (8));
+    if (get (8) != kNoLock) o.lfoSpeed = lfoSpeedLockOf (get (8));
     if (get (9) != kNoLock) o.lfoDepth = (int) get (9);
     // [fxstock2] VOLUME 0..127 / PAN -64..64 / SEND AMOUNT 0..127 as plain ints (stock saved .prj: 95, -3, 7, 50, -64);
     // the track's volume / pan unit takes them for this hit (stock audio: the level stays until the next hit, a hit
@@ -328,6 +361,9 @@ public:
     bool done() const { return stage == Idle; }
     bool faded() const { return dk < 1.0f && ds == 0.0f && m < 1.0e-5f && stage != Attack; }   // [wave] DECAY to -100 dB, SUSTAIN 0
     Stage getStage() const { return stage; }
+    bool endless() const { return (stage == Attack || stage == Hold) && (infHold || infRelease); }   // [ringout] no end of its own (HOLD / RELEASE INF)
+    bool releaseInf() const { return infRelease; }                                                   // [ringout]
+    int64_t releaseLen() const { return relLen; }                                                    // [ringout] samples
     float getLevel() const { return level; }            // the stock envelope level (without DECAY)
 
     // fills g[0..n) with the envelope; returns the number of samples before it ended (== n while running)
@@ -335,11 +371,16 @@ public:
     {
         for (int i = 0; i < n; ++i)
         {
+            if (stage == Hold && dk >= 1.0f)                       // [optaudio] no DECAY: a constant until the HOLD ends
+            {
+                const int r = infHold ? n - i : (int) std::min<int64_t> (n - i, left - 1);
+                if (r > 0) { std::fill (g + i, g + i + r, level * m); if (! infHold) left -= r; i += r; if (i >= n) return n; }
+            }
             switch (stage)
             {
                 case Idle: std::fill (g + i, g + n, 0.0f); return i;
                 case Attack:
-                    level = (float) ++k * inc;                   // counter based: no drift on long attacks
+                    level = toFloat (++k) * inc;                 // counter based: no drift on long attacks
                     if (curveA) { const float u = 1.0f - level; level = 1.0f - u * u * u; }   // [touch2] Curve
                     if (--left <= 0) { g[i] = level * m; level = 1.0f; endAttack (k); continue; }
                     break;
@@ -351,7 +392,7 @@ public:
                 case Release:
                     if (dthru && dk < 1.0f) m = ds + (m - ds) * dk; // [mod] option C (default): also in the release
                 {   // [r3fix] counter based like stock: exactly L0 x (1 - j/N) (Curve: cubed), sample N = 0; no float drift
-                    const float u = 1.0f - (float) ++rj / (float) rN;
+                    const float u = 1.0f - toFloat (++rj) / toFloat (rN);
                     level = relCurve ? relL0 * u * u * u : relL0 * u;   // [touch2] Curve
                     if (--left <= 0 || u <= 0.0f) { level = 0.0f; g[i] = 0.0f; stage = Idle; std::fill (g + i, g + n, 0.0f); return i; }
                     break;
@@ -371,6 +412,8 @@ private:
     bool infHold = true;
     bool infRelease = false;                             // [unitfix2] RELEASE 127 = INF
     bool curveA = false, curveR = false, relCurve = false;   // [touch2] Curve settings; this release is cubic
+    // [optaudio] a count as float: through 32 bits when it fits (the same value; 64 bits is a library call per sample here)
+    static float toFloat (int64_t v) { return v <= INT_MAX && v >= 0 ? (float) (int32_t) v : (float) v; }
     float relL0 = 0;                                        // [touch2] release start level
     int64_t rN = 1, rj = 0;                                 // [r3fix] release length, samples done
 
@@ -398,7 +441,7 @@ private:
 class Lfo
 {
 public:
-    void reset (const VoiceParams& p) { phase = p.lfoPhase / 128.0; seed = p.lfoSeed * 2654435761u + 12345u; held = nextRandom(); }
+    void reset (const VoiceParams& p) { phase = std::max (0, std::min (99, p.lfoPhase)) / 100.0; seed = p.lfoSeed * 2654435761u + 12345u; held = nextRandom(); }
     void noteOn (const VoiceParams& p) { if (p.lfoRetrigger) reset (p); }
     bool active (const VoiceParams& p) const { return ! p.lfoBypass && p.lfoDest != DestNone && p.lfoDepth != 0; }
 
@@ -422,10 +465,21 @@ public:
     float offset (const VoiceParams& p) const { return active (p) ? value (p.lfoShape) * (float) p.lfoDepth / 128.0f : 0.0f; }
     // [mod] the raw wave for the mod bus (DEST 1 / DEST 2 / PROB / MUTE each scale it by their own depth)
     float wave (const VoiceParams& p) const { return p.lfoBypass ? 0.0f : value (p.lfoShape); }
+    double phaseNow() const { return phase; }                     // [lfoanim] 0..1 (the LFO page's playhead)
 
     void advance (const VoiceParams& p, int n, double samplesPerStep)
     {
-        const double cycles = p.lfoSync ? n / (lfoSyncSteps (p.lfoSpeed) * samplesPerStep) : n * lfoHz (p.lfoSpeed) / kRate;
+        // [optaudio] the two double divisions only when something they read changed (the same value otherwise)
+        if (n != cN || p.lfoSpeed != cSpeed || p.lfoSync != cSync || (cSync && samplesPerStep != cSps))
+        {
+            cN = n; cSpeed = p.lfoSpeed; cSync = p.lfoSync; cSps = samplesPerStep;
+            cCycles = p.lfoSync ? n / (lfoSyncSteps (p.lfoSpeed) * samplesPerStep) : n * lfoHz (p.lfoSpeed) / kRate;
+        }
+        again();
+    }
+    void again()                                                  // [optaudio] the same step as last time
+    {
+        const double cycles = cCycles;
         // [opt] phase kept in [0, 1) (reset sets it there, cycles >= 0): a crossed cycle = phase reaching 1 - the same
         // test as floor (phase) changing, without three libm floor calls per track per block
         phase += cycles;
@@ -436,6 +490,7 @@ private:
     double phase = 0;
     uint32_t seed = 1;
     float held = 0;
+    int cN = 0, cSpeed = 0; bool cSync = false; double cSps = 0.0, cCycles = 0.0;   // [optaudio] advance()'s last step
     float nextRandom() { seed = seed * 1664525u + 1013904223u; return (float) ((seed >> 8) & 0xffff) / 32767.5f - 1.0f; }
 };
 
@@ -534,6 +589,7 @@ public:
                        p.ampSync ? syncStageUnit (tempo) : kStageUnit, p.attackCurve, p.releaseCurve);   // [touch2]
         }
         gateLeft = (o != nullptr && p.gate) ? o->gateSamples : -1;
+        byHand = p.gate && ! (o != nullptr && o->step); lastPass = false;          // [ringout]
         // [grain] a GRAIN note: a fresh cloud (the old note fades out in the other voice slot) with this step's locks
         grainOn = p.engine == EngineGrain;
         if (grainOn)
@@ -569,7 +625,19 @@ public:
     void startAfter (int samples) { wait = std::max (0, samples); if (gateLeft >= 0) gateLeft += wait; }
     int closing() const { return on ? env.closing() : 0; }
 
-    void release() { env.release(); }              // Gate tracks: pad / note off
+    void release() { env.release(); byHand = false; }   // Gate tracks: pad / note off
+    // [ringout] the track was just muted (UTILITY MUTE = RING OUT) and no step will replace this note any more: one that would
+    // sound for ever gets an end. A looped sample plays the pass it is in to the region's end, as when LOOP is switched OFF
+    // under it (render below); a loop shorter than the track's RELEASE (a held tone) and WAVE's oscillator take the RELEASE at
+    // once. One-shots, step gates and finite HOLDs end by themselves; a Gate pad still held by hand waits for its release.
+    void finish()
+    {
+        if (! on || byHand || ! env.endless() || (gateLeft >= 0 && ! env.releaseInf())) return;
+        if (waveOn) { if (env.releaseInf()) env.close(); else env.release(); return; }
+        const double r = mt ? mtSpeed : baseRate;
+        if (loop && ! env.releaseInf() && (double) env.releaseLen() * r > (double) (regionEnd - loopPoint)) env.release();
+        else lastPass = true;
+    }
     // [mod] DECAY / SUSTAIN for this block: track values (or this note's step locks) + modulation (index offsets)
     void setDecay (const VoiceParams& p, float dOff, float sOff)
     {
@@ -597,7 +665,7 @@ public:
         // [voice] PLAYBACK LOOP / REVERSE act on the sounding note (stock 1.60, emulator wave 10: LOOP OFF mid-loop =
         // plays on to the region end and stops; REVERSE flips the direction at once). START / LENGTH / LOOP START and
         // the AMP stages stay as they were at note-on (measured: docs/VOICE_LIVE.md). M.TMP ignores REVERSE.
-        loop = p.loop; reverse = p.reverse && ! mt;
+        loop = p.loop && ! lastPass; reverse = p.reverse && ! mt;                  // [ringout] lastPass
         if (gateLeft >= 0) { if (gateLeft <= n) { env.release(); gateLeft = -1; } else gateLeft -= n; }
         float g[kMaxBlock];
         const int envN = env.render (g, n);
@@ -629,6 +697,7 @@ public:
 
 private:
     bool on = false, loop = false, reverse = false, mt = false, firstBlock = true, mtAudible = true;
+    bool byHand = false, lastPass = false;                  // [ringout] a Gate note a pad / key holds; no further loop pass (finish)
     bool grainOn = false;                                   // [grain]
     bool waveOn = false;                                    // [wave]
     unsigned waveLockSet = 0;
@@ -672,6 +741,16 @@ private:
         }
     }
 
+    // [optaudio] d += ((x * lv) * gain) * env
+    static void addRead (float* d, const float* x, float lv, float gain, const float* env, int n)
+    {
+        int i = 0;
+#if SP16_SIMD
+        for (; i + 4 <= n; i += 4)
+            vst1q_f32 (d + i, vaddq_f32 (vld1q_f32 (d + i), vmulq_f32 (vmulq_n_f32 (vmulq_n_f32 (vld1q_f32 (x + i), lv), gain), vld1q_f32 (env + i))));
+#endif
+        for (; i < n; ++i) { const float v = x[i] * lv; d[i] += v * gain * env[i]; }
+    }
     int renderPlain (const VoiceParams& p, const BlockMods& bm, float* L, float* R, const float* g, int n, float dL, float dR)
     {
         switch (p.fmt)                                   // [pcm] the format once per block
@@ -712,10 +791,37 @@ private:
         const float lv2 = ps.h.level2, lv1 = lv2 * 0.5f;
         const bool filt = ps.lpNext;
         const bool snap = std::fabs (rate - 1.0) <= (double) pp::kEps;
+        if (! readScalar() && std::fabs (rate) <= kMaxRunRate) return renderRuns<F> (p, L, R, g, n, dL, dR, rate, last, lastRead, lv1, lv2, filt, snap);   // [optaudio]
         float l = gL, r = gR;
         int i = 0;
         for (; i < n; ++i)
         {
+            // [optaudio] speed 1 from a whole sample (PITCH 0, the usual drum hit): whole-sample reads up to the region's
+            // end. The same products in the same order as below, without its double arithmetic per sample
+            if (! reverse && rate == 1.0 && ! filt && pos >= 0.0 && pos == (double) (int) pos)
+            {
+                const int k0 = (int) pos, m = (int) std::min<double> ((double) (n - i), lastRead - pos);   // reads k0 + 1 .. k0 + m <= lastRead
+                if (m > 0)
+                {
+                    float x[kMaxBlock], y[kMaxBlock];
+                    for (int j = 0; j < m; ++j) x[j] = pcm::at<F> (a, k0 + 1 + j);
+                    if (! mono) for (int j = 0; j < m; ++j) y[j] = pcm::at<F> (b, k0 + 1 + j);
+                    if (dL == 0.0f && dR == 0.0f)
+                    {
+                        addRead (L + i, x, lv1, l, g + i, m);
+                        addRead (R + i, mono ? x : y, lv1, r, g + i, m);
+                    }
+                    else
+                        for (int j = 0; j < m; ++j)
+                        {
+                            l += dL; r += dR;
+                            const float e = g[i + j], xl = x[j] * lv1, xr = mono ? xl : y[j] * lv1;
+                            L[i + j] += xl * l * e; R[i + j] += xr * r * e;
+                        }
+                    pos += (double) m; i += m;
+                    if (i >= n) break;
+                }
+            }
             if (! reverse)
             {
                 // [voice] stock reads AFTER advancing, START + 1 .. START + LENGTH inclusive (the file's last sample
@@ -724,7 +830,7 @@ private:
                 pos += rate;
                 if (snap)
                 {
-                    const double w = std::floor (pos), f = pos - w;
+                    const double w = pos >= 0.0 && pos < 2147483647.0 ? (double) (int) pos : std::floor (pos), f = pos - w;   // [optaudio] floor without the library call
                     if (f > (double) pp::kEps) pos = f > pp::kSnapFine ? pos - f * pp::kSnapRate : w;
                 }
                 if (pos >= lastRead + 1.0)
@@ -781,6 +887,129 @@ private:
         return i;
     }
 
+public:
+    static bool& readScalar() { static bool b = false; return b; }                  // [optaudio] tests: the sample loop above
+private:
+    // [optaudio] renderPlainT's loop in runs: the positions first (its own double arithmetic, sample by sample), then the file
+    // samples the run needs as one window of floats, every half-sample point in it (NEON, four at a time instead of 22 reads
+    // and conversions a point), the interpolation four outputs at a time, the filters both channels at once. Same values, bit
+    // for bit (tools/voiceread_test.cpp): each sum keeps its order.
+    static constexpr double kMaxRunRate = 16.0;
+    static constexpr int kRun = 64, kSpan = 448;                                    // outputs a run, file samples it may span
+    template <int F>
+    int renderRuns (const VoiceParams& p, float* L, float* R, const float* g, int n, float dL, float dR, double rate, int last, double lastRead,
+                    float lv1, float lv2, bool filt, bool snap)
+    {
+        const void* a = p.L;
+        const void* b = p.R;
+        const bool mono = a == b;
+        float l = gL, r = gR;
+        int i = 0;
+        bool end = false;
+        while (i < n && ! end)
+        {
+            int32_t k[kRun]; float f[kRun];
+            int m = 0, lo = 0, hi = 0;
+            bool whole = true, frac = true;
+            for (; m < kRun && i + m < n; ++m)
+            {
+                const double was = pos;
+                if (! reverse)
+                {
+                    pos += rate;
+                    if (snap)
+                    {
+                        const double w = pos >= 0.0 && pos < 2147483647.0 ? (double) (int) pos : std::floor (pos), q = pos - w;
+                        if (q > (double) pp::kEps) pos = q > pp::kSnapFine ? pos - q * pp::kSnapRate : w;
+                    }
+                    if (pos >= lastRead + 1.0)
+                    {
+                        if (! loop) { pos -= rate; end = true; break; }
+                        pos = (double) loopPoint + (pos - lastRead - 1.0);
+                        if (pos >= lastRead + 1.0) pos = (double) loopPoint;
+                    }
+                }
+                else if (pos < (double) regionStart)
+                {
+                    if (! loop) { end = true; break; }
+                    pos = (double) (regionEnd - 1 - (loopPoint - regionStart));
+                }
+                const int at = (int) pos;
+                if (m > 0 && (std::max (hi, at) - std::min (lo, at) > kSpan || (reverse ? at > k[m - 1] : at < k[m - 1]))) { pos = was; break; }   // a wrap / too far apart: the next run
+                lo = m > 0 ? std::min (lo, at) : at; hi = m > 0 ? std::max (hi, at) : at;
+                k[m] = at; f[m] = (float) (pos - (double) at);
+                if (f[m] == 0.0f) frac = false; else whole = false;
+                if (reverse) pos -= rate;
+            }
+            if (m == 0) break;
+            float x[kRun], y[kRun];
+            readRun<F> (a, k, f, m, lo, hi, last, lv1, lv2, whole, frac, x);
+            if (! mono) readRun<F> (b, k, f, m, lo, hi, last, lv1, lv2, whole, frac, y);
+            if (filt) { if (mono) std::memcpy (y, x, sizeof (float) * (size_t) m); ps.filterBlock (x, y, m); }
+            const float* const yr = mono && ! filt ? x : y;
+            if (dL == 0.0f && dR == 0.0f) { addRead (L + i, x, 1.0f, l, g + i, m); addRead (R + i, yr, 1.0f, r, g + i, m); }
+            else
+                for (int j = 0; j < m; ++j)
+                {
+                    l += dL; r += dR;
+                    const float e = g[i + j];
+                    L[i + j] += x[j] * l * e; R[i + j] += yr[j] * r * e;
+                }
+            i += m;
+        }
+        ps.endBlock();
+        return i;
+    }
+    // one channel of a run: positions k + f, all within [lo, hi] -> out, at the level
+    template <int F>
+    static void readRun (const void* src, const int32_t* k, const float* f, int m, int lo, int hi, int last, float lv1, float lv2, bool whole, bool frac, float* out)
+    {
+        float w[kSpan + 32], h[kSpan + 8];
+        if (whole)
+        {
+            pcm::window<F> (src, lo, hi - lo + 1, last, w);
+            for (int j = 0; j < m; ++j) out[j] = w[k[j] - lo] * lv1;
+            return;
+        }
+        const int w0 = lo - 11;                                                     // the first half point is j = lo - 1: 10 before it
+        pcm::window<F> (src, w0, hi - lo + 25, last, w);                            // .. hi + 1 + 12
+        pp::halfPoints (w, hi - lo + 3, h);                                         // h[j - (lo - 1)], j = lo - 1 .. hi + 1
+        const float* const e = w + 11;                                              // e[k - lo] = the file sample k
+        int j = 0;
+#if SP16_SIMD
+        for (; j + 4 <= m; j += 4)
+        {
+            float q[4][4];
+            for (int c = 0; c < 4; ++c)
+            {
+                const int d = k[j + c] - lo;
+                const float x0 = e[d], x1 = k[j + c] + 1 <= last ? e[d + 1] : e[last - lo];
+                if (f[j + c] < 0.5f) { q[c][0] = h[d]; q[c][1] = 0.5f * x0; q[c][2] = h[d + 1]; q[c][3] = 0.5f * x1; }
+                else { q[c][0] = 0.5f * x0; q[c][1] = h[d + 1]; q[c][2] = 0.5f * x1; q[c][3] = k[j + c] + 1 <= last ? h[d + 2] : h[last - lo + 1]; }
+            }
+            const float32x4x2_t A = vtrnq_f32 (vld1q_f32 (q[0]), vld1q_f32 (q[1])), B = vtrnq_f32 (vld1q_f32 (q[2]), vld1q_f32 (q[3]));
+            const float32x4_t p0 = vcombine_f32 (vget_low_f32 (A.val[0]), vget_low_f32 (B.val[0])), p1 = vcombine_f32 (vget_low_f32 (A.val[1]), vget_low_f32 (B.val[1])),
+                              p2 = vcombine_f32 (vget_high_f32 (A.val[0]), vget_high_f32 (B.val[0])), p3 = vcombine_f32 (vget_high_f32 (A.val[1]), vget_high_f32 (B.val[1]));
+            const float32x4_t fr = vld1q_f32 (f + j);
+            const uint32x4_t up = vcgeq_u32 (vreinterpretq_u32_f32 (fr), vdupq_n_u32 (0x3f000000u));    // f >= 0.5 (f >= 0: ordered as integers)
+            const float32x4_t t = vbslq_f32 (up, vmulq_n_f32 (vsubq_f32 (fr, vdupq_n_f32 (0.5f)), 2.0f), vaddq_f32 (fr, fr));
+            const float32x4_t m1 = vsubq_f32 (t, vdupq_n_f32 (1.0f)), m2 = vsubq_f32 (t, vdupq_n_f32 (2.0f)), t1 = vaddq_f32 (t, vdupq_n_f32 (1.0f));
+            const float32x4_t a = vmulq_f32 (vmulq_n_f32 (vmulq_f32 (vmulq_f32 (vnegq_f32 (t), m1), m2), 1.0f / 6.0f), p0),
+                              b = vmulq_f32 (vmulq_n_f32 (vmulq_f32 (vmulq_f32 (t1, m1), m2), 0.5f), p1),
+                              c = vmulq_f32 (vmulq_n_f32 (vmulq_f32 (vmulq_f32 (t1, t), m2), 0.5f), p2),
+                              d = vmulq_f32 (vmulq_n_f32 (vmulq_f32 (vmulq_f32 (t1, t), m1), 1.0f / 6.0f), p3);
+            vst1q_f32 (out + j, vmulq_n_f32 (vaddq_f32 (vsubq_f32 (vaddq_f32 (a, b), c), d), lv2));
+        }
+#endif
+        for (; j < m; ++j)
+        {
+            const int d = k[j] - lo;
+            const float x0 = e[d], x1 = k[j] + 1 <= last ? e[d + 1] : e[last - lo];
+            if (f[j] < 0.5f) out[j] = pp::lagrange (h[d], 0.5f * x0, h[d + 1], 0.5f * x1, f[j] + f[j]) * lv2;
+            else out[j] = pp::lagrange (0.5f * x0, h[d + 1], 0.5f * x1, k[j] + 1 <= last ? h[d + 2] : h[last - lo + 1], (f[j] - 0.5f) * 2.0f) * lv2;
+        }
+        if (! frac) for (j = 0; j < m; ++j) if (f[j] == 0.0f) out[j] = e[k[j] - lo] * lv1;
+    }
     // [grain] GRAIN: the play position only moves (OneShot end, LOOP wrap, reverse) - no sample read under the cloud -
     // and the grain engine renders the block; envelope, velocity, volume, pan as any voice.
     int renderGrain (const VoiceParams& p, const BlockMods& bm, float* L, float* R, const float* g, int n, float dL, float dR)
@@ -872,12 +1101,14 @@ private:
 class ParamMailbox
 {
 public:
+    std::atomic<bool>* any = nullptr;                              // [optaudio] TrackVoices::mailAny: raised after a post
     void post (const VoiceParams& p)                               // UI thread
     {
         seq.fetch_add (1, std::memory_order_acq_rel);
         std::memcpy (static_cast<void*> (&box), &p, sizeof p);
         seq.fetch_add (1, std::memory_order_release);
         dirty.store (true, std::memory_order_release);
+        if (any != nullptr) any->store (true, std::memory_order_release);
     }
     bool take (VoiceParams& out)                                   // audio thread; false = nothing new / try later
     {
@@ -915,7 +1146,7 @@ public:
             if (s.load (std::memory_order_relaxed) == nullptr) s.store (new LockedTwoBand(), std::memory_order_release);
     }
     int stretchers() const { int c = 0; for (auto& tr : stretch) for (auto& s : tr) c += s.load() != nullptr; return c; }
-    TrackVoices() = default;
+    TrackVoices() { for (auto& m : mail) m.any = &mailAny; }
     TrackVoices (const TrackVoices&) = delete;
     TrackVoices& operator= (const TrackVoices&) = delete;
     ~TrackVoices() { for (auto& tr : stretch) for (auto& s : tr) delete s.load(); }
@@ -926,19 +1157,22 @@ public:
     int freshStart = kCloseSamples;                                // [r3fix] a note from silence starts this late (tests: 0)
     void takeParams()
     {
-        guard &= ~guardOff.exchange (0, std::memory_order_acq_rel);    // [scenecut]
+        if (guardOff.load (std::memory_order_relaxed) != 0) guard &= ~guardOff.exchange (0, std::memory_order_acq_rel);    // [scenecut]
+        // [optaudio] the 16 mailboxes only after a post (a take that met one half written: its post raises the flag again)
+        if (mailAny.load (std::memory_order_relaxed) && mailAny.exchange (false, std::memory_order_acquire))
         for (int t = 0; t < 16; ++t)
         {
-            if (! (guard >> t & 1u)) { mail[t].take (params[t]); continue; }
+            if (! (guard >> t & 1u)) { if (mail[t].take (params[t])) calmT &= ~(1u << t); continue; }
             VoiceParams v;                                         // [scenecut] a track the scene hand-over gave new
-            if (mail[t].take (v) && v.L == guardL[t]) params[t] = v;   // settings: an old scene's snapshot, posted before
+            if (mail[t].take (v) && v.L == guardL[t]) { params[t] = v; calmT &= ~(1u << t); }   // settings: an old scene's snapshot, posted before
         }                                                          // the UI saw the change, is dropped (its sample)
         bus.beginBlock();
     }
     // [scenecut] audio: track t now plays the sample at L (Engine::applyHandover); UI: guardOff = the tracks whose
     // new scene the UI has posted (ProjectService::takeScene), from then on its snapshots apply again
-    void guardTrack (int t, const void* L) { guard |= 1u << t; guardL[t] = L; }
+    void guardTrack (int t, const void* L) { guard |= 1u << t; guardL[t] = L; calmT &= ~(1u << t); }
     std::atomic<uint32_t> guardOff { 0 };
+    std::atomic<bool> mailAny { true };                            // [optaudio]
     void closeTrack (int t) { v[t][0].close(); v[t][1].close(); }   // [scenecut] the short choke fade
     uint32_t guard = 0;                                            // [scenecut] audio thread
     const void* guardL[16] {};
@@ -951,6 +1185,7 @@ public:
     {
         const auto& p = params[t];
         if (! p.used) return;
+        calmT &= ~(1u << t);                                       // [optaudio]
         int after = 0;                                             // [voice] the new note waits for these closes
         // [stockgaps] stock 1.40+ (addendum 5.4; 1.60 emulator 2026-12-01: a muted track's hit starts its voice, silent,
         // heard when unmuted, and the group keeps playing): a silent track (MUTE, or SOLO elsewhere: UNVERIFIED on stock)
@@ -984,6 +1219,7 @@ public:
         // 44-sample close stage always runs first (INFERRED); retriggers already wait for the old note's close
         nv.startAfter (std::max (after, freshStart));
     }
+    void finishTrack (int t) { v[t][0].finish(); v[t][1].finish(); }   // [ringout] muted: endless notes get an end
     void cutTrack (int t) { v[t][0].close(); v[t][1].close(); }   // [pads audit] SHIFT + pad: the track's sound stops
     void noteOff (int t)                                           // Gate tracks only
     {
@@ -1020,8 +1256,10 @@ public:
             shownPos[t].store (-1, std::memory_order_relaxed);                      // [pbplay]
             lfo[t].advance (lp, n, samplesPerStep);
             if (t == grainWatch.load (std::memory_order_relaxed)) publishGrain (t);  // [grain] (shows "stopped")
+            quietDone[t] = true;                                                     // [optaudio] see settle()
             return false;
         }
+        quietDone[t] = false;                                      // [optaudio]
         BlockMods bm;
         bm.pitchCent = bt.pitchCent; bm.volume = bt.volume; bm.pan = bt.pan; bm.dry = true;
         bus.grainMods (t, bm.grain, bm.grainAt);                   // [merge] LFO / ENV / aftertouch -> GRAIN knobs
@@ -1058,6 +1296,13 @@ public:
         {
             float m = postMix[t];
             const float mt = post ? 1.0f : 0.0f;
+            if (gv.left == 0 && ga.left == 0 && gb.left == 0 && m == mt)                        // [optaudio] settled: constants
+            {
+                const float pa = ga.cur, pb = gb.cur, v = gv.cur, s = 1.0f - m + m * v;
+                simd::scaleTo (preL, L, pa, n); simd::scale (preL, s, n); simd::scaleTo (preR, R, pb, n); simd::scale (preR, s, n);
+                simd::scale (L, pa * v, n); simd::scale (R, pb * v, n);
+                return;
+            }
             for (int i = 0; i < n; ++i)
             {
                 const float pa = ga.next(), pb = gb.next(), v = gv.next();
@@ -1073,7 +1318,7 @@ public:
         if (gv.left == 0 && ga.left == 0 && gb.left == 0)                                  // [rlevel] settled: constant
         {
             const float l = ga.cur * gv.cur, r = gb.cur * gv.cur;
-            for (int i = 0; i < n; ++i) { L[i] *= l; R[i] *= r; }
+            simd::scale (L, l, n); simd::scale (R, r, n);
             return;
         }
         for (int i = 0; i < n; ++i) { const float pa = ga.next(), pb = gb.next(), v = gv.next(); L[i] *= pa * v; R[i] *= pb * v; }
@@ -1097,9 +1342,10 @@ public:
         if (! bus.surelyFires (t, probPct)) return;
         if (! volLocked) hitVol[t] = -1;
         if (! panLocked) hitPan[t] = INT_MIN;
+        calmT &= ~(1u << t);                                       // [optaudio]
     }
     // [locks] a LATCH VOLUME / PAN lock: a hit without its own lock keeps the latched value (INT_MIN / -1 = leave)
-    void latchHit (int t, int vol, int pan) { if (vol >= 0) hitVol[t & 15] = vol; if (pan != INT_MIN) hitPan[t & 15] = pan; }
+    void latchHit (int t, int vol, int pan) { if (vol >= 0) hitVol[t & 15] = vol; if (pan != INT_MIN) hitPan[t & 15] = pan; calmT &= ~(1u << (t & 15)); }
     // [rlevel] idle track (no voice, no FX tail): its volume / pan ramps still advance by n samples, as stock's units
     void resetTrackGain (int t, int n)
     {
@@ -1109,6 +1355,33 @@ public:
         gainTargets (t, vg, pL, pR);
         gVol[t].set (vg); gPanL[t].set (pL); gPanR[t].set (pR);
         gVol[t].skip (n); gPanL[t].skip (n); gPanR[t].skip (n);
+    }
+    // [optaudio] CALM tracks: a track with no voice and no FX running, whose modulation goes nowhere that outlives a
+    // block, does not need its whole block: only its LFO moves on (the engine calls calmAdvance on the audio thread and
+    // hands nothing to the pool). settle() decides it after a full idle block (renderTrackDry + resetTrackGain): the
+    // volume / pan ramps have landed, ENV DECAY's envelope is over, and no LFO / ENV / MOD row points at VOLUME, PAN,
+    // SEND, PROBABILITY / MUTE, a MIDI CC or an INSTRUMENT parameter. FX, PITCH, GRAIN, WAVE, note-start targets are set
+    // afresh by the first full block. New params, a hit, a lock restore end it (calmT); what moves by itself
+    // (pressure, touch strip, motion lanes, a watched LFO / GRAIN display) is asked every block. Audio thread only, never
+    // while the tracks render.
+    bool calm (int t) const
+    {
+        return (calmT >> t & 1u) != 0 && bus.still (t, params[t].mod) && t != lfoWatch.load (std::memory_order_relaxed) && t != grainWatch.load (std::memory_order_relaxed);
+    }
+    void calmAdvance (int t, int n, double samplesPerStep) { lfo[t].advance (lfoParams (t), n, samplesPerStep); }
+    // [optaudio] calm (t) for all 16; and their LFOs' next step, as long as (n, samplesPerStep) are those of the last calmAdvance
+    bool calmAll() const { return (calmT & 0xffffu) == 0xffffu && lfoWatch.load (std::memory_order_relaxed) < 0 && grainWatch.load (std::memory_order_relaxed) < 0 && bus.stillAll(); }
+    void calmAgain (int t) { lfo[t].again(); }
+    void settle (int t)
+    {
+        if (! quietDone[t]) return;
+        quietDone[t] = false;
+        const auto& p = params[t];
+        if (gainOn[t] && (gVol[t].left != 0 || gPanL[t].left != 0 || gPanR[t].left != 0)) return;
+        if (lfoSpeedLock[t] >= 0 || lfoDepthLock[t] != INT_MIN) return;       // (held LFO locks: the plain way)
+        if (! bus.settled (t, p.mod) || ! mod::Bus::passing (p.lfoDest) || ! mod::Bus::passing (p.mod.dest2) || ! mod::Bus::passing (p.mod.envDest)) return;
+        for (const auto& r : p.mod.mx.r) if (! mod::Bus::passing (r.dest)) return;
+        calmT |= 1u << t;
     }
     // [merge] the track's VOLUME (with its lock / LFO / ENV / AT) and PAN gains
     void gainTargets (int t, float& vg, float& pL, float& pR) const
@@ -1123,7 +1396,20 @@ public:
     void watchGrain (int t) { grainWatch.store (t, std::memory_order_relaxed); }
     // [fxanim] the TRACK MENU LFO tile's live trace: the watched track's LFO output (-1..1) of the newest block, -1 = none
     void watchLfo (int t) { lfoWatch.store (t, std::memory_order_relaxed); }
+    int lfoWatched() const { return lfoWatch.load (std::memory_order_relaxed); }   // [lfoanim]
+    // trigger (0xf), and with TRIGGER ON = FULL & HALF on a HALF one (0xb) too. FREE never. A PARAM step (8) never.
+    // Sample voices also restart it in noteOn (their FULL hits); MIDI / AS-1 / PLUGIN / NOTES TO tracks come here from
+    // the engine (steps, retrigs, live notes). 0 = our own writers' steps = FULL. Audio thread.
+    // UNVERIFIED: stock restarts 0x2c (44) frames after the trigger (+0x84 = offset + 0x2c); ours at the trigger. Stock's
+    void lfoTrigger (int t, int32_t flags)
+    {
+        const auto& p = params[t & 15];
+        const int32_t f = flags == 0 ? 0xf : flags;
+        if (! p.lfoRetrigger || ! (f & 2)) return;
+        if (f == 0xf || (p.lfoTrigHalf && f == 0xb)) lfo[t & 15].reset (p);
+    }
     float lfoShownValue() const { return lfoShown.load (std::memory_order_relaxed); }
+    float lfoShownPhase() const { return lfoShownPh.load (std::memory_order_relaxed); }      // [lfoanim]
     bool readGrain (grn::View& out) const { return grainBox.read (out); }
     bool readWave (wav::View& out) const { return waveBox.read (out); }   // [wave] the watched track's table position
     bool trackActive (int t) const { return v[t][0].active() || v[t][1].active(); }
@@ -1145,6 +1431,7 @@ private:
     std::atomic<bool> grainBusy { false };                        // [multicore] one publisher at a time (watch moved mid-block)
     std::atomic<int> lfoWatch { -1 };                             // [fxanim]
     std::atomic<float> lfoShown { 0.0f };                         // [fxanim]
+    std::atomic<float> lfoShownPh { -1.0f };                      // [lfoanim] the watched track's LFO phase (0..1)
     std::atomic<int> shownPos[16] { -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1 };   // [pbplay]
     float trackVol[16] {}, trackPan[16] {}, postMix[16] {};       // [mixout] POST send   // [merge] post-insert volume / pan
     GainRamp gVol[16], gPanL[16], gPanR[16];                       // [rlevel] stock 100-sample volume / pan ramps
@@ -1152,6 +1439,8 @@ private:
     int hitPan[16] { INT_MIN, INT_MIN, INT_MIN, INT_MIN, INT_MIN, INT_MIN, INT_MIN, INT_MIN, INT_MIN, INT_MIN, INT_MIN, INT_MIN, INT_MIN, INT_MIN, INT_MIN, INT_MIN };
     int hitSend[16] { -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1 };
     bool hitPitch[16] {};                                         // [motionrec] the last hit had its own pitch (lock / SCALE pad)
+    uint32_t calmT = 0;                                           // [optaudio] bit t: see calm()
+    bool quietDone[16] {};                                        // [optaudio] this block ran the idle path (any core)
     bool gainOn[16] {}, postIdle[16] {};                         // [rlevel] postIdle: snap the POST mix on the next sound
     grn::ViewBox grainBox;
     grn::View grainTmp;
@@ -1197,7 +1486,8 @@ private:
         in.m = &p.mod;
         const float w = lfo[t].wave (lp);
         in.wave = w;
-        if (t == lfoWatch.load (std::memory_order_relaxed)) lfoShown.store (w, std::memory_order_relaxed);   // [fxanim]
+        if (t == lfoWatch.load (std::memory_order_relaxed))                                      // [fxanim]
+        { lfoShown.store (w, std::memory_order_relaxed); lfoShownPh.store ((float) lfo[t].phaseNow(), std::memory_order_relaxed); }   // [lfoanim] + phase
         in.d1 = p.lfoDest; in.a1 = w * mod::depthAmount (lp.lfoDepth);
         in.d2 = p.mod.dest2; in.a2 = w * mod::depthAmount (p.mod.depth2);
         in.ampLevel = v[t][cur[t]].ampLevel();
@@ -1207,11 +1497,15 @@ private:
     }
     const VoiceParams& lfoParams (int t)                 // the track's params with held LFO step locks applied
     {
-        if (lfoSpeedLock[t] < 0 && lfoDepthLock[t] == INT_MIN) return params[t];
+        const auto& st = bus.stripNow();                          // [striprows] USER rows LFO SPEED / DEPTH: they win while touched
+        const bool sp = st.track == t && st.on && (st.lfoSpeed >= 0 || st.lfoDepth != INT_MIN);
+        if (lfoSpeedLock[t] < 0 && lfoDepthLock[t] == INT_MIN && ! sp) return params[t];
         auto& lt = lfoTmp[t];                                     // [multicore]
         lt = params[t];
-        if (lfoSpeedLock[t] >= 0) lt.lfoSpeed = lt.lfoSync ? std::min (11, lfoSpeedLock[t] * 12 / 128) : lfoSpeedLock[t];
+        if (lfoSpeedLock[t] >= 0) lt.lfoSpeed = lt.lfoSync ? lfoSpeedLock[t] >> 8 : lfoSpeedLock[t] & 0xff;   // [stockrates]
         if (lfoDepthLock[t] != INT_MIN) lt.lfoDepth = lfoDepthLock[t];
+        if (sp && st.lfoSpeed >= 0) lt.lfoSpeed = lt.lfoSync ? st.lfoSpeed >> 8 : st.lfoSpeed & 0xff;
+        if (sp && st.lfoDepth != INT_MIN) lt.lfoDepth = st.lfoDepth;
         return lt;
     }
 };

@@ -1,6 +1,9 @@
 #!/bin/sh
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 the EMBER16 authors
 # Ember16 boot: control the session over ssh / telnet (docs/BOOT_SPEC.md 5.2). Our own script.
 #   ctl status | menu | run ID[@stick|@embedded] | start | official | stop | update [ID] < BIN | list | log [N] | follow
+#       | check ID      (a kernel=6.12 app: every launch check, no change to the unit; prints the insmod line)
 # A child that is the stock application is only ever stopped with SIGKILL.
 S=/tmp/bootmenu
 LOG=$(cat $S/log.path 2>/dev/null); F=$(cat $S/usb.path 2>/dev/null)
@@ -50,6 +53,15 @@ case "$1" in
     request run "$id@stick"
     ;;
   list) $S/bin/ember16boot list --folder "$F" --embedded $S/apps;;
+  check)
+    [ -n "$2" ] || die "name the app: ctl check ID"
+    t=/dev/shm/ctl_check.$$
+    $S/bin/ember16boot resolve --no-last --folder "$F" --embedded $S/apps --choice $t "$2" || die "no app $2"
+    . $t; rm -f $t
+    [ "$E16_KERNEL" = 6.12 ] || die "$2 is not a kernel=6.12 app"
+    sh $S/launch612.sh --dry-run --folder "$F" --app "$E16_ID" --dir "$E16_DIR" --image "$E16_IMAGE" --cmdline "$E16_CMDLINE" \
+       --splash "$E16_SPLASH"
+    ;;
   log) tail -n "${2:-100}" "$LOG";;
   follow) tail -f "$LOG";;
   *) sed -n '3p' "$0" | sed 's/^# *//'; exit 2;;

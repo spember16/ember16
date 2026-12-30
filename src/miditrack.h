@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+/* Copyright (C) 2026 the EMBER16 authors */
 /* [tracktypes] MIDI / TORAIZ AS-1 track pages: the MIDI CC1 / CC2 full page (stock LS_L_650: six PARAMETER boxes with
  * the CC number and name, ACTIVE buttons, the track tile in the header) and the BANK SELECT / PROGRAM CHANGE number
  * popups (stock screens tt_bank*.png / tt_prog*.png, 2026-11-26). Text dock labels for the MIDI pages. */
@@ -10,6 +12,7 @@ typedef struct {
     home_model_t *home;
     int page;                          /* 1 CC1, 2 CC2, [midicc34] 3 CC3, 4 CC4 (ours: CC2's layout) */
     int midi_ch;                       /* header tile "MIDI CH.n" */
+    char route[20];                    /* [multitrack] NOTES TO: "T1 CH.2" instead of MIDI CH.n ("" = none) */
     char top[6][16];                   /* "CC #7" ("" for PITCH BEND / AFTER TOUCH) */
     char name[6][3][24];               /* up to 3 lines of the name ("Channel", "Volume") */
     int active[6];

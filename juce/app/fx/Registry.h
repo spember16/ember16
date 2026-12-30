@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // [fxframe] Every effect type the app knows: the TypeInfo list (fx/FxUnit.h contract) + a side table of what the
 // framework needs besides (picker tile, icon, Track Menu index, LFO offset base, value text, step-lock id).
 // UI thread for lookups of the side table; the TypeInfo list is immutable after first use.
@@ -21,6 +23,7 @@
 #include "ours/Reverb.h"
 #include "ours/TapeEcho.h"
 #include "stock/StockFx.h"   // [merge] stock insert FX Units (fxstock)
+#include "Loaded.h"          // [airwindows] effects from Engines/<name>/<name>.e16fx
 #include "ours/_All.h"       // [fxapps] generated (tools/gen_registry.sh): every fx/ours/*.h, each registers itself
 
 namespace fx
@@ -29,9 +32,10 @@ enum class Kind { Insert, Send };
 
 inline const std::vector<const TypeInfo*>& types()
 {
-    static const std::vector<const TypeInfo*> v = []
+    static std::vector<const TypeInfo*> v = []
     {
-        std::vector<const TypeInfo*> l { &ours::reverbType(), &ours::tapeEchoType() };
+        std::vector<const TypeInfo*> l; l.reserve (kMaxDefs + kMaxLoaded);          // [airwindows] never moves: loaded ones join
+        l.insert (l.end(), { &ours::reverbType(), &ours::tapeEchoType() });
         for (auto* t : fx::stock::types()) l.push_back (t);              // [merge] the ten stock insert effects
         // [merge] user 2026-11-25: also RING MOD, TREMOLO, AUTO PAN, AUTO WAH, LIMITER (stock names them in its picker
         // but never implemented them: these Units are our own designs). Stock 1.60 opening such a slot: its insert
@@ -41,6 +45,8 @@ inline const std::vector<const TypeInfo*>& types()
             if (d->uid > 0) l.push_back (d->type);
         return l;
     }();
+    static int have = 0;                                                 // [airwindows] loaded since the last call (UI)
+    for (; have < loaded().n; ++have) v.push_back (loaded().order[have]->type);
     return v;
 }
 
@@ -143,14 +149,17 @@ inline const char* labelPicture (const char* name, bool lockable)
 // (stock tiles), picking one stores the type and the slot passes audio through until its Unit exists.
 inline const std::vector<const char*>& insertPickerOrder()
 {
-    static const std::vector<const char*> v = []
+    static std::vector<const char*> v = []
     {
-        std::vector<const char*> l { "Off", "Chorus", "Flanger", "FxType_2BandEQ", "FxType_MultiModeFilter",
+        std::vector<const char*> l; l.reserve (kMaxDefs + kMaxLoaded);
+        l.insert (l.end(), { "Off", "Chorus", "Flanger", "FxType_2BandEQ", "FxType_MultiModeFilter",
             "FxType_InsertDelay", "FxType_LoFi", "FxType_Compressor", "FxType_Distortion", "FxType_Phaser", "FxType_Ducker",
-            "Reverb", "TapeEcho", "RingMod", "Tremolo", "AutoPan", "AutoWah", "Sp16Limiter" };
+            "Reverb", "TapeEcho", "RingMod", "Tremolo", "AutoPan", "AutoWah", "Sp16Limiter" });
         for (const Def* d : defs()) if (d->uid > 0) l.push_back (d->treeName());   // [fxapps] one-file effects, by uid
         return l;
     }();
+    static int have = 0;                                                 // [airwindows] last: the loaded ones, by set
+    for (; have < loaded().n; ++have) v.push_back (loaded().order[have]->treeName());
     return v;
 }
 }

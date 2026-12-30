@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // [mod] The modulation bus (audio thread): adds up, per track, what the track LFO (DEST 1 + DEST 2), the envelope
 // (ENV DEST) and pad aftertouch (AFTERTOUCH SETTING slots, AT DEST ON) do to each target, once per audio block and at
 // each note start. Owned by vc::TrackVoices (Voice.h); no allocation, no locks, no ValueTree.
@@ -14,6 +16,7 @@
 // Deliberate change from 1.63: DEST 2 = wave x DEPTH 2 on its own (1.63 computed v1 x DEPTH2 / DEPTH1, so DEST 2 went
 // silent when DEPTH was 0).
 #pragma once
+#include "../BlockLen.h"   // [lowlat]
 #include "ModCore.h"
 #include "FxModInput.h"
 #include "../fx/FxUnit.h"
@@ -47,7 +50,10 @@ public:
     void postAt (const AtTable& tab) { atMail.post (tab); }
     // [tracktypes] touch strip (strip/TouchStrip.h): the selected track's PITCH bend (cents, PITCH mode) and the USER1 /
     // USER2 page (slots normalised like AtTable, `pos` 0..1 = BOTTOM..TOP, applied absolute while `on`)
-    struct StripState { int track = -1; float cent = 0; bool on = false; float pos = 0; AtTable user; };
+    // [striprows] + the LFO / SEQUENCE rows (not mod targets: the bus only carries them): LFO SPEED as a step lock's word
+    // (vc::lfoSpeedLockOf), LFO DEPTH, RETRIGGER CNT 1..64, RETRIGGER SPD = seq::kRetrigSpeeds index; the lowest values = none
+    struct StripState { int track = -1; float cent = 0; bool on = false; float pos = 0; AtTable user;
+                        int lfoSpeed = -1, lfoDepth = INT32_MIN, retrigCnt = 0, retrigSpd = -1; };
     void postStrip (const StripState& s) { stripMail.post (s); }
 
     // ---- audio thread ----
@@ -62,6 +68,9 @@ public:
         const TrackMod* m = nullptr;
     };
 
+    // [handbend] the pitch a hand holds on track t: the touch strip (PITCH) and MIDI IN's bend, cents (instruments and plug-ins; samples have it in o.pitchCent)
+    float handCent (int t) const { return bendCent[t & 15] + (strip.track == t ? strip.cent : 0.0f); }
+    const StripState& stripNow() const { return strip; }                // [striprows] this block's
     void beginBlock() { atMail.take (at); stripMail.take (strip); }   // [tracktypes] + strip
 
     // [modmatrix] the global XY pad's values of this block (X Y DIST CIRCLE, mx::Pad::v); the rows come with the track's
@@ -69,6 +78,18 @@ public:
     float padV[4] {};                         // Engine::process copies mx::Pad::v here before any track renders
     uint32_t xyListen = 0xffffu;              // [xyroute] tracks the pad moves (others see it at rest)
     float noteVel[16] {}, noteRand[16] {};
+    // [modmidi] MIDI / AS-1 tracks (the engine sets both every block): they have no sampler voice, so their MOD rows'
+    // ENV is the track's own note envelope (midiNote: 1 at a step's note, held for the note's length, or falling over
+    // ENV DECAY when that is set) and, while the transport is stopped, the sequencer-bound sources (LFO, ENV, VELOCITY,
+    // RANDOM) give 0 to their MIDI CC rows (the CC rests on its base value); XY and AFTERTOUCH stay live.
+    uint32_t midiTracks = 0;
+    bool transportOn = false;
+    int64_t envHold[16] {};
+    void midiNote (int t, int velocity, int64_t lenSamples)
+    {
+        noteSources (t, velocity);
+        envE[t] = 1.0f; envHold[t] = lenSamples < 1 ? 1 : lenSamples;
+    }
     uint32_t mxRng[16] { 0x9e3779b9u, 0x85ebca6bu, 0xc2b2ae35u, 0x27d4eb2fu, 0x165667b1u, 0xd3a2646cu, 0xfd7046c5u, 0xb55a4f09u,
                          0x7feb352du, 0x846ca68bu, 0xa136aaadu, 0x9e3779b1u, 0x61c88647u, 0x2545f491u, 0x4f6cdd1du, 0x1b873593u };
     void noteSources (int t, int velocity)    // per track (tracks may render on several cores)
@@ -83,8 +104,19 @@ public:
         for (int i = 0; i < 4; ++i) s[i] = l ? padV[i] : 0.0f;
         s[mx::Lfo] = in.wave; s[mx::Env] = in.ampLevel; s[mx::At] = atPress (t);
         s[mx::Vel] = noteVel[t]; s[mx::Rand] = noteRand[t];
+        if (midiTracks >> t & 1u)                                       // [modmidi] see midiNote
+        {
+            s[mx::Env] = envE[t];
+            if (! transportOn) s[mx::Lfo] = s[mx::Env] = s[mx::Vel] = s[mx::Rand] = 0.0f;
+        }
     }
 
+    // [eucsq] the euclidean squeeze of each track (SeqCore.h seq::Move): the engine sets it on the audio thread, between two
+    // pieces, BEFORE the hit it belongs to starts; it stays until the next one. v = the offset in the destination's own
+    // measure: PITCH semitones, all others -1..1 of the range. An own step lock of that parameter: v 0 for that hit.
+    // KInst (an INSTRUMENT parameter) goes past this bus: Engine::instPrepare reads it in the very piece of the note.
+    struct Arm { int dest = None; float v = 0.0f; } arm[16];
+    bool armRan[16] {};                       // the last block had one (one more block takes it away)
     // a note of track t starts now: ENV restarts; returns the note-start targets (START .. RELEASE, VELOCITY)
     Targets noteStart (int t, const In& in)
     {
@@ -117,6 +149,7 @@ public:
             for (const auto& r : in.m->mx.r)
                 if (r.dest != None && kindOf (r.dest) == KNote) if (const float a = mx::rowAmount (r, sv); a != 0.0f) o.add (r.dest, 2.0f * a, nullptr);
         }
+        if (arm[t].dest != None && arm[t].v != 0.0f && kindOf (arm[t].dest) == KNote) o.add (arm[t].dest, 2.0f * arm[t].v, nullptr);   // [eucsq]
         return o;
     }
 
@@ -144,11 +177,12 @@ public:
             }
         const TrackMod& m = *in.m;
         FxSrc* f = fxs[t];
-        for (int i = 0; i < fx::kModSources; ++i) f[i].dest = None;
+        for (uint32_t x = fset[t]; x != 0; x &= x - 1) f[__builtin_ctz (x)].dest = None;      // [optaudio] those of the last block
+        uint32_t fs = 0;
         auto route = [&] (int src, int id, float a)                // FX params: one fx::ModInput source each
         {
             if (id == None || a == 0.0f) return;
-            if (kindOf (id) == KFx && id != Send) { f[src].dest = id; f[src].v = a; f[src].abs = false; }
+            if (kindOf (id) == KFx && id != Send) { fs |= 1u << src; f[src].dest = id; f[src].v = a; f[src].abs = false; }
             else o.add (id, a, &x);
         };
         for (auto& a : midiAmt[t]) a = 0.0f;                       // [midiguides] LFO / ENV -> MIDI slots
@@ -166,8 +200,10 @@ public:
         route (fx::ModLfo1, in.d1, in.a1);
         route (fx::ModLfo2, in.d2, in.a2);
         // ENV DEST (own envelope: -60 dB over ENV DECAY, per block)
-        if (m.envDecay > 0 && m.envDest != None && envE[t] > 1.0e-6f)   // idle tracks: no pow
+        const bool midiT = (midiTracks >> t & 1u) != 0;            // [modmidi] a MIDI track's note envelope
+        if (m.envDecay > 0 && (m.envDest != None || midiT) && envE[t] > 1.0e-6f)   // idle tracks: no pow
             envE[t] *= std::pow (decayTable().k[clamp127 (m.envDecay)], (float) n);
+        else if (midiT && m.envDecay == 0 && envHold[t] > 0 && (envHold[t] -= n) <= 0) envE[t] = 0.0f;
         if (m.envDest != None && m.envDepth != 0)
         {
             const Kind k = kindOf (m.envDest);
@@ -177,8 +213,8 @@ public:
         // aftertouch: smoothed pressure (AT ATTACK), weight glides to 0 on release (AT RELEASE, default 60 ms)
         const float p = m.atOn ? atPress (t) : 0.0f;    // [leanings] pad or MIDI IN, the larger
         if (p > 0.0f || atW[t] > 0.0f) atFollow (t, p, n);       // [atfeel] per slot (ModCore.h atfeel notes)
-        int atSrc = 0;                                             // AT FX rows: sources 3, 5, 6, 7 (4 FX rows)
-        static const int kAtSrc[4] = { fx::ModAftertouch, fx::ModSpare5, fx::ModSpare6, fx::ModSpare7 };
+        int atSrc = 0;                                             // AT FX rows: one source each, all 8 slots ([at8] was 4)
+        static const int kAtSrc[kAtSlots] = { fx::ModAftertouch, fx::ModSpare5, fx::ModSpare6, fx::ModSpare7, fx::ModAt5, fx::ModAt5 + 1, fx::ModAt5 + 2, fx::ModAt5 + 3 };
         if (atW[t] > 0.0f)
             for (int i = 0; i < at.n; ++i)
             {
@@ -197,9 +233,9 @@ public:
                         break;
                     case KFx:
                         if (s.dest == Send) { if (auto* e = x.at (s.dest)) { e->abs = v; e->w = w; } }
-                        else if (atSrc < 4) { auto& r = f[kAtSrc[atSrc++]]; r.dest = s.dest; r.v = v; r.w = w; r.abs = true; }
+                        else if (atSrc < kAtSlots) { fs |= 1u << kAtSrc[atSrc]; auto& r = f[kAtSrc[atSrc++]]; r.dest = s.dest; r.v = v; r.w = w; r.abs = true; }
                         break;
-                    case KGrain: case KWave: if (auto* e = x.at (s.dest)) { e->abs = v; e->w = w; } break;   // [wave]
+                    case KGrain: case KWave: case KInst: if (auto* e = x.at (s.dest)) { e->abs = v; e->w = w; } break;   // [wave]
                     default: break;                                     // KNote: at note start (noteStart)
                 }
             }
@@ -225,9 +261,9 @@ public:
                             break;
                         case KFx:
                             if (s.dest == Send) { if (auto* e = x.at (s.dest)) { e->abs = v; e->w = 1.0f; } }
-                            else if (i < 8) { auto& r = f[fx::ModStripRow0 + i]; r.dest = s.dest; r.v = v; r.w = 1.0f; r.abs = true; }
+                            else if (i < 8) { fs |= 1u << (fx::ModStripRow0 + i); auto& r = f[fx::ModStripRow0 + i]; r.dest = s.dest; r.v = v; r.w = 1.0f; r.abs = true; }
                             break;
-                        case KGrain: case KWave: if (auto* e = x.at (s.dest)) { e->abs = v; e->w = 1.0f; } break;
+                        case KGrain: case KWave: case KInst: if (auto* e = x.at (s.dest)) { e->abs = v; e->w = 1.0f; } break;
                         default: break;
                     }
                 }
@@ -238,16 +274,61 @@ public:
             {
                 const auto& r = m.mx.r[i];
                 if (r.dest == None || kindOf (r.dest) == KNote) continue;
+                if (const int j = midiSlotOf (r.dest); j >= 0) { midiAmt[t][j] += mx::rowAmount (r, sv); continue; }   // [modmidi] the LFO -> CC path
                 route (fx::ModMatrix0 + i, r.dest, mx::rowAmount (r, sv));
             }
+        }
+        armRan[t] = arm[t].dest != None && arm[t].v != 0.0f;       // [eucsq]
+        if (armRan[t])
+        {
+            const int d = arm[t].dest; const float a = arm[t].v;
+            const Kind k = kindOf (d);
+            if (k == KPitch) o.pitchCent += a * 100.0f;
+            else if (const int j = midiSlotOf (d); j >= 0) midiAmt[t][j] += a;
+            else if (k != KNote && k != KInst && k != KTrig) route (fx::ModSqueeze, d, a);
+            if (d == Volume) mixAmt[t][0] += a * 127.0f; else if (d == Pan) mixAmt[t][1] += a * 128.0f; else if (d == Send) mixAmt[t][2] += a * 127.0f;
         }
         // [modmatrix] the summed pitch modulation stops at +-4 octaves (LFO + DEST 2 + ENV + AT + strip + matrix rows could
         // stack to +-19200 cents; the voice has no limit of its own)
         o.pitchCent = o.pitchCent < -4800.0f ? -4800.0f : o.pitchCent > 4800.0f ? 4800.0f : o.pitchCent;
+        fset[t] = fs;
         prob[t] = o.prob; probOn[t] = o.probOn; mute[t] = o.mute;
         return o;
     }
 
+    // [optaudio] vc::TrackVoices::calm: nothing moves track t's targets by itself this block (called every block)
+    bool still (int t, const TrackMod& m) const
+    {
+        return ! armRan[t] && (arm[t].dest == None || arm[t].v == 0.0f) && atW[t] <= 0.0f && (! m.atOn || atPress (t) <= 0.0f) && ! (strip.on && strip.track == t) && ! motFx[t]
+               && (motion == nullptr || motion->n[t] == 0) && ((midiTracks >> t & 1u) == 0 || envE[t] <= 1.0e-6f);   // (a MIDI track: its note envelope is over)
+    }
+    // [optaudio] still() for every track at once, from the values alone (no table of a track is looked at): false may only
+    // mean "ask one by one"
+    bool stillAll() const
+    {
+        if (strip.on) return false;
+        float up = 0.0f; int lanes = 0; bool mot = false;
+        for (int t = 0; t < 16; ++t)
+        {
+            up = std::max (up, std::max (atW[t], std::max (press[t].load (std::memory_order_relaxed), midiPress[t].load (std::memory_order_relaxed))));
+            lanes |= motion != nullptr ? motion->n[t] : 0; mot |= motFx[t] || armRan[t] || (arm[t].dest != None && arm[t].v != 0.0f);   // [eucsq]
+        }
+        if (up > 0.0f || lanes != 0 || mot) return false;
+        for (uint32_t m = midiTracks & 0xffffu; m != 0; m &= m - 1) if (! (envE[__builtin_ctz (m)] <= 1.0e-6f)) return false;
+        return true;
+    }
+    // ... nothing of a past note is left in its envelope, no latch is set
+    bool settled (int t, const TrackMod& m) const
+    {
+        return ! mute[t] && ! probOn[t] && (m.envDecay == 0 || m.envDest == None || envE[t] <= 1.0e-6f);
+    }
+    // ... a destination whose value only matters while the track sounds
+    static bool passing (int dest)
+    {
+        if (dest == None || dest == Send) return dest == None;
+        const Kind k = kindOf (dest);
+        return k != KMix && k != KTrig && k != KMidi && k != KInst;
+    }
     // the sequencer's step on track t may fire? basePercent = the step's / track's probability (100 = none set)
     // [rlevel] true when stepGate (t, basePercent) cannot fail right now (no LFO MUTE, chance >= 100 %): no random roll
     bool surelyFires (int t, int basePercent = 100) const
@@ -273,8 +354,9 @@ public:
     void applyFx (int t, fx::ModInput* in)
     {
         if (in == nullptr) return;
-        for (int src = 0; src < fx::kModSources; ++src)
+        for (uint32_t left = fset[t] | fxOn[t]; left != 0; left &= left - 1)      // [optaudio] the sources in use now or before
         {
+            const int src = __builtin_ctz (left);
             const FxSrc& r = fxs[t][src];
             const uint32_t bit = 1u << src;
             bool set = false;
@@ -357,7 +439,8 @@ private:
     // rel 0.06f) = 1.63's atS += (p - atS) x 0.25 / atW -= n / (0.06 x 44100) on every slot, bit for bit.
     void atFollow (int t, float p, int n)
     {
-        const float c = at.atkTau < 0.0f ? 0.25f : at.atkTau == 0.0f ? 1.0f : 1.0f - std::exp (-(float) n / at.atkTau);
+        const float c = at.atkTau < 0.0f ? blk::coef25() :   // [lowlat] 0.25 per 64 frames
+                       at.atkTau == 0.0f ? 1.0f : 1.0f - std::exp (-(float) n / at.atkTau);
         float wmax = 0.0f;
         for (int i = 0; i < kAtSlots; ++i)
         {
@@ -400,6 +483,7 @@ private:
     uint32_t rng = 0x9e3779b9u;
     std::atomic<uint32_t> blocked { 0 };
     FxSrc fxs[16][fx::kModSources];
+    uint32_t fset[16] {};                                         // [optaudio] bit = that source has a destination
     uint32_t fxOn[16] {};
     bool motFx[16] {};                                             // [motionrec]
 };

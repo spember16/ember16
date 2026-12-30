@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // [motionrec] MOTION RECORD on screen (user-approved 2026-12-01, docs/STEP_LOCKS.md 8.9): the dock marks (cyan "M",
 // red dot while recording, grey when OFF), the dock value following the lane while it plays (cyan value + gauge), and
 // SHIFT + tap a dock cell = CLEAR that lane (the shell asks first). A page fills `dest` per cell (0 = no destination),

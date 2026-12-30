@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // [fxstock] Stock insert effects (all but REVERB, which is the framework's) as fx::Unit DSP, plus our own versions of
 // the five names stock shows but never implemented. Entry points for the framework (fx/Registry.h MERGE lines):
 //   fx::stock::extraTypes() / extraCount()  NOT STOCK: RING MOD, TREMOLO, AUTO PAN, AUTO WAH, LIMITER (ours)
@@ -7,6 +9,7 @@
 // stock's setParameter index); 6..11 = attributes of the InsertFx node (treeKey). Unused slots have name "".
 #pragma once
 #include <cstdio>
+#include <cstring>
 #include "Modulation.h"
 #include "Filters.h"
 #include "Delay.h"
@@ -83,14 +86,22 @@ inline const char* attrFromInt (const TypeInfo* t, int k, int v)
 // With SYNC on, RATE / TIME (DUCKER: ATTACK and RELEASE) step through a note table: one detent = one entry, the knob
 // sits at index / (n - 1), the stored value is that norm (saved .prj: DELAY 1/2 = 0.4, DUCKER 0.24 = 24/127). Turning
 // SYNC on or off converts the value at the tempo (stock: 9.5 Hz -> 1/4 -> 8.0 Hz at 120 BPM; DUCKER 30 ms -> 0.24).
-struct SyncSpec { int n; const float* beats; bool duck; bool release; };
+// zones: TAPE ECHO's TIME (stored 0..100, shared with its FREE ms) indexes floor(norm * n) as its DSP does
+// (tape_core.inc te_derive), a detent goes to the next zone's centre, and SYNC on / off keeps the value
+// [echotimes] echo: an echo's list (fx/EchoTimes.h). DELAY and SEND DELAY (ParamInfo::times) index stock's entries and
+// our added ones through it: syncIndex / syncValue count places in that list
+// keep: SYNC on / off leaves the value as it is (our LFO effects' RATE: FREE is 0.05 * 400^n Hz, not stock's scale)
+struct SyncSpec { int n; const float* beats; bool duck; bool release; bool zones = false; bool keep = false; const EchoList* echo = nullptr; };
 inline bool syncSpec (const TypeInfo* t, int k, SyncSpec& sp)
 {
     sp = { 0, nullptr, false, false };
     if (t == &kChorusType && k == 0) sp = { 10, kChorusSync, false, false };
     else if (t == &kFlangerType && k == 0) sp = { 7, kFlangerSync, false, false };
     else if (t == &kPhaserType && k == 0) sp = { 12, kPhaserSync, false, false };
-    else if (t == &kInsertDelayType && k == 0) sp = { 6, kDelaySync, false, false };
+    else if (t != nullptr && k >= 0 && k < t->numParams && t->params[k].times != nullptr) sp = { t->params[k].times->n, nullptr, false, false, false, false, t->params[k].times };   // [echotimes]
+    else if (t != nullptr && k == 0 && ! std::strcmp (t->treeName, "TapeEcho")) sp = { kTapeTimes.n, nullptr, false, false, true, false, &kTapeTimes };
+    else if ((t == &kRingModType && k == 2) || ((t == &kTremoloType || t == &kAutoPanType) && k == 0))
+        sp = { kLfoSyncN, kPhaserSync, false, false, false, true };                                                   // [stockdiv]
     else if (t == &kDuckerType && (k == 0 || k == 2)) sp = { 128, nullptr, true, k == 2 };
     return sp.n > 0;
 }
@@ -98,6 +109,8 @@ inline int syncIndex (const TypeInfo* t, int k, int v)
 {
     SyncSpec sp;
     if (! syncSpec (t, k, sp)) return 0;
+    if (t->params[k].times != nullptr) return echoIndex (t->params[k], v);                              // [echotimes]
+    if (sp.zones) return std::clamp ((int) (normOf (t->params[k], v) * (float) sp.n), 0, sp.n - 1);   // [stockdiv]
     return std::clamp ((int) std::floor (normOf (t->params[k], v) * (sp.n - 1) + 0.5f), 0, sp.n - 1);
 }
 inline int syncValue (const TypeInfo* t, int k, int index)              // stored integer of a sync index
@@ -105,11 +118,14 @@ inline int syncValue (const TypeInfo* t, int k, int index)              // store
     SyncSpec sp;
     if (! syncSpec (t, k, sp)) return t->params[k].minValue;
     const auto& p = t->params[k];
+    if (p.times != nullptr) return echoValue (p, index);                                                // [echotimes]
+    if (sp.zones) return p.minValue + (int) std::lround ((std::clamp (index, 0, sp.n - 1) + 0.5) / sp.n * (p.maxValue - p.minValue));
     const double n = (double) std::clamp (index, 0, sp.n - 1) / (sp.n - 1);
     return p.minValue + (int) std::lround (n * (p.maxValue - p.minValue));
 }
 inline float syncBeatsAt (const SyncSpec& sp, int i)                      // entry i in beats (quarter notes)
 {
+    if (sp.echo != nullptr) return (float) echoEntry (*sp.echo, i).beats;                               // [echotimes]
     if (! sp.duck) return sp.beats[i];
     return 0.25f * (sp.release ? duckSyncRelease (i) : duckSyncAttack (i));
 }
@@ -119,15 +135,26 @@ inline void syncText (const TypeInfo* t, int k, int v, char* out, int n)
     if (! syncSpec (t, k, sp)) { std::snprintf (out, n, "%d", v); return; }
     const int i = syncIndex (t, k, v);
     if (sp.duck) { std::snprintf (out, n, "%.2f", sp.release ? duckSyncRelease (i) : duckSyncAttack (i)); return; }
+    if (sp.echo != nullptr) { std::snprintf (out, n, "%s", echoEntry (*sp.echo, i).text); return; }     // [echotimes]
     const float b = sp.beats[i];
     if (b >= 1.0f) std::snprintf (out, n, "%d/1", (int) b);
     else if (b == 0.75f) std::snprintf (out, n, "3/4");
     else std::snprintf (out, n, "1/%d", (int) std::lround (1.0f / b));
 }
+// [echotimes] the page text of an echo's synced TIME: the entry, + " MAX" while it does not fit the delay line at this
+// tempo (the effect then plays its longest time: DELAY 1000 ms, SEND DELAY 4000 ms, TAPE ECHO 2.95 s)
+inline void syncTextAt (const TypeInfo* t, int k, int v, double bpm, char* out, int n)
+{
+    syncText (t, k, v, out, n);
+    SyncSpec sp;
+    if (! syncSpec (t, k, sp) || sp.echo == nullptr || ! echoTooLong (*sp.echo, syncIndex (t, k, v), bpm)) return;
+    const int m = (int) std::strlen (out);
+    if (m < n) std::snprintf (out + m, (size_t) (n - m), " MAX");
+}
 // the free value's length in beats at bpm (rates: one cycle; DELAY / DUCKER: the time)
 inline double freeBeats (const TypeInfo* t, int k, int v, double bpm)
 {
-    if (t == &kInsertDelayType) return v * bpm / 60000.0;
+    if (t->params[k].times != nullptr) return v * bpm / 60000.0;                // DELAY, SEND DELAY
     if (t == &kDuckerType) return v * 0.1 * bpm / 60000.0;
     const double hz = t == &kChorusType ? v * 0.1 : v * 0.01;
     return hz > 0 ? bpm / 60.0 / hz : 1.0e9;
@@ -136,7 +163,7 @@ inline int freeFromBeats (const TypeInfo* t, int k, double beats, double bpm)
 {
     const auto& p = t->params[k];
     double v;
-    if (t == &kInsertDelayType) v = beats * 60000.0 / bpm;
+    if (p.times != nullptr) v = beats * 60000.0 / bpm;
     else if (t == &kDuckerType) v = beats * 60000.0 / bpm * 10.0;
     else { const double hz = bpm / 60.0 / beats; v = t == &kChorusType ? hz * 10.0 : hz * 100.0; }
     return std::clamp ((int) std::lround (v), p.minValue, p.maxValue);
@@ -144,21 +171,30 @@ inline int freeFromBeats (const TypeInfo* t, int k, double beats, double bpm)
 inline int toSync (const TypeInfo* t, int k, int v, double bpm)          // SYNC on: the nearest entry (log distance)
 {
     SyncSpec sp;
-    if (! syncSpec (t, k, sp)) return v;
+    if (! syncSpec (t, k, sp) || sp.zones || sp.keep) return v;
     const double b = std::max (1.0e-6, freeBeats (t, k, v, bpm));
-    int best = 0; double bd = 1.0e30;
+    int best = 0, same = -1; double bd = 1.0e30;
+    // [echotimes] DELAY / SEND DELAY: stock's nearest entry, as stock; one of ours only when the time is that entry's
+    // length to the ms, so an added entry survives SYNC off and on again
+    const auto* tm = t->params[k].times;
     for (int i = 0; i < sp.n; ++i)
     {
+        if (tm != nullptr && echoIsAdded (t->params[k], syncValue (t, k, i)))
+        {
+            if (! echoTooLong (*tm, i, bpm) && freeFromBeats (t, k, syncBeatsAt (sp, i), bpm) == v) same = i;
+            continue;
+        }
         const double e = syncBeatsAt (sp, i);
         const double d = e > 0 ? std::fabs (std::log (e / b)) : (b < 1.0e-3 ? 0.0 : 1.0e20);
         if (d < bd) { bd = d; best = i; }
     }
+    if (same >= 0 && freeFromBeats (t, k, syncBeatsAt (sp, best), bpm) != v) best = same;
     return syncValue (t, k, best);
 }
 inline int fromSync (const TypeInfo* t, int k, int v, double bpm)        // SYNC off: the entry's length at the tempo
 {
     SyncSpec sp;
-    if (! syncSpec (t, k, sp)) return v;
+    if (! syncSpec (t, k, sp) || sp.zones || sp.keep) return v;
     return freeFromBeats (t, k, syncBeatsAt (sp, syncIndex (t, k, v)), bpm);
 }
 
@@ -189,6 +225,7 @@ inline int gridValue (const TypeInfo* t, int k, int index)               // stor
 inline void format (const TypeInfo* t, int k, int v, char* out, int n)
 {
     if (t == nullptr || k < 0 || k >= t->numParams) { std::snprintf (out, n, "%d", v); return; }
+    if (ownKey (t->params[k])) { std::snprintf (out, n, "%d", v); return; }          // [lofidust] DUST / NOISE / TONE: 0..100
     const auto& p = t->params[k];
     const float nn = normOf (p, v);
     auto hz = [&] (float f) { if (f >= 1000) std::snprintf (out, n, "%.0f", f); else std::snprintf (out, n, "%.1f", f); };

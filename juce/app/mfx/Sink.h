@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // [midifx] MIDI-track side of the MIDI FX sinks (audio thread, JUCE-free): a generated note goes out with its length
 // (OutCore schedules its note-off), a held one (live pads / MIDI in) is remembered until its Off; STOP / a flush sends
 // the note-offs of everything still held. Used by Engine.h and tools/midifx_test.cpp.

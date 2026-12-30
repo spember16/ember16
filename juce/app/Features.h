@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // [package] Custom packages (docs/CUSTOM_PACKAGE.md). User 2026-12-08: people build their own stick package on a web
 // page; every package carries the SAME binary plus apps/sp16app/package.ini:
 //
@@ -11,6 +13,7 @@
 // values are ignored and logged; no package.ini = every feature on, no defaults (the plain stick build). The same
 // dependency table is in the builder page's manifest (tools/package_test.cpp checks the two match).
 #pragma once
+#include "../../src/plat/plat_storage.h"        // [plat] the data / internal / stick paths
 #include <JuceHeader.h>
 #include <array>
 #include <cstdlib>
@@ -26,6 +29,7 @@ enum Id
     ModMatrix,                                       // [modmatrix] the XY pad (header icon) + TRACK MENU > MOD
     Euclid, LengthPop, Emberline, DjKey,             // [switches] user 2026-12-14 "yeah add switches"
     Chords,                                          // [chords] TRACK MENU > SET SCALE > CHORDS
+    GlobalKey,                                       // [globalkey] the KEY drives every melodic track's notes
     kCount
 };
 struct Info { const char* key; const char* label; bool required; int needs[2]; };   // needs: -1 = none
@@ -56,6 +60,7 @@ inline const Info& info (int i)
         { "emberline",    "EMBERLINE network audio",       false, { -1, -1 } },
         { "djKeyFollow",  "Key from PRO DJ LINK",          false, { MasterKey, -1 } },
         { "chords",       "CHORDS library + MIDI import",  false, { -1, -1 } },
+        { "globalKey",    "GLOBAL KEY (KEY drives the notes)", false, { MasterKey, -1 } },
     };
     return t[i];
 }
@@ -71,7 +76,7 @@ inline const std::array<DefaultKey, 11>& defaultKeys()
 {
     static const std::array<DefaultKey, 11> k { {
         { "syncSource",          "INTERNAL|PRO DJ LINK|DIN MIDI|USB MIDI|ABLETON LINK" },
-        { "audioCores",          "BACKUP|1 CORE|ALL CORES" },
+        { "audioCores",          "ALL CORES|BACKUP|1 CORE" },   // [xrunlog] the first = the default (2.0: ALL CORES)
         { "waveformStyle",       "TWO TONE|STOCK" },
         { "gpuGraphics",         "AUTO|ON|OFF" },
         { "muteMemory",          "PATTERN|SCENE" },
@@ -80,7 +85,7 @@ inline const std::array<DefaultKey, 11>& defaultKeys()
         { "cpuMeter",            "OFF|ON" },
         { "animatedFxIcons",     "ON|OFF" },
         { "midiInToMidiTracks",  "ON|OFF" },
-        { "theme",               "STOCK|EMBER|NIGHT|CONTRAST" },          // [theme] user 2026-12-08
+        { "theme",               "DARK|EMBER|NIGHT|CONTRAST|DAY" },       // [theme] user 2026-12-08; DAY = [ownassets]; DARK was STOCK
     } };
     return k;
 }
@@ -138,10 +143,13 @@ struct Package
             }
             if (section == "defaults")
             {
+                if (k == "skin") continue;                    // [noStock] retired (always our own set): ignored silently
                 const auto* d = findDefault (k);
+                juce::String v2 = v;
+                if (k == "theme" && v == "STOCK") v2 = "DARK"; // [noStock] the old name of DARK
                 if (d == nullptr) p.notes.add ("unknown default " + k);
-                else if (! juce::StringArray::fromTokens (d->values, "|", "").contains (v)) p.notes.add ("bad value " + k + "=" + v);
-                else p.defaults.set (k, v);
+                else if (! juce::StringArray::fromTokens (d->values, "|", "").contains (v2)) p.notes.add ("bad value " + k + "=" + v);
+                else p.defaults.set (k, v2);
                 continue;
             }
             p.notes.add ("ignored: " + line);
@@ -161,6 +169,7 @@ struct Package
                 if (x.hasAttribute ("audioCores")) continue;
                 x.setAttribute ("audioCores", v == "1 CORE" ? "1" : "3");
                 if (v == "ALL CORES") x.setAttribute ("audioCoresMode", "balance");
+                else if (v == "BACKUP") x.setAttribute ("audioCoresMode", "overflow");   // [xrunlog] explicit: ALL CORES is the 2.0 default
             }
             else if (k == "cpuMeter") { if (! x.hasAttribute (k)) x.setAttribute (k, v == "ON" ? "ENABLE" : "DISABLE"); }
             else if (! x.hasAttribute (k)) x.setAttribute (k, v);
@@ -189,8 +198,24 @@ inline Package& package()
 }
 inline bool on (Id i) { return package().on[(size_t) i]; }
 
+// [xrunlog] AUDIO CORES as every reader sees it (Settings.h, Main.cpp startAudioCores): ONE rule. 2.0 default = ALL CORES
+// (3 cores, balance: the 2026-12-21 dropout check had 227 xruns on BACKUP, none after ALL CORES). A file without
+// audioCores (new install, no settings file) gets ALL CORES. A file WITH audioCores but no audioCoresMode is a choice
+// saved before 2.0: those saved audioCores always and the mode only for ALL CORES, so "never chose" and "chose BACKUP"
+// look the same there; the saved value wins (BACKUP). From 2.0 the mode is always written (balance / overflow).
+struct AudioCores { juce::String cores; bool balance; };
+inline AudioCores audioCoresOf (const juce::XmlElement* x)
+{
+    const bool hasCores = x != nullptr && x->hasAttribute ("audioCores");
+    const bool hasMode = x != nullptr && x->getStringAttribute ("audioCoresMode").isNotEmpty();
+    AudioCores r;
+    r.cores = hasCores ? x->getStringAttribute ("audioCores").trim() : juce::String ("3");
+    r.balance = hasMode ? x->getStringAttribute ("audioCoresMode").equalsIgnoreCase ("balance") : ! hasCores;
+    return r;
+}
+
 // our settings file as every reader sees it: the file, plus the package's starting values it does not have yet
-inline std::unique_ptr<juce::XmlElement> settingsXml (const char* file = "/root/data/sp16app_settings.xml")
+inline std::unique_ptr<juce::XmlElement> settingsXml (const char* file = PLAT_DATA_DIR "/sp16app_settings.xml")
 {
     auto x = juce::XmlDocument::parse (juce::File (file));
     const auto& p = package();

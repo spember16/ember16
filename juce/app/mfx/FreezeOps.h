@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // [freeze] FREEZE TO PATTERN, the app side (UI thread): the selected MIDI / AS-1 track's MIDI FX output for the shown
 // pattern -> rendered offline (mfx/Freeze.h, the engine's own code path), fitted onto steps (1/16, else 1/32), written
 // into the next empty pattern of the scene (or this pattern, `replace`) with the track's MIDI FX OFF flag for that
@@ -49,7 +51,9 @@ inline bool input (AppContext& app, int s, int k, int t, mfz::RenderIn& in, juce
     in.track = t;
     in.bpm = app.engine.runTempo();
     in.swing = app.seq->swingPercent();
-    const auto key = mkey::read (app.project->tree);
+    // [globalkey] GLOBAL KEY on: the chains run in WRITTEN IN (as Engine::ctxKey); the frozen notes are written in it and
+    // the stage keys them when they play, as it keyed the live chain's output
+    const auto key = mkey::noteKey (app.project->tree);
     in.keyRoot = key.root; in.keyMinor = key.minor;
     if (app.midi != nullptr)
     {

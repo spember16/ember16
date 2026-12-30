@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+/* Copyright (C) 2026 the EMBER16 authors */
 /* Software compositor: opaque 0x00RRGGBB canvas, straight-alpha sources, a damage box per frame. */
 #include <math.h>
 #include <stdlib.h>
@@ -100,13 +102,17 @@ void gfx_blit(canvas_t *c, const image_t *im, int x, int y, int opacity, uint32_
 /* repeat the picture to fill w x h (skin slices are tiled, not stretched) */
 void gfx_blit_tiled(canvas_t *c, const image_t *im, int x, int y, int w, int h, int opacity, uint32_t tint)
 {
+    gfx_blit_from(c, im, x, y, w, h, 0, 0, opacity, tint);
+}
+void gfx_blit_from(canvas_t *c, const image_t *im, int x, int y, int w, int h, int sx0, int sy0, int opacity, uint32_t tint)
+{
     int i, j;
     if (!im || w <= 0 || h <= 0) return;
     for (j = 0; j < h; j++) {
-        int dy = y + j, sy = j % im->h;
+        int dy = y + j, sy = (sy0 + j) % im->h;
         if (dy < 0 || dy >= c->h) continue;
         for (i = 0; i < w; i++) {
-            int dx = x + i, sx = i % im->w, a;
+            int dx = x + i, sx = (sx0 + i) % im->w, a;
             uint32_t s;
             if (dx < 0 || dx >= c->w) continue;
             s = tinted(im->px[sy * im->w + sx], tint);
@@ -177,4 +183,48 @@ void gfx_blit_xf(canvas_t *c, const image_t *im, int x, int y, int opacity, uint
             }
         }
     if (x1 > x0 && y1 > y0) canvas_damage(c, x0, y0, x1 - x0, y1 - y0);
+}
+
+/* [fxpic] OP_MESH without a GPU: each triangle at pixel centres, colour and alpha interpolated. An edge shared by two triangles belongs
+ * to one of them (top-left rule), so half-transparent areas show no seams. Only used for still pictures (no GPU = no motion) */
+static int tl_edge(float ax, float ay, float bx, float by) { return (ay == by && bx > ax) || by < ay; }
+void gfx_mesh(canvas_t *c, const mesh_t *m, float dx, float dy)
+{
+    int t, k;
+    float bx0 = 1e9f, by0 = 1e9f, bx1 = -1e9f, by1 = -1e9f;
+    if (!m) return;
+    for (t = 0; t + 2 < m->ni; t += 3) {
+        mesh_vtx_t p[3];
+        float area, x0, y0, x1, y1;
+        int x, y, ix0, iy0, ix1, iy1, in[3];
+        for (k = 0; k < 3; k++) { p[k] = m->v[m->i[t + k]]; p[k].x += dx; p[k].y += dy; }
+        area = (p[1].x - p[0].x) * (p[2].y - p[0].y) - (p[1].y - p[0].y) * (p[2].x - p[0].x);
+        if (area < 0.0f) { const mesh_vtx_t s = p[1]; p[1] = p[2]; p[2] = s; area = -area; }
+        if (area < 1e-6f) continue;
+        x0 = fminf(p[0].x, fminf(p[1].x, p[2].x)); x1 = fmaxf(p[0].x, fmaxf(p[1].x, p[2].x));
+        y0 = fminf(p[0].y, fminf(p[1].y, p[2].y)); y1 = fmaxf(p[0].y, fmaxf(p[1].y, p[2].y));
+        if (x0 < bx0) bx0 = x0;
+        if (y0 < by0) by0 = y0;
+        if (x1 > bx1) bx1 = x1;
+        if (y1 > by1) by1 = y1;
+        ix0 = x0 < 0.0f ? 0 : (int)x0; iy0 = y0 < 0.0f ? 0 : (int)y0;
+        ix1 = x1 >= (float)c->w ? c->w - 1 : (int)x1; iy1 = y1 >= (float)c->h ? c->h - 1 : (int)y1;
+        for (k = 0; k < 3; k++) in[k] = tl_edge(p[(k + 1) % 3].x, p[(k + 1) % 3].y, p[(k + 2) % 3].x, p[(k + 2) % 3].y);
+        for (y = iy0; y <= iy1; y++)
+            for (x = ix0; x <= ix1; x++) {
+                const float px = (float)x + 0.5f, py = (float)y + 0.5f;
+                float w[3], r = 0, gg = 0, b = 0, a = 0;
+                for (k = 0; k < 3; k++) {
+                    const mesh_vtx_t *u = &p[(k + 1) % 3], *v = &p[(k + 2) % 3];
+                    /* from the same end for both triangles of an edge: the same rounding, no pixel lost between them */
+                    if (u->x < v->x || (u->x == v->x && u->y < v->y)) w[k] = (v->x - u->x) * (py - u->y) - (v->y - u->y) * (px - u->x);
+                    else w[k] = -((u->x - v->x) * (py - v->y) - (u->y - v->y) * (px - v->x));
+                    if (w[k] < 0.0f || (w[k] == 0.0f && !in[k])) break;
+                }
+                if (k < 3) continue;
+                for (k = 0; k < 3; k++) { const float f = w[k] / area; r += f * p[k].r; gg += f * p[k].g; b += f * p[k].b; a += f * p[k].a; }
+                c->px[y * c->w + x] = blend(c->px[y * c->w + x], (uint32_t)(r + 0.5f) << 16 | (uint32_t)(gg + 0.5f) << 8 | (uint32_t)(b + 0.5f), (int)(a + 0.5f));
+            }
+    }
+    if (bx1 >= bx0) canvas_damage(c, (int)floorf(bx0), (int)floorf(by0), (int)ceilf(bx1) - (int)floorf(bx0), (int)ceilf(by1) - (int)floorf(by0));
 }

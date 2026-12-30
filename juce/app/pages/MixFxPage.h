@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // [mixout] MIXER > MASTER/SEND FX (PageId::MixFx): the bus effect page. Stock 1.60 (emulator captures in
 // private/ref/stock_pages/mixout/): a touch on the MIXER's FX SETTING (MODE or TYPE box) opens it; LS_L_610 with the
 // MASTER | SEND radio (lit = the mode in RoutingData effectMode; switching shows the other node's effect), SELECT FX =
@@ -16,11 +18,16 @@
 // own type / values / picker / meters, engine slot mixtree::editSlot); an amber BOTH badge left of the radio. SHIFT +
 // tap MASTER | SEND toggles BUS FX STOCK <-> BOTH (as SHIFT + FX SETTING on the MIXER and the UTILITY row).
 #pragma once
+#include "PushListKit.h"           // [push2flow] the Push list browser
+#include "PushFx.h"                // [pushlook2] its picture on Push
 #include "../Page.h"
 #include "../Log.h"
 #include "../mix/MixTree.h"
 #include "../mix/BusPickerModel.h"                     // [busfx]
 #include "../fx/FxPageModel.h"
+#include "../fx/EqDrag.h"                              // [eqtouch]
+#include "../fx/SpecView.h"                            // [fxpic]
+#include "../FxAnim.h"
 #include "TrackShared.h"
 extern "C" {
 #include "../../../src/fxpage.h"
@@ -34,13 +41,71 @@ public:
     using Page::Page;
     const char* title() const override { return "MASTER/SEND FX"; }
 
-    void enter() override { picking = false; vm.pop_open = 0; resetLive(); refresh(); }
-    void leave() override { picking = false; vm.pop_open = 0; }
+    void enter() override { picking = false; vm.pop_open = 0; lastScene = curScene(); shift = app.held ("shift"); endEqDrag (false); resetLive(); refresh(); }
+    void leave() override { picking = false; vm.pop_open = 0; endEqDrag (false); spec.off (vm); }
+    // [push2flow] the Push list browser: a drop-down, else the SELECT FX grid; Add Device on MASTER / SEND FX = SELECT FX
+    bool pushList (PushList& l) override
+    {
+        if (pushlist::fromPop (vm, l)) return true;
+        if (! picking) return false;
+        pushlist::fromGrid (pm, "SELECT FX", l);
+        return true;
+    }
+    void pushListRow (int i, char* out, int n, bool& ok) override { if (vm.pop_open) pushlist::popRow (vm, i, out, n, ok); else pushlist::gridRow (pm, i, out, n, ok); }
+    void pushListMove (int i) override { if (vm.pop_open) pushlist::popMove (vm, i); else if (picking) pushlist::gridMove (pm, i); repaintAll(); }
+    void pushListChoose() override { if (vm.pop_open) commitPopup(); else if (picking) pickTile (pushlist::gridCursor (pm)); }
+    bool pushOpenPicker() override { if (! picking) openPicker(); return true; }
+    // [pushlook2] its picture and name on Push's screen
+    pushfx::Memo pushMemo;
+    bool pushPicture (push::FxPic& p) override
+    {
+        if (app.project == nullptr || picking || vm.pop_open) return false;
+        auto n = mixtree::effNode (app);
+        const auto* ty = mixtree::fxType (n);
+        int32_t v[fx::kMaxParams] {};
+        if (ty != nullptr) fxtree::readValues (n, *ty, v);
+        return pushfx::picture (p, pushMemo, ty, v, app.engine.getTempo());
+    }
+    const char* pushName() override { return vm.name != nullptr ? vm.name : ""; }
+    // [pushctl] this page's buttons on Push's upper row (MASTER / SEND with SHIFT = BOTH, as a touch)
+    bool pushControls (PushControl (&c)[kPushControls], const char**) override
+    {
+        if (app.project == nullptr || ! pushctl::fromFx (vm, c)) return false;
+        if (both) c[5].lit = c[6].lit = true;
+        return true;
+    }
+    void pushControl (int id) override
+    {
+        if (app.project == nullptr || vm.pop_open || picking) return;
+        if (id == pushctl::kSelectFx) openPicker();
+        else if (id == pushctl::kSync && vm.has_sync) toggleSync();
+        else if (id == pushctl::kMaster || id == pushctl::kSend) busMode (id == pushctl::kMaster);
+        else if (id > pushctl::kBox) control (id - pushctl::kBox);
+    }
+    void busMode (bool master)
+    {
+        endEqDrag (true);                                                       // [eqtouch]
+        if (app.held ("shift")) { mixtree::setBoth (app, ! mixtree::both (app)); resetLive(); refresh(); repaintAll(); return; }   // [busboth]
+        if (master != mixtree::masterMode (app)) { mixtree::setMode (app, master); resetLive(); refresh(); repaintAll(); }
+    }
+    void treeEdited() override { if (picking || vm.pop_open) return; refresh(); repaintAll(); }   // [pushpage]
     void tick() override                                                          // [busfx] SHIFT layer, meters / lamp / LFO
     {
+        const int sc = curScene();
+        if (sc != lastScene) { lastScene = sc; endEqDrag (false); resetLive(); refresh(); repaintAll(); return; }
         const bool sh = app.held ("shift");
         if (sh != shift) { shift = sh; if (! picking) { refresh(); repaint ({ 0, 108, SCREEN_W, SCREEN_H - 108 }); } }   // [uipolish] + the header's SHIFT marker
+        if (! picking && ! vm.pop_open)
+        {   // [echotimes] a tempo change that turns MAX on / off
+            int32_t v[fx::kMaxParams] {};
+            auto n = mixtree::effNode (app);
+            const auto* ty = mixtree::fxType (n);
+            if (ty != nullptr) fxtree::readValues (n, *ty, v);
+            if (fxvis::echoMax (ty, v, app.engine.getTempo()) != maxShown) { refresh(); repaint ({ 0, 175, SCREEN_W, SCREEN_H - 175 }); }
+        }
+        if (sp16_offscreen) return;                                             // [pushpage]
         if (! picking && ! vm.pop_open) liveTick();
+        specTick();                                                             // [fxpic]
     }
     // [busfx][bigknob] selector walk: back, MASTER, SEND, SELECT FX, SYNC, the control boxes (push = a tap)
     bool focusList (focus::List& l) override
@@ -58,11 +123,12 @@ public:
 
     void paint (JuceRenderer& r, juce::Graphics& g) override
     {
+        if (eqDirty) { eqDirty = false; refresh(); }                            // [eqtouch] coalesced drag refresh
         r.run (g, [this] (emit_fn e, void* c)
         {
             fxpage_walk (&vm, e, c);
             if (vm.pop_open) fxpage_pop_walk (&vm, e, c);
-            if (both && ! picking) mixer_both_badge (440, 136, otherText.toRawUTF8(), e, c);   // [busboth]
+            if (both && ! picking) mixer_both_badge (vm.big ? 385 : 440, vm.big ? 150 : 136, otherText.toRawUTF8(), e, c);   // [busboth]
             if (picking) fxpicker_walk (&pm, e, c);
         });
     }
@@ -95,22 +161,49 @@ public:
             return true;
         }
         if (fxpage_hit_back (x, y)) { app.go (PageId::Mixer); return true; }
-        if (const int m = fxpage_hit_busmode (x, y))
-        {
-            if (app.held ("shift")) { mixtree::setBoth (app, ! mixtree::both (app)); resetLive(); refresh(); repaintAll(); return true; }   // [busboth]
-            if ((m == 1) != mixtree::masterMode (app)) { mixtree::setMode (app, m == 1); resetLive(); refresh(); repaintAll(); }
-            return true;
-        }
-        if (fxpage_hit_selectfx (x, y)) { openPicker(); return true; }
+        if (const int m = fxpage_hit_busmode_m (&vm, x, y))
+        { busMode (m == 1); return true; }
+        if (fxpage_hit_selectfx_m (&vm, x, y)) { openPicker(); return true; }
         if (vm.has_sync && fxpage_hit_sync_m (&vm, x, y)) { toggleSync(); return true; }
         if (const int h = fxpage_ctl_hit (&vm, x, y)) { control (h); return true; }
+        if (eqGrab (x, y)) return true;                                         // [eqtouch]
         return y < 391;
+    }
+
+    // [eqtouch] drag a grabbed EQ band handle on the bus FX page (2 BAND EQ / PARAMETRIC EQ / CHANNEL EQ)
+    bool touchFluid (int x, int y) override { return ! picking && ! vm.pop_open && vm.eq_nbands > 0 && fxpage_eq_hit (&vm, x, y) >= 0; }
+    bool touchDrag (int x, int y) override
+    {
+        if (! eqDrag.active() || picking || vm.pop_open || app.project == nullptr) return false;
+        auto n = mixtree::effNode (app);
+        const auto* ty = mixtree::fxType (n);
+        if (! eqDrag.matches (ty, curScene(), -1, mixtree::masterMode (app))) { endEqDrag (true); return false; }
+        if (eqDrag.resting (x, y)) return true;                                 // a tap
+        const int kf = fxvis::EqDrag::freqParam (*ty, eqDrag.band), kg = fxvis::EqDrag::gainParam (*ty, eqDrag.band);
+        int32_t v[fx::kMaxParams] {};
+        fxtree::readValues (n, *ty, v);
+        if (eqDrag.hasGain != fxvis::EqDrag::bandHasGain (*ty, eqDrag.band, v)) { endEqDrag (true); return false; }
+        int32_t nf = v[kf], ng = (eqDrag.hasGain && kg >= 0) ? v[kg] : 0;
+        eqDrag.valuesAt (vm, *ty, x, y, nf, ng, fxvis::eqOutDb (*ty, v));
+        bool fMoved = false, gMoved = false;
+        if (nf != v[kf]) { mixtree::setValue (app, kf, nf); fMoved = true; }
+        if (eqDrag.hasGain && kg >= 0 && ng != v[kg]) { mixtree::setValue (app, kg, ng); gMoved = true; }
+        if (fMoved || gMoved) { eqDrag.changed = true; eqDirty = true; repaintEqDrag (*ty, eqDrag.band, fMoved, gMoved); }
+        return true;
+    }
+
+    void touchUp() override
+    {
+        if (! eqDrag.active()) return;
+        if (eqDirty) { eqDirty = false; refresh(); }
+        if (eqDrag.changed && vm.eq_drag_text[0]) logLine (juce::String ("MASTER/SEND FX ") + juce::String (vm.eq_drag_text));
+        endEqDrag (true);
     }
     TouchTarget touchTarget (int x, int y) override
     {
         if (picking) return fxpicker_hit (&pm, x, y) >= 0 ? TouchTarget::button ({ sp16_hit[0], sp16_hit[1], sp16_hit[2], sp16_hit[3] }) : TouchTarget {};
         if (vm.pop_open) return fxpage_pop_row_at (&vm, x, y) >= 0 ? TouchTarget::list() : TouchTarget {};
-        if (fxpage_hit_back (x, y) || fxpage_hit_busmode (x, y) || fxpage_hit_selectfx (x, y)
+        if (fxpage_hit_back (x, y) || fxpage_hit_busmode_m (&vm, x, y) || fxpage_hit_selectfx_m (&vm, x, y)
             || (vm.has_sync && fxpage_hit_sync_m (&vm, x, y)) || fxpage_ctl_hit (&vm, x, y) != FXHIT_NONE)
             return TouchTarget::button ({ sp16_hit[0], sp16_hit[1], sp16_hit[2], sp16_hit[3] });
         return {};
@@ -146,26 +239,28 @@ private:
     fxpage_model_t vm {};
     fxpicker_model_t pm {};
     bool picking = false, shift = false;                                       // [busfx] shift
+    bool maxShown = false;                                                     // [echotimes]
     bool both = false;                                                         // [busboth] BUS FX = BOTH (badge)
+    int lastScene = -1;                                                        // [eqtouch]
+    const fx::TypeInfo* curBusTy = nullptr;
+    int curScene() const { return app.project != nullptr ? app.project->scene : -1; }
     juce::String otherText;                                                    // [busboth] "+ MASTER: FILTER" (the other effect)
     int listAcc = 0;
     juce::String nameBuf;
+    static constexpr int kTexturePop = 100;                                    // [lofidust] popParam of LO-FI's TEXTURE list
     int popParam = -1, popValues[FXPOP_MAX] {};
     juce::String popTitle;
 
     static bool sendDelay (const fx::TypeInfo* ty) { return ty == &mix::kSendDelayType; }
     static bool own (const fx::TypeInfo* ty) { return ty == &mix::kSendDelayType || ty == &mix::kSendReverbType; }
-    static int syncIdx (int v) { return juce::jlimit (0, 7, (int) std::lround ((v - 10) / 3990.0 * 7.0)); }
-    static int syncVal (int i) { return 10 + (int) std::lround (juce::jlimit (0, 7, i) / 7.0 * 3990.0); }
-    static void syncText (int v, char* out, int n)
-    {
-        static const char* t[8] = { "1/8", "1/4", "1/2", "3/4", "1/1", "2/1", "4/1", "8/1" };
-        std::snprintf (out, (size_t) n, "%s", t[syncIdx (v)]);
-    }
 
-    bool shiftLayer (const fx::TypeInfo* ty) const { return shift && ty != nullptr && fxvis::hasShiftLayer (*ty); }   // [busfx]
+    // [fxpic] PARAM EQ: a touched handle 3 / 4 turns the knobs to its layer without SHIFT (1 / 2 turns them back); SHIFT then shows the other
+    bool flip = false;
+    bool upper() const { return shift != flip; }
+    bool shiftLayer (const fx::TypeInfo* ty) const { return upper() && ty != nullptr && fxvis::hasShiftLayer (*ty); }   // [busfx]
     void refresh()
     {
+        eqDirty = false;
         vm.home = &app.model;
         vm.tm = nullptr;
         vm.full = 1; vm.bus = 1; vm.slot = 2;
@@ -183,15 +278,26 @@ private:
         vm.fx_index = ty == nullptr ? 0 : ownIcon ? -1 : ex != nullptr ? ex->tmIndex : trackmenu_fx_index (tname.toRawUTF8());
         vm.own_icon = ownIcon ? fx::iconImage (ex) : nullptr;
         nameBuf = ty != nullptr ? juce::String (fxvis::pageName (*ty)) : juce::String ("NONE");
+        if (const auto mn = bustree::missingName (mixtree::fxNode (app)); mn.isNotEmpty()) nameBuf = mn + " MISSING";    // [airwindows]
         vm.name = nameBuf.toRawUTF8();
         int32_t v[fx::kMaxParams] {};
         if (ty != nullptr) fxtree::readValues (n, *ty, v);
-        fxvis::fillPage (vm, ty, v, nullptr, shift, 2, app.engine.getTempo());   // slot 2: grey labels (no locks); [busfx] SHIFT
+        maxShown = fxvis::echoMax (ty, v, app.engine.getTempo());               // [echotimes]
+        curBusTy = ty;
+        const bool dragOn = eqDrag.matches (ty, curScene(), -1, mixtree::masterMode (app));
+        if (eqDrag.active() && ! dragOn) eqDrag.end();
+        fxvis::fillPage (vm, ty, v, nullptr, upper(), 2, app.engine.getTempo());   // slot 2: grey labels (no locks); [busfx] SHIFT
+        if (dragOn && eqDrag.band < vm.eq_nbands)
+        {
+            vm.eq_drag = eqDrag.band + 1;
+            fxvis::EqDrag::formatReadout (vm.eq_drag_text, (int) sizeof vm.eq_drag_text, *ty, eqDrag.band, v, eqDrag.hasGain, app.engine.getTempo());
+        }
+        else { vm.eq_drag = 0; vm.eq_drag_text[0] = 0; }
         if (vm.lfo_on) vm.lfo_dot = lfoUi;                                      // [busfx] keep the dot where it is
         if (own (ty))                                                              // stock shows plain integers
             for (int k = 0; k < 6; ++k)
             {
-                if (sendDelay (ty) && k == 0 && v[6] != 0) syncText (v[0], vm.knob[0].value, (int) sizeof vm.knob[0].value);
+                if (sendDelay (ty) && k == 0 && v[6] != 0) fx::stock::syncTextAt (ty, 0, v[0], app.engine.getTempo(), vm.knob[0].value, (int) sizeof vm.knob[0].value);   // [echotimes]
                 else std::snprintf (vm.knob[k].value, sizeof vm.knob[k].value, "%d", (int) v[k]);
             }
     }
@@ -203,18 +309,17 @@ private:
         const auto* ty = mixtree::fxType (n);
         if (ty == nullptr) return false;
         const bool layer = shiftLayer (ty);                             // [busfx] SHIFT = params 6..11 (our effects)
-        k = (layer ? 6 : 0) + fxvis::knobSlot (*ty, k);                 // [integrate] COMPRESSOR: stock's knob order (fixes)
+        k = fxvis::pageSlot (*ty, k, layer);                 // [integrate] COMPRESSOR: stock's knob order (fixes)
         if (! fxvis::knobParam (*ty, k)) return false;
         int32_t v[fx::kMaxParams] {};
         fxtree::readValues (n, *ty, v);
         const auto& p = ty->params[k];
         int32_t nv;
-        const bool table = (sendDelay (ty) && k == 0 && v[6] != 0) || (! own (ty) && fxvis::syncStepped (*ty, k, v));
+        const bool table = fxvis::syncStepped (*ty, k, v);              // [echotimes] SEND DELAY too
         const int grid = own (ty) ? 0 : fx::stock::gridSteps (ty, k);  // [busfx] DUCKER CURVE, DISTORTION DRIVE (as FxPage)
         if ((table || grid > 0 ? d : units) == 0) return false;         // [unitfix3]
-        if (shift && ! layer) sp = 0.0f;                                // no SHIFT layer: SHIFT = fine
-        if (sendDelay (ty) && k == 0 && v[6] != 0) nv = syncVal (syncIdx (v[0]) + (d > 0 ? 1 : -1));
-        else if (! own (ty) && fxvis::syncStepped (*ty, k, v)) nv = fx::stock::syncValue (ty, k, fx::stock::syncIndex (ty, k, v[k]) + (d > 0 ? 1 : -1));
+        if (shift && ! fxvis::hasShiftLayer (*ty)) sp = 0.0f;                                // no SHIFT layer: SHIFT = fine
+        if (table) nv = fx::stock::syncValue (ty, k, fx::stock::syncIndex (ty, k, v[k]) + (d > 0 ? 1 : -1));
         else if (grid > 0)
         {
             int g = fx::stock::gridIndex (ty, k, v[k]);
@@ -225,7 +330,8 @@ private:
         else nv = fxvis::stepValue (*ty, k, v[k], units, sp);          // [unitfix3] slow = fine, quick = coarse
         if (nv == v[k]) return false;
         mixtree::setValue (app, k, nv);
-        logLine (juce::String ("MASTER/SEND FX ") + p.name + " " + juce::String (nv));
+        if (eqDrag.active() && eqDrag.conflictsWithParam (*ty, k)) endEqDrag (false);       // [eqtouch]
+        logLine (juce::String ("MASTER/SEND FX ") + p.name + " " + fxtree::logValue (p, nv));
         return true;
     }
 
@@ -238,26 +344,14 @@ private:
         int32_t v[fx::kMaxParams] {};
         fxtree::readValues (n, *ty, v);
         const double bpm = app.engine.getTempo();
-        if (sendDelay (ty))
-        {   // stock: 509 ms -> SYNC shows 1/1 at 120 (the nearest note); back: that note's length at the tempo
-            static const float beats[8] = { 0.125f, 0.25f, 0.5f, 0.75f, 1.0f, 2.0f, 4.0f, 8.0f };
-            if (v[sp] == 0)
-            {
-                const double b = v[0] * bpm / 60000.0;
-                int best = 0; double bd = 1e30;
-                for (int i = 0; i < 8; ++i) { const double e = std::fabs (std::log (beats[i] / b)); if (e < bd) { bd = e; best = i; } }
-                mixtree::setValue (app, 0, syncVal (best));
-            }
-            else mixtree::setValue (app, 0, juce::jlimit (10, 4000, (int) std::lround (beats[syncIdx (v[0])] * 60000.0 / bpm)));
+        // SEND DELAY, stock: 509 ms -> SYNC shows 1/1 at 120 (the nearest note); back: that note's length at the tempo
+        for (int k = 0; k < 6 && k < ty->numParams; ++k)
+        {
+            fx::stock::SyncSpec s;
+            if (! fx::stock::syncSpec (ty, k, s)) continue;
+            const int nv = v[sp] ? fx::stock::fromSync (ty, k, v[k], bpm) : fx::stock::toSync (ty, k, v[k], bpm);
+            if (nv != v[k]) mixtree::setValue (app, k, nv);
         }
-        else
-            for (int k = 0; k < 6 && k < ty->numParams; ++k)
-            {
-                fx::stock::SyncSpec s;
-                if (! fx::stock::syncSpec (ty, k, s)) continue;
-                const int nv = v[sp] ? fx::stock::fromSync (ty, k, v[k], bpm) : fx::stock::toSync (ty, k, v[k], bpm);
-                if (nv != v[k]) mixtree::setValue (app, k, nv);
-            }
         mixtree::setValue (app, sp, v[sp] ? 0 : 1);
         refresh(); repaintAll();
     }
@@ -267,6 +361,7 @@ private:
     char listRows[kListRows][24] {};
     void openPopup (int param, const char* ttl, std::initializer_list<std::pair<const char*, int>> rows, int cur)
     {
+        endEqDrag (false);                                                      // [eqtouch]
         popParam = param; popTitle = ttl; vm.pop_title = popTitle.toRawUTF8();
         vm.pop_n = 0; vm.pop_value = -1;
         for (const auto& r : rows)
@@ -279,7 +374,8 @@ private:
     }
     void commitPopup()
     {
-        if (vm.pop_cursor >= 0 && vm.pop_cursor < vm.pop_n && popParam >= 0) mixtree::setValue (app, popParam, popValues[vm.pop_cursor]);
+        if (popParam == kTexturePop) mixtree::setTexture (app, vm.pop_cursor);     // [lofidust]
+        else if (vm.pop_cursor >= 0 && vm.pop_cursor < vm.pop_n && popParam >= 0) mixtree::setValue (app, popParam, popValues[vm.pop_cursor]);
         vm.pop_open = 0; refresh(); repaintAll();
     }
     void control (int h)
@@ -302,6 +398,13 @@ private:
                 break;
             case FXCTL_LOFI:
                 if (h == FXHIT_BOX1) openPopup (6, "TYPE", { { "HPF", 1 }, { "LPF", 0 }, { "BPF", 2 }, { "OFF", 3 } }, v[6]);
+                else if (h == FXHIT_BOX2)                                  // [lofidust] rows = fxtree::textureOf
+                {
+                    openPopup (kTexturePop, "TEXTURE", {}, -1);
+                    vm.pop_n = 4;
+                    for (int i = 0; i < 4; ++i) vm.pop_items[i] = fxvis::kTextureNames[i];
+                    vm.pop_value = vm.pop_cursor = fxtree::textureOf (v);
+                }
                 else set (7, h == FXHIT_A ? 0 : 1);
                 break;
             case FXCTL_COMP:
@@ -343,9 +446,62 @@ private:
         }
     }
 
+    fxvis::EqDrag eqDrag;                                                       // [eqtouch]
+    bool eqDirty = false;
+    void endEqDrag (bool repaintCurve)
+    {
+        const bool was = eqDrag.active() || vm.eq_drag != 0;
+        const bool dirty = eqDirty;
+        eqDrag.end();
+        eqDirty = false;
+        vm.eq_drag = 0;
+        vm.eq_drag_text[0] = 0;
+        if (dirty) refresh();
+        if (was && repaintCurve && vm.curve_on)
+        {
+            int r[4]; fxpage_curve_box (&vm, r);
+            repaint ({ r[0], r[1], r[2], r[3] });
+        }
+    }
+    void repaintEqDrag (const fx::TypeInfo& ty, int band, bool freqMoved, bool gainMoved)
+    {
+        int r[4];
+        fxpage_curve_box (&vm, r);
+        repaint ({ r[0], r[1], r[2], r[3] });
+        const bool sh = shiftLayer (&ty);
+        auto mark = [&] (int k)
+        {
+            if (k < 0 || k > 5) return;
+            if (! (vm.knob_hidden >> k & 1)) { fxpage_knob_full_box (k, r); repaint ({ r[0], r[1], r[2], r[3] }); }
+            fxpage_dock_cell_box (k, r); repaint ({ r[0], r[1], r[2], r[3] });
+        };
+        if (freqMoved) mark (fxvis::eqParamKnob (ty, fxvis::EqDrag::freqParam (ty, band), sh));
+        if (gainMoved) mark (fxvis::eqParamKnob (ty, fxvis::EqDrag::gainParam (ty, band), sh));
+    }
+    bool eqGrab (int x, int y)
+    {
+        if (eqDrag.active() || vm.eq_drag != 0) endEqDrag (true);               // [eqtouch] clear any stale drag before new hit
+        if (app.project == nullptr) return false;
+        if (curScene() != lastScene) { lastScene = curScene(); resetLive(); refresh(); repaintAll(); return false; }
+        auto n = mixtree::effNode (app);
+        const auto* ty = mixtree::fxType (n);
+        if (! fxvis::EqDrag::supports (ty)) return false;
+        if (ty != curBusTy) { resetLive(); refresh(); repaintAll(); return false; }
+        int32_t v[fx::kMaxParams] {};
+        fxtree::readValues (n, *ty, v);
+        if (! eqDrag.begin (vm, *ty, v, x, y, curScene(), -1, mixtree::masterMode (app))) return false;
+        if (vm.big && fxvis::eqIsParamEq (*ty) && (eqDrag.band >= 2) != upper()) { flip = ! flip; repaint ({ 0, 108, SCREEN_W, SCREEN_H - 108 }); }   // [fxpic]
+        refresh();
+        int r[4]; fxpage_curve_box (&vm, r);
+        repaint ({ r[0], r[1], r[2], r[3] });
+        return true;
+    }
+
     // [busfx] the picker: page 1 = stock's 11 bus tiles (NONE + the bank), page 2 = the track insert effects
     void openPicker()
     {
+        endEqDrag (false);                                                      // [eqtouch]
+        mixtree::lookForEffects (app);                                           // [airwindows]
         mix::fillBusPicker (pm, mixtree::fxIndex (app), feat::on (feat::ExtraFx));   // [package]
         picking = true;
         logLine ("MASTER/SEND FX: SELECT FX (page " + juce::String (pm.page + 1) + "/" + juce::String (fxpicker_pages (&pm)) + ")");
@@ -364,6 +520,10 @@ private:
         const int i = fxpicker_hit (&pm, x, y);
         if (i == FXPICK_PREV || i == FXPICK_NEXT) { flipPage (i == FXPICK_NEXT ? 1 : -1); return true; }
         if (i == -1) return true;
+        return pickTile (i);
+    }
+    bool pickTile (int i)                                           // [push2flow] a tap on tile i (also Push's pick)
+    {
         picking = false;
         if (i >= 0 && i < pm.n && i != pm.current) { mixtree::setType (app, i); resetLive(); }
         refresh(); repaintAll();
@@ -378,9 +538,20 @@ private:
     {
         for (int c = 0; c < 2; ++c) vm.m_in[c] = vm.m_out[c] = vm.m_hold_in[c] = vm.m_hold_out[c] = -240.0f;
         vm.m_gr = 0.0f; vm.src_lit = 0;
+        if (sp16_offscreen) return;                                          // [pushpage]
         float i[2], o[2], g;
         app.engine.bus().takeMeters (mixtree::editSlot (app), i, g, o);      // [busboth] the edited slot
         lastTrig = app.engine.bus().duckTriggers (mixtree::editSlot (app));
+    }
+    fxvis::SpecView spec;                                                       // [fxpic] the bus effect's input behind the curve
+    void specTick()
+    {
+        auto& d = fxanim::driver();
+        int r[fxvis::SpecView::kRects][4];
+        const int n = spec.tick (vm, fx::SpecTap::kBus + mixtree::editSlot (app), vm.big != 0 && vm.curve_on != 0 && vm.pic == PIC_NONE,
+                       app.settings.animFxIcons && ! picking && vm.pop_open == 0, app.nowSec(), d.hz, d.lastLoad, d.loadFreeze, r,
+                       app.engine.isPlaying() ? app.engine.positionSteps() : -1.0, app.engine.getTempo());
+        for (int i = 0; i < n; ++i) repaint ({ r[i][0], r[i][1], r[i][2], r[i][3] });
     }
     void liveTick()
     {

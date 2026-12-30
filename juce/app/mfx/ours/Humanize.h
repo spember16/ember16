@@ -1,10 +1,11 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // [midifx] HUMANIZE (user 2026-12-14): a little looseness per note: TIMING = up to that many ms late (a note cannot
 // play early, so the whole part moves late by about half of it), VELOCITY = up to that much up or down, LENGTH = up
 // to that % longer or shorter (notes with a length). Seeded per track and slot: the same from every PLAY. A held
 // note's release moves with it. uid 12.
 #pragma once
 #include "../Core.h"
-#include "../../fx/IconShapes.h"
 
 namespace mfx { namespace humanfx {
 enum { Timing, Velocity, Length, kParams };
@@ -51,17 +52,6 @@ inline void format (char* o, int k, int v, const int32_t*)
     else if (k == Velocity) std::snprintf (o, 16, "+/-%d", v);
     else std::snprintf (o, 16, "+/-%d%%", v);
 }
-inline int icon (float x, float y)
-{   // a hand-drawn wobble over a straight grid line; filled, inside stock's 42 x 37 icon box
-    using namespace fx::icon;
-    if (box (x, y, 9.0f, 39.0f, 48.0f, 41.0f)) return 2;
-    for (int k = 0; k < 4; ++k)
-    {
-        const float cx = 13.0f + k * 10.5f + (k % 2 ? 1.5f : -1.0f), cy = 28.0f + (k % 2 ? -5.0f : 3.0f);
-        if (disc (x, y, cx, cy, 4.5f - (k == 2 ? 1.0f : 0.0f))) return 1;
-    }
-    return 0;
-}
 inline const Def& def()
 {
     static const Def d = []
@@ -73,7 +63,7 @@ inline const Def& def()
         x.params[Velocity] = { "VELOCITY", 0, 40, 10, nullptr };
         x.params[Length] = { "LENGTH", 0, 50, 0, nullptr };
         x.stateBytes = (int) sizeof (State); x.init = init; x.stop = stop;
-        x.process = process; x.format = format; x.icon = icon;
+        x.process = process; x.format = format;
         x.summary = [] (char* o, const int32_t* v) { std::snprintf (o, 16, "%dms", (int) v[Timing]); };
         return x;
     }();

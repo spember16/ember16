@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 the EMBER16 authors
 # Cross-build the JUCE 9 spike for the SP-16 (armv7-a, softfp, eglibc 2.13 sysroot, static libstdc++/libgcc).
 set -e
 cd "$(dirname "$0")/.."

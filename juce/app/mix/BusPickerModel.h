@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // [busfx] the MASTER/SEND FX picker model (mix/BusPick.h choices -> src/fxpage.h fxpicker_model_t): page 1 = stock's
 // 11 bus tiles, page 2+ = the insert effects (marked as ours, like the track picker). JUCE-free: the app's
 // MixFxPage and tools/render_fxpicker.cpp fill it the same way.
@@ -25,8 +27,9 @@ inline void fillBusPicker (fxpicker_model_t& pm, int current, bool extraFx = tru
         {
             const auto* ex = fx::extra (c.tree);
             pm.code[k] = ex != nullptr && ex->icon == nullptr ? ex->pickerCode : -1;   // [uipolish] our own icon wins over spare stock art (AUTO WAH, TREMOLO)
-            pm.own_icon[k] = pm.code[k] < 0 ? fx::iconImage (ex) : nullptr;
+            pm.own_icon[k] = pm.code[k] < 0 ? fx::iconImage (ex, k == current) : nullptr;
             pm.ours[k] = 1;
+            fxvis::pickerNote (pm, k, ex);                                             // [airwindows]
         }
     }
     pm.page1 = kBusPage1;

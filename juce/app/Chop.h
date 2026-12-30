@@ -1,4 +1,6 @@
-// [chop] UTILITY > APPS > CHOP core (UI-free; apps/ChopApp.h is the page, src/chop.c draws it, tools/chop_test.cpp
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
+// [chop] UTILITY > SYSTEM > APPS > CHOP core (UI-free; apps/ChopApp.h is the page, src/chop.c draws it, tools/chop_test.cpp
 // tests this on the Mac). A tool for LONG recordings (a 3-10 minute track, a jam, a vinyl rip): open, view, slice,
 // process, export short samples. Projects keep stock's 32 s per-sample limit; this never loads a long file whole.
 //

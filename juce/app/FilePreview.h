@@ -1,4 +1,6 @@
-// [filesroot] PREVIEW WHILE SCROLLING for UTILITY > APPS > FILES (UI-free; tools/filesroot_test.cpp tests it on the Mac).
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
+// [filesroot] PREVIEW WHILE SCROLLING for UTILITY > SYSTEM > APPS > FILES (UI-free; tools/filesroot_test.cpp tests it on the Mac).
 // When the cursor rests on an audio file, it plays once from the start, streamed: CHOP's lock-free preview player
 // (chop::Player: a worker reads the file into a 0.74 s ring, the audio thread only copies out of it), so a long file is
 // never loaded whole and plays to its end. BROWSE's own preview (Engine::startPreview) holds a decoded buffer (its

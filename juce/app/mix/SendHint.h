@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // [lfosend] On-screen + log hint when a track's SEND AMOUNT modulation cannot be heard (user 2026-12-02, via the lead).
 // A track "has a SEND target" when LFO DEST / DEST 2 / ENV DEST = MIXER > SEND AMOUNT, when its AT DEST is on and an
 // AFTERTOUCH SETTING slot targets SEND AMOUNT, or (selected track only, the strip drives the selected track) a touch

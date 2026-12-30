@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+/* Copyright (C) 2026 the EMBER16 authors */
 /* [dsfprobe] Opt-in panel RX probe: which bytes of the sub-MCU's 128-byte RX frame (/dev/subucom_spi0.1) move when a
  * control we do not decode is turned (question: do LP CUTOFF / RESONANCE reach software at all?).
  * Pure C, no I/O: the RX thread calls pp_frame() per good frame (under panel.c's mutex, no printing there), the UI

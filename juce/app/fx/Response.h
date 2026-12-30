@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // [fxvis] Frequency-response pictures for the FX page (UI thread only; nothing here runs on the audio thread).
 // Each function designs the same sections the effect's DSP designs from the stored integers (same helpers: stock
 // Biquad::design / freqOf / stepIndex, our dsp::Svf::design) and evaluates them exactly at the given frequencies

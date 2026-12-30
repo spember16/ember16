@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // [fxstock] COMPRESSOR ("18InsertFxCompressor", insert bank 7) and DUCKER ("6Ducker", bank 9).
 //     half-width knee*18 dB around the threshold; LEVEL DETECT (bType2) Peak / RMS (10 ms window).
 //     MIX law UNVERIFIED (crossfade used).
@@ -76,13 +78,14 @@ public:
             return;
         }
         laClean = false;
-        if (! z) for (int i = 0; i < n; ++i) { mIn[0] = std::max (mIn[0], std::fabs (l[i])); mIn[1] = std::max (mIn[1], std::fabs (r[i])); }
+        if (! z) { mIn[0] = simd::peak (l, n); mIn[1] = simd::peak (r, n); }
         if (dirty) update();
         for (int s = 0; s < n; s += kSub)
         {
             const int m = std::min (kSub, n - s);
             float lvl = 0;
-            for (int i = s; i < s + m; ++i)
+            if (! rms) lvl = simd::peak (l + s, r + s, m);
+            else for (int i = s; i < s + m; ++i)
             {
                 if (rms)
                 {
@@ -93,11 +96,26 @@ public:
             }
             if (rms) lvl = std::sqrt (std::max (rmsSum, 0.0f) * invRmsLen);
             if (busLookAhead) lookAhead (l + s, r + s, m);                  // [stockgaps] detector saw the direct input
-            const float inDb = lvl > 1.0e-6f ? 20.0f * std::log10 (lvl) : -120.0f;
-            const float want = reduction (inDb);                         // dB of gain reduction (<= 0)
+            // dB of gain reduction (<= 0). [optdsp] clearly under the threshold (0.001 dB: more than the logarithm rounds) = 0 without it
+            const float want = lvl < below ? 0.0f : reduction (lvl > 1.0e-6f ? 20.0f * std::log10 (lvl) : -120.0f);
             grDb = want < grDb ? want + (grDb - want) * atkSub : want + (grDb - want) * relSub;
             if (std::fabs (grDb) < 1.0e-6f) grDb = 0;
-            gain.set (dbToGain (grDb) * makeup); gain.begin (m); mix.set (norm[5]); mix.begin (m);
+            if (grDb != gainAt) { gainAt = grDb; gainIs = grDb == 0.0f ? 1.0f : dbToGain (grDb); }
+            gain.set (gainIs * makeup); gain.begin (m); mix.set (norm[5]); mix.begin (m);
+#if SP16_SIMD
+            if (m == kSub)
+            {
+                float g[kSub], w[kSub]; gain.run (g, m); mix.run (w, m);
+                const float* a = busLookAhead ? srcL : l + s; const float* b = busLookAhead ? srcR : r + s; const float32x4_t one = vdupq_n_f32 (1.0f);
+                for (int i = 0; i < m; i += 4)
+                {
+                    const float32x4_t v = vld1q_f32 (w + i), u = vsubq_f32 (one, v), k = vld1q_f32 (g + i), x = vld1q_f32 (l + s + i), y = vld1q_f32 (r + s + i), p = vld1q_f32 (a + i), q = vld1q_f32 (b + i);
+                    vst1q_f32 (l + s + i, vaddq_f32 (vmulq_f32 (x, u), vmulq_f32 (vmulq_f32 (v, p), k))); vst1q_f32 (r + s + i, vaddq_f32 (vmulq_f32 (y, u), vmulq_f32 (vmulq_f32 (v, q), k)));
+                }
+                gain.end(); mix.end();
+                continue;
+            }
+#endif
             for (int i = s; i < s + m; ++i)
             {
                 const float g = gain.next(), w = mix.next();
@@ -106,7 +124,7 @@ public:
             }
             gain.end(); mix.end();
         }
-        if (! z) for (int i = 0; i < n; ++i) { mOut[0] = std::max (mOut[0], std::fabs (l[i])); mOut[1] = std::max (mOut[1], std::fabs (r[i])); }
+        if (! z) { mOut[0] = simd::peak (l, n); mOut[1] = simd::peak (r, n); }
         if (z) zeroRun = std::min (zeroRun + n, 1 << 30); else zeroRun = 0;
         quiet = z && grDb == 0.0f && (! rms || zeroRun >= rmsLen) && gain.cur == gain.target && mix.cur == mix.target
                 && (! busLookAhead || (laX == (laOn() ? 0.0f : 1.0f) && (! laOn() || zeroRun >= laLen)));   // [stockgaps] ring empty
@@ -156,12 +174,14 @@ private:
         makeup = dbToGain ((float) stepIndex (norm[4], 0, 51));
         knee = raw[6] != 0 ? 18.0f : 0.0f;
         rms = raw[7] != 0;
+        below = std::max (dbToGain (thr - knee - 0.001f), 0.0f);
         invRmsLen = 1.0f / (float) rmsLen;
     }
     Ramp gain, mix;
     float* rmsBuf = nullptr;
     int rmsLen = 441, rmsPos = 0;
     float rmsSum = 0, invRmsLen = 1, env = 0, grDb = 0, thr = 0, slope = 1, atkSub = 0, relSub = 0, makeup = 1, knee = 0;
+    float below = 0.0f, gainAt = 0.0f, gainIs = 1.0f;                    // [optdsp]
     bool rms = false, quiet = false;
     int zeroRun = 0;
 };

@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+/* Copyright (C) 2026 the EMBER16 authors */
 /* [song] ARRANGER page (header song icon; stock ArrangerView, layout LS_L_270_1 + header LS_L_110_1 + dock LS_L_120,
  * private/ref/stock_pages/icon_song.png): left buttons ARRANGEMENT (on/off indicator) / COPY / PASTE / DELETE, the
  * arrangement list (No. POSITION LENGTH SCENE PATTERN REPEAT BPM, 8 rows of 30 px from y 141, play mark on the playing

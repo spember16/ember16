@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // [fxapps] TEMPLATE for a new insert effect = this ONE file. Copy it to fx/ours/<Name>.h (no leading '_'), rename the
 // namespace, pick the next free uid (docs/ADDING_FX.md lists the used ones), write the DSP, build. Files starting with
 // '_' are not registered, so this template never shows in the app (tools/fxnew_test.cpp compiles it as a check).
@@ -48,7 +50,8 @@ private:
 // value text on the FX page (out >= 16 bytes); leave Def::format nullptr for plain integers
 inline void format (char* o, int k, int val, const int*, double) { std::snprintf (o, 16, k == Amount ? "%+d" : "%d", val); }
 
-// 57x57 icon: return 1 (light grey) / 2 (dark grey) / 0 for the point (x, y). fx/IconShapes.h has strokes and shapes.
+// a stand-in icon while you work: 1 front (light) / 2 middle / 3 back / 0 nothing at the point (x, y) of the 57x57 tile
+// (fx/IconShapes.h). A shipped effect gets a drawing in tools/fx_icons_draw.js instead (docs/ADDING_FX.md, Icon).
 inline int icon (float x, float y) { return fx::icon::disc (x, y, 28.5f, 28.5f, 14.0f) ? 1 : 0; }
 
 inline const TypeInfo& type()
@@ -68,8 +71,8 @@ inline const Def& def()
         Def x;
         x.type = &type();
         x.uid = 16;                                           // YOUR uid: next free one, 1..16, never changed later
-        x.abbr = "Tpl";                                       // 3 chars: LFO strip box "1TplDep"
-        x.pabbr[Amount] = "Dep"; x.pabbr[Mix] = "Mix";
+        x.abbr = "TPL";                                       // <= 3 letters: MOD short name "TPL1 DPTH"
+        x.pabbr[Amount] = "DPTH"; x.pabbr[Mix] = "MIX";
         x.icon = icon;
         x.format = format;
         return x;

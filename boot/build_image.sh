@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 the EMBER16 authors
 # Ember16 boot: build autoexec.bin (docs/BOOT_SPEC.md 2.1 / 2.3): stage the menu program + our scripts, make a Rock
 # Ridge ISO (xorriso), encrypt it sector by sector with the unit key (boot/aes_sectors.c), read it back.
 #   E16_KEYFILE=<path to the unit key, outside any repo> boot/build_image.sh [OUT]     (default build/e16img/autoexec.bin)
@@ -11,7 +13,7 @@ O=${1:-build/e16img/autoexec.bin}
 W=build/e16img; ST=$W/stage
 rm -rf $ST; mkdir -p $ST
 [ -f build/ember16boot ] || { echo "build the menu first: boot/build.sh"; exit 1; }
-cp build/ember16boot boot/autoexec.sh boot/runner.sh boot/ctl.sh $ST/
+cp build/ember16boot boot/autoexec.sh boot/runner.sh boot/ctl.sh boot/launch612.sh boot/standby.sh boot/internal_prepare.sh $ST/
 chmod 755 $ST/*
 cc -O2 -Wall -o build/aes_sectors boot/aes_sectors.c
 rm -f $W/image.iso

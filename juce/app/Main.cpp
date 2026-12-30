@@ -1,6 +1,9 @@
-// sp16-app on JUCE 9: our own TORAIZ SP-16 application, stock look and workflow, drawn from the unit's own skin.
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
+// sp16-app on JUCE 9: our own TORAIZ SP-16 application, stock look and workflow, drawn from EMBER16's own asset set.
 // Layout: AppContext.h (shared state) / Page.h (a screen) / Shell.h (window, input routing, header) / pages/*.h /
 // sync/*.h (outside tempo sources) / Engine.h (audio) / Project.h (stock .prj) / src/*.c (shared C page drawing).
+#include "../../src/plat/plat_storage.h"        // [plat] the data / internal / stick paths
 #include <JuceHeader.h>
 #include <csignal>
 #include <cstring>
@@ -9,6 +12,9 @@
 #include <unistd.h>
 
 #include "Log.h"
+#include "StickMount.h"                              // [stick612] USB drives on Linux 6.12
+#include "StartLog.h"                                 // [faststart] where the start's time goes
+#include "SessionLog.h"                               // [xrunlog] the quit / standby summary
 #include "BootMenu.h"                                // [bootmenu] started from the community boot menu
 #include "PreTest.h"                                 // [pretest] DIAG, crash report, thread roles, quit
 #include "AppContext.h"
@@ -16,16 +22,27 @@
 #include "System.h"                                  // [system] stock resume file
 #include "Resume.h"                                  // [powerdown] our resume copy
 #include "Splash.h"                                   // [splash]
+#include "UnitMirror.h"                               // [ember16-612] the unit's files for the 6.12 build
 #include "SamplingService.h"                  // [sampling]
+#include "NetTime.h"                          // [clock] real date / time
 #include "sync/ProDjLinkListener.h"
 #include "sync/DjLinkKeyFinder.h"                       // [djkey]
 #include "sync/MidiClockIn.h"
+
+// [emergency] the build's version as the boot menu sees it (the app-info note, tools/gen_appinfo.py: 24 bytes at 76)
+extern "C" const unsigned char sp16app_appinfo_note[] __attribute__((weak));
+static juce::String appVersionText()
+{
+    if (sp16app_appinfo_note == nullptr) return "1.1.1 (build " + juce::String (__DATE__).replace ("  ", " ") + ")";
+    char v[25] = {}; std::memcpy (v, sp16app_appinfo_note + 76, 24);
+    return juce::String (v);
+}
 
 class Sp16App final : public juce::JUCEApplication
 {
 public:
     const juce::String getApplicationName() override    { return "sp16-app"; }
-    const juce::String getApplicationVersion() override { return "1.1.3"; }
+    const juce::String getApplicationVersion() override { return "1.1.1"; }
 
     void initialise (const juce::String&) override
     {
@@ -42,6 +59,7 @@ public:
             std::abort();
         });
         bootMenuStart();                                                      // [bootmenu]
+        startlog::mark ("process up, log open");                              // [faststart]
         mod::listHide() = (feat::on (feat::ExtraFxMod) ? 0u : mod::HideExtraFx)          // [package] destination lists
                         | (feat::on (feat::GrainMod) ? 0u : mod::HideGrain);
         skin_header_xy = feat::on (feat::ModMatrix) ? 1 : 0;                           // [modmatrix] the XY header icon
@@ -55,19 +73,90 @@ public:
             threads_configure (map.toRawUTF8());
             thread_role ("ui");
             threads_mlock (lock.toRawUTF8());
+            startlog::mark ("memory lock");
             pretest::diagBlock();
+            startlog::mark ("diagnostics");
+           #if ! SP16_PLAT_STOCK && defined (__linux__)
+            if (const char* k = std::getenv ("BOOTMENU_KERNEL"); k != nullptr && std::strcmp (k, "6.12") == 0)   // [stick612] in the background from here on
+            {
+                auto o = stickmount::realOps (PLAT_STICK_DIR);
+                o.log = [] (const std::string& s) { logLine (juce::String (s)); };
+                stick = std::make_unique<stickmount::Watcher> (std::move (o));
+                stick->start();
+            }
+           #endif
             pretest::startupWaits();
+            startlog::mark ("device waits");
             // [touchcal] the AppContext member loaded the calibration before these waits: copy the unit's files again
             // if that first copy found nothing, and load the calibration again now that /root/data is surely ready
             if (pretest::unitdata::session()) pretest::unitdata::recopyIfNeeded();
+           #if SP16_PLAT_STOCK
+            // [ember16-612] keep the 6.12 build's copies of the unit's calibration files current (UnitMirror.h): stock +
+            // boot-menu session + a FAT data folder only; in the background. [noStock] the stock skin / font: never copied
+            if (pretest::unitdata::session() && sys::onUnit() && unitmirror::isFat (PLAT_DATA_DIR))
+            {
+                pretest::unitdata::copyUnitData();
+                const int bits = pretest::unitdata::copyResult().files;
+                unitmirror::job() = std::thread ([bits]           // joined by unitmirror::stopAndJoin (quit, standby)
+                {
+                    thread_role ("worker");
+                    unitmirror::Stats c;
+                    unitmirror::syncCalibration (pretest::unitdata::kCopyDir, PLAT_DATA_DIR, pretest::unitdata::kFiles, 4, bits, c);
+                    logLine (juce::String (unitmirror::describe ("6.12 copy, unit calibration -> " PLAT_DATA_DIR "/unitdata", c))
+                             + (unitmirror::stopFlag().load() ? " (stopped early)" : ""));
+                });
+            }
+           #endif
             ctx.touchCal = tcal::loadBest();
         }
         logLine (juce::SystemStats::getJUCEVersion() + " HOME starting");
-        if (skin_init ("/root/gui/Resource/skin16") != 0) logLine ("skin colour list missing");
+        {   // [clock] the real date / time first, before the audio threads (NetTime.h): never backwards; NTP later, in the background
+            const auto x = feat::settingsXml()   /* [package] */;
+            int mode = 0;
+            for (int i = 0; i < 3; ++i) if (x != nullptr && x->getStringAttribute ("networkTime", "AUTO") == timecore::modeName (i)) mode = i;
+            nettime::Clock::get().startEarly (sys::onUnit(), (x != nullptr ? x->getStringAttribute ("timeZone", "America/Chicago") : juce::String ("America/Chicago")).toStdString(), mode);
+        }
+        juce::String ownSetDir;
+        {   // [noStock] EMBER16 draws from its own asset set only; Pioneer's skin16 and font stay the stock firmware's
+            // and are never read. Where our set is: SP16_SKIN_DIR, else <app folder>/own_assets (BOOTMENU_APP_DIR: the
+            // stick / eMMC folder, also on 6.12; run_from=ram runs a copy of the binary in /tmp, so not "next to the
+            // binary"), else next to the binary (a plain folder), else its parent's (the 6.12 folders keep it in bin/)
+            const auto exe = juce::File::getSpecialLocation (juce::File::currentExecutableFile);
+            juce::Array<juce::File> tries;
+            if (const char* d = std::getenv ("SP16_SKIN_DIR"); d != nullptr && *d) tries.add (juce::File (juce::String::fromUTF8 (d)));
+            else
+            {
+                if (feat::appDir() != juce::File()) tries.add (feat::appDir().getChildFile ("own_assets"));
+                tries.add (exe.getSiblingFile ("own_assets"));
+                tries.add (exe.getParentDirectory().getSiblingFile ("own_assets"));
+            }
+            auto isSet = [] (const juce::File& d) { return d.getChildFile ("assets.pak").existsAsFile() || d.getChildFile ("colors.csv").existsAsFile(); };
+            juce::File ownDir = tries.isEmpty() ? juce::File() : tries.getFirst();
+            for (auto& t : tries) if (isSet (t)) { ownDir = t; break; }
+            ownSetDir = ownDir.getFullPathName();
+        }
+        const int setRc = skin_init (ownSetDir.toRawUTF8());
         juce::Typeface::Ptr tf;
         juce::MemoryBlock mb;
-        if (juce::File ("/root/gui/pdj/fontdata/decker.ttf").loadFileAsData (mb))
-            tf = juce::Typeface::createSystemTypefaceFor (mb.getData(), mb.getSize());
+        const bool fontOk = setRc == 0 && juce::File (skin_font_path()).loadFileAsData (mb) && mb.getSize() > 1000;
+        if (fontOk) tf = juce::Typeface::createSystemTypefaceFor (mb.getData(), mb.getSize());
+        if (setRc == 0 && fontOk)
+            logLine (juce::String ("skin: EMBER16 assets from ") + skin_own_dir()
+                     + (skin_own_pack() > 0 ? " (assets.pak, " + juce::String (skin_own_pack()) + " files)" : juce::String (" (folder)"))
+                     + ", font " + skin_font_path());
+        else
+        {   // [noStock] [emergency] no fallback: the emergency screen (plain text, a font compiled in) instead of the UI;
+            // SHIFT + BACK still returns to the boot menu (Shell: every other input is ignored)
+            const juce::String why = setRc == -2 ? juce::String (skin_pack_why())
+                                   : setRc != 0 ? juce::String ("own_assets/assets.pak not found")
+                                   : "font/ember16.ttf missing or damaged";
+            const juce::String m = "FATAL: no usable EMBER16 asset set at " + ownSetDir + " (" + why
+                                 + "): emergency screen. Copy the whole app folder, not the binary alone.";
+            logLine (m);
+            std::fprintf (stderr, "[sp16-mod] app: %s\n", m.toRawUTF8());
+            emergency_build (ownSetDir.toRawUTF8(), why.toRawUTF8(), appVersionText().toRawUTF8());
+        }
+        startlog::mark ("clock, assets, font");
         {   // [mixout] the analog filter loop opens with the audio device (setting read early: settings.load() is later)
             const auto x = feat::settingsXml()   /* [package] */;
             // [unitfix3] default AUTO = on the unit (the emulator / other hosts never open it); analogFilter="OFF" forces it off
@@ -76,6 +165,11 @@ public:
             logLine (juce::String ("ANALOG FILTER loop: ") + (loop ? "AUTO (unit: opens, watchdog on)" : sys::onUnit() ? "OFF (setting analogFilter=OFF)" : "off (not the unit)"));
             // [unitfix] ALSA period / periods + the per-track profile (hand-edited settings; default 64 x 2, profile off)
             audio_set_period (x != nullptr ? x->getIntAttribute ("audioPeriod", 64) : 64, x != nullptr ? x->getIntAttribute ("audioPeriods", 2) : 2);
+            if (const char* ep = std::getenv ("SP16_AUDIO_PERIOD"))                // [lowlat] test runs: "32x2" overrides the setting
+            {
+                int p = 0, n = 2;
+                if (std::sscanf (ep, "%dx%d", &p, &n) >= 1) audio_set_period (p, n);
+            }
             audio_set_profile (x != nullptr && x->getIntAttribute ("audioProfile", 0) != 0 ? 1 : 0);
             logLine ("audio: settings period " + juce::String (audio_period()) + " x " + juce::String (audio_periods())
                      + (audio_profile_tracks() ? ", per-track profile ON" : ", per-track profile off"));
@@ -86,7 +180,12 @@ public:
             gpuFb = x != nullptr && x->getIntAttribute ("gpuFb", 1) == 0 ? 0 : 1;
             // TEST ONLY, emulator only: a file sp16_gpu_stub on the stick ("ok" / "error N" / "hang N") runs the whole
             // GPU path on a stand-in driver (gpufb_open_stub) - the emulator has no GPU; the unit never looks for it
-            const juce::File stubFile ("/media/usb1/sda1/sp16_gpu_stub");
+            const juce::File stubFile (PLAT_STICK_DIR "/sp16_gpu_stub");
+           #if ! SP16_PLAT_STOCK
+            // [gpu612] SP16_GPU=0: CPU drawing whatever the setting; SP16_GPU=1: the GPU without the AUTO probe (as ON)
+            const char* gpuEnv = std::getenv ("SP16_GPU");
+            if (gpuEnv != nullptr && std::strcmp (gpuEnv, "1") == 0) mode = 1;
+           #endif
             if (sys::inEmulator() && stubFile.existsAsFile())
             {
                 gpuStub = stubFile.loadFileAsString().trim();
@@ -94,10 +193,13 @@ public:
                 wantGpu = true; gpuFb = -1;
                 logLine ("gpu: TEST stand-in driver (" + gpuStub + ")");
             }
+           #if ! SP16_PLAT_STOCK
+            else if (gpuEnv != nullptr && std::strcmp (gpuEnv, "0") == 0) logLine ("gpu: SP16_GPU=0 -> CPU drawing");
+           #endif
             else if (mode == 2) logLine ("gpu: GPU GRAPHICS OFF");
-            else if (sys::inEmulator() || ! juce::File ("/dev/galcore").exists())
+            else if (sys::inEmulator() || ! PLAT_DISPLAY_GPU_BACKEND || ! juce::File (PLAT_GPU_DEV).exists())   // [plat]
                 logLine (juce::String ("gpu: GPU GRAPHICS ") + MachineSettings::gpuGraphicsName (mode) + " -> normal drawing ("
-                         + (sys::inEmulator() ? "emulator" : "no /dev/galcore") + ")");
+                         + (sys::inEmulator() ? "emulator" : "no " PLAT_GPU_DEV) + ")");
             else if (mode == 1) { wantGpu = true; logLine ("gpu: GPU GRAPHICS ON (fb" + juce::String (gpuFb) + ")"); }
             else if (gpuprobe::passedBefore (gpuFb, sys::firmwareRelease()))    // [gpu] no test colours on screen
             {
@@ -114,17 +216,24 @@ public:
                          + (wantGpu ? "" : " -> normal drawing"));
             }
         }
+        startlog::mark ("GPU decision");
         // [splash] Ember16 splash on the overlay plane + the pad lamps while the rest loads (Splash.h; unit only, after
         // the GPU probe has finished with fb1; any failure = no splash)
         Splash::get().start (sys::onUnit() && gpuStub.isEmpty(), tf, "build " + juce::String (__DATE__).replace ("  ", " "),
                              feat::package().present ? feat::package().name : juce::String());
-        const bool panel = panel_open() == 0, audio = audio_open() == 0;
-        smp::outPeriod() = audio_period(); smp::outPeriods() = audio_periods();   // [testerfix] LIVE SAMPLING latency
+        startlog::mark ("splash on");
+        const bool panel = panel_open() == 0;
+        startlog::mark ("panel");
+        const bool audio = audio_open() == 0;
+        startlog::mark ("audio");
+        blk::outFrames() = audio_period() * audio_periods();                 // [lowlat] as granted (MIDI out / Link timing)
+        blk::outPeriod() = audio_period(); blk::outPeriods() = audio_periods();   // [testerfix] LIVE SAMPLING latency
         if (panel) Splash::get().panelReady();                                   // [splash]
         Splash::get().step ("audio and panel", 0.15f);
         logLine (juce::String ("panel ") + (panel ? "ok" : "MISSING") + ", audio " + (audio ? "ok" : "MISSING")
                  + ", font " + (tf != nullptr ? "ok" : "MISSING"));
         ctx.havePanel = panel; ctx.haveAudio = audio;
+        if (panel) saver::lampsOut = [] (const saver::Lamps* l) { if (l != nullptr) panel_saver (&l->rgb[0][0], l->keep, l->buttons ? 1 : 0); else panel_saver (nullptr, nullptr, 0); };   // [saver]
         panelprobe::start (panel);                                              // [dsfprobe] sp16_panelprobe on the stick
 #ifdef SP16_TEST_SPIN
         std::thread ([]                                                         // [unitfix] test build only: a FIFO thread
@@ -161,6 +270,12 @@ public:
             logLine (ondemand::applySampleSettings (ss.long64, ss.budgetMB, ss.storage, ss.p24));
         }
         Splash::get().step ("opening the project", 0.8f, 2.5);                 // [splash] ~2 s on the unit (log 2026-12-02)
+        startlog::mark ("formats, sample settings");
+        if (stick != nullptr && ! stick->mounted())                             // [stick612] a project may name samples on it:
+        {                                                                       // no drive plugged in = no wait
+            stick->waitFor (4000);
+            startlog::mark (stick->mounted() ? "USB drive (open)" : "USB drive (none)");
+        }
         // [system] no record of ours yet: the project stock was on (its System/data.rsm resume copy), then the newest
         // [powerdown] the state kept at the last power-off first (Resume.h: stock's resume, our own files)
         bool resumed = false;
@@ -204,7 +319,15 @@ public:
             projectChanged();
             threads_mlock_new();                                                 // [unitfix3] lock the project's memory now
         }
+        else if (projects.loadBlankAtStart())                              // [bugfix] P1-1: never run without a project
+        {
+            logLine ("no playable project found: a new blank project (in memory, not saved)");
+            Splash::get().step ("new project", 0.85f, 0.2);
+            projectChanged();
+            threads_mlock_new();
+        }
         else logLine ("no playable project found");
+        startlog::mark ("project and samples");
         if (audio) startAudioCores();                                  // [multicore] helpers first, then the renderer
         if (audio) audio_set_renderer (&Engine::render, &engine);    // also without a project: OPEN can bring one
         if (audio) audio_set_aux (&Engine::aux, &engine);            // [mixout] PHONES + analog filter loop
@@ -214,9 +337,11 @@ public:
         if (audio) logLine (juce::String ("audio: phones ") + (audio_phones_ok() ? "ok" : "MISSING") + ", analog filter loop "
                             + (audio_loop_ok() ? "ok" : "off"));
 
+        startlog::mark ("audio engine on");
         settings.load();
-        wavelook::style() = settings.waveStyle;                                  // [wavelook] WAVEFORM STYLE
+        wavelook::setStyle (settings.waveStyle);                                 // [wavelook] WAVEFORM STYLE
         theme_set (settings.theme);                                              // [theme] before the first frame
+        skin_set_day (settings.theme == THEME_DAY); wavelook::setLight (settings.theme == THEME_DAY);                              // [ownassets] DAY = our skin's light set
         logLine (juce::String ("theme: ") + theme_name (settings.theme));
         ctx.applyPadSense();                                                  // [pads] curve / threshold / sensitivity / calibration
         logLine ("pads: curve " + juce::String (settings.padCurve) + " threshold " + juce::String (settings.padThreshold)
@@ -225,10 +350,13 @@ public:
         proDjLink = std::make_unique<LinkListener> (engine, settings.pdjl);
         proDjLink->masterPick.store (settings.masterPlayer);                 // [tidy2]
         // [midi] MIDI out first (its client must exist before the input subscribes to everything else), then MIDI in
+        startlog::mark ("settings");
         logLine (midiHub.open() ? "MIDI out: sequencer ok" : "MIDI out: no ALSA sequencer");
         midiHub.loadProject (ctx.project);
         engine.setMidi (&midiHub.link);
         midiHub.fxRoute = &engine.midiFx();                              // [midifx] MIDI FX live notes
+        midiHub.lfoTrig = &engine.lfoLiveTriggers();                    // [lfofix] live notes -> LFO TRIGGER
+        midiHub.gkRoute = &engine.globalKey();                          // [globalkey] the key stage for live notes
         ctx.midi = &midiHub;
         midiClock = std::make_unique<MidiClockIn> (engine, midiHub);
         logLine (midiClock->open() ? "MIDI in: sequencer ok" : "MIDI in: no ALSA sequencer");
@@ -239,27 +367,58 @@ public:
         ctx.syncChanged = [this] { applySync(); if (shell) shell->showSyncIcon(); };
         ctx.audioCoresApply = [this] { if (ctx.haveAudio) startAudioCores(); };   // [overflowfix] live (MultiCore.h quiesce)
         ctx.vbanApply = [this] { applyVban(); };                                 // [vban]
+        startlog::mark ("MIDI, sampling");
         applyVban();
+        ctx.usbAudioApply = [this] { applyUsbAudio(); };                         // [usbaudio]
+        applyUsbAudio();
         applySync();
+        startlog::mark ("network audio, USB, sync");
+        shell = std::make_unique<Shell> (tf, ctx);                                // [faststart] pages, engines, plug-ins: under the splash
+        startlog::mark ("pages, engines, plug-ins (LOAD DONE)");
+        Splash::get().loadDone();
         Splash::get().finish();                                                   // [splash] pad 16 lit, thread joined
-        shell = std::make_unique<Shell> (tf, ctx);
+        startlog::mark ("splash end");
+        shell->splashEnded();                                                     // [faststart] LCD / lamp brightness of the settings
         bool onGpu = true;
         if (! wantGpu || ! shell->startGpu (gpuFb, gpuStub))                       // [gpu] the GPU path has no X window
         {
             if (wantGpu) gpuprobe::forget();                                       // [gpu] probe again next start
             onGpu = false;
+           #if PLAT_DISPLAY_X11
             shell->addToDesktop (0);
             shell->setTopLeftPosition (0, 0);
+           #else                                                                   // [ember16-612] no X server (6.12)
+            if (! shell->startFb()) logLine ("display: nothing to draw on: running without a screen");
+           #endif
         }
         shell->setVisible (true);
+        startlog::mark (onGpu ? "GPU set-up" : "screen set-up");
+        nettime::Clock::get().startWorker();                                       // [clock] network time, in the background
         // [splash] the GPU on fb1 draws over the splash; the X window (or the GPU on fb0) needs the overlay taken away,
         // once the window has had its first paint
         if (Splash::get().onFb() && ! (onGpu && gpuFb == 1)) juce::Timer::callAfterDelay (300, [] { Splash::get().hide(); });
         projects.markClean();        // [pretest] again now that the sequencer / song hold the project and beforeSave is wired
         if (resumedUnsaved) projects.markUnsaved();                         // [powerdown] a restored copy stays unsaved
+       #ifdef SP16_APROF
+        // [aprof] PROFILING BUILDS ONLY: SP16_AUTOPLAY=<s> presses PLAY <s> seconds after the start (the loaded project
+        // plays without anyone at the unit), SP16_AUTOSTOP=<s> presses STOP that long after it
+        if (const char* ap = std::getenv ("SP16_AUTOPLAY"))
+        {
+            const int s = juce::jlimit (1, 600, std::atoi (ap));
+            const char* as = std::getenv ("SP16_AUTOSTOP");
+            const int st = as != nullptr ? juce::jlimit (1, 3600, std::atoi (as)) : 0;
+            logLine ("aprof: PLAY in " + juce::String (s) + " s" + (st ? ", STOP " + juce::String (st) + " s later" : juce::String()));
+            juce::Timer::callAfterDelay (s * 1000, [this, st]
+            {
+                logLine ("aprof: PLAY");
+                if (ctx.setPlaying) ctx.setPlaying (true);
+                if (st) juce::Timer::callAfterDelay (st * 1000, [this] { logLine ("aprof: STOP"); if (ctx.setPlaying) ctx.setPlaying (false); });
+            });
+        }
+       #endif
         {   // [bootmenu] no touch calibration at all (a fresh boot-menu data folder): TOUCH PANEL CALIBRATION first
             // [calcheck] ours counts only when it loads (a set that does not line up is ignored and asked for again)
-            const juce::File oursFile ("/root/data/sp16app_touchcal.xml");
+            const juce::File oursFile (PLAT_DATA_DIR "/sp16app_touchcal.xml");
             const bool ours = tcal::Calibration().load (oursFile);
             if (oursFile.existsAsFile() && ! ours) logLine ("touch calibration: ours ignored (the points do not line up)");
             // [pretest] stock's user or factory file, in the stick folder or (boot-menu session) the unit's own
@@ -280,15 +439,22 @@ public:
         }
         threads_dump ("start");                                              // [pretest] every thread, as the kernel has it
         pretest::diagDisplay();
+        Splash::get().coalEnd();                                                  // [coal] pad 16's lamp to the pages, before their first tick
+        startlog::mark ("ready for input");
     }
 
     // [bootmenu] our log on the stick + one line of what the boot menu gave us (only when it started us)
     static void bootMenuStart()
     {
+        (void) sessionlog::startMono();                                      // [xrunlog] the session's "up" starts here
         if (! bootmenu::active()) return;
         const auto id = bootmenu::appId();
+       #if SP16_PLAT_STOCK
         const auto path = bootmenu::logPath (bootmenu::env ("BOOTMENU_STICK"), id);
-        const bool logged = bootmenu::StickLog::get().start (path, 1u << 20);
+       #else
+        const auto path = bootmenu::logPath612 (bootmenu::env ("BOOTMENU_STICK"), id);   // [log-612] $HOME/sp16app.log
+       #endif
+        const bool logged = bootmenu::StickLog::get().start (path, 1u << 20, 3);   // [xrunlog] 3 rotations
         auto e = [] (const char* k) { const char* v = bootmenu::env (k); return juce::String (v != nullptr ? v : "-"); };
         char self[512] = {};
         (void) readlink ("/proc/self/exe", self, sizeof self - 1);
@@ -304,9 +470,9 @@ public:
         juce::String found;
         for (auto* f : { "Toraiz_SP16.dat", "padcalibration.xml", "touchcalibration.xml", "userTouchCalibration.xml",
                          "sp16app_settings.xml", "sp16app_touchcal.xml" })
-            found << " " << f << (juce::File (juce::String ("/root/data/") + f).existsAsFile() ? " yes," : " no,");
-        logLine ("boot menu: /root/data:" + found.dropLastCharacters (1) + "; /mnt/emmc "
-                 + (bootmenu::listed ("/proc/mounts", "/mnt/emmc") ? "mounted" : "NOT mounted"));
+            found << " " << f << (juce::File (juce::String (PLAT_DATA_DIR "/") + f).existsAsFile() ? " yes," : " no,");
+        logLine ("boot menu: " PLAT_DATA_DIR ":" + found.dropLastCharacters (1) + "; " PLAT_EMMC_DIR " "
+                 + (bootmenu::listed ("/proc/mounts", PLAT_EMMC_DIR) ? "mounted" : "NOT mounted"));
     }
 
 
@@ -370,6 +536,8 @@ public:
 
     void shutdown() override
     {
+        unitmirror::stopAndJoin();                                          // [ember16-612] the stock-side copy, if still running
+        nettime::Clock::get().stop();                                       // [clock] the last known time saved
         // [dsffix] unit 2026-11-30: SIGSEGV in sp16-audio at Engine::render+0x60 right after "quit: back to the boot menu"
         // (no "stopped" line: inside this shutdown) - the audio thread still rendered while shell.reset() destroyed what
         // the engine reads. Unhook the audio callbacks first and let the block in flight finish (bounded ~50 ms).
@@ -385,8 +553,10 @@ public:
         engine.setMidi (nullptr);                                         // [midi]
         engine.setInputTap (nullptr);                                     // [sampling]
         engine.setVbanTap (nullptr);                                      // [vban]
+        engine.setUsbTap (nullptr);                                       // [usbaudio]
         if (ctx.haveAudio) engine.waitAudioBlock();
         vbanSender.reset();                                               // [vban] after the block in flight
+        usbSender.reset();                                                // [usbaudio] (the gadget stays: USB MIDI for the next app)
         midiClock.reset();
         midi_in_close();
         midiHub.close();                                                  // [midi] note-offs out, then the port closes
@@ -401,16 +571,39 @@ public:
         if (ctx.haveAudio) audio_close();
         engine.stopCores();                                               // [multicore] after the audio thread ended
         if (ctx.havePanel) panel_close();
+       #if SP16_PLAT_MAINLINE
+        mixtree::dsfState().writer.releaseLines();                        // [hwpins] 133 / 134 <- 0 + released, in this log
+       #endif
+        sessionlog::summary ("quit", ctx.haveAudio, MachineSettings::audioCoresName (ctx.settings.audioCoresChoice()));   // [xrunlog]
         logLine ("stopped");
         std::fflush (stdout); std::fflush (stderr);                       // [grainpower] quit to the boot menu: our
         if (bootmenu::StickLog::get().isRunning())                        // log drained, synced and closed; fd 2 back
             if (! bootmenu::StickLog::get().stop (false)) logLine ("stick log: close timed out");   // to bootmenu.log
+        if (stick != nullptr) stick->stop (true);                         // [stick612] nothing left unwritten on the drive
     }
 
 private:
     // [multicore] audioCores (hand-edited settings XML: 1 / 2 / 3 / AUTO; AUTO = 1 core for now, see below) and audioCoresTune; the helpers' roles audio_help1 / audio_help2 come from threadMap (src/threads.h)
     // [vban] NETWORK AUDIO (UTILITY): the sender follows the setting; the old one lives until the audio thread let go
     std::unique_ptr<vban::Tap> vbanSender;
+    // [usbaudio] USB AUDIO OUT (UTILITY, 6.12 only): the gadget follows the setting (MIDI always, + UAC2 2 / 40 ch); a
+    // change re-enumerates the device. The stream (writer thread) lives until the audio thread let go of it.
+    std::unique_ptr<usbaudio::Tap> usbSender;
+    int usbGadgetCh = -1;                                                 // the channel count the gadget was built with
+    void applyUsbAudio()
+    {
+        engine.setUsbTap (nullptr);
+        if (usbSender != nullptr) { if (ctx.haveAudio) { engine.waitAudioBlock(); engine.waitAudioBlock(); } usbSender.reset(); }
+       #if SP16_PLAT_MAINLINE
+        const int mode = ctx.settings.usbAudioMode, ch = usbaudio::channels (mode);
+        if (usbaudio::gadget::udcName().isEmpty()) { if (mode != 0) logLine ("usb audio: no USB-B device controller (kernel)"); return; }
+        if (ch != usbGadgetCh) { usbaudio::gadget::up (ch); usbGadgetCh = ch; }
+        if (ch == 0 || ! ctx.haveAudio) return;
+        usbSender = std::make_unique<usbaudio::Tap> (mode);
+        engine.setUsbTap (usbSender.get());
+        logLine (juce::String ("usb audio out ") + usbaudio::modeName (mode));
+       #endif
+    }
     void applyVban()
     {
         engine.setVbanTap (nullptr);
@@ -420,6 +613,7 @@ private:
         if (sys::onUnit()) vbanNetwork();
         vbanSender = std::make_unique<vban::Tap> (s.vbanMode, s.vbanTarget, vban::kPort, s.netFormat == 1 ? vban::Tap::Rtp : vban::Tap::Vban);
         vbanSender->setIdleSeconds (s.vbanIdle ? 20.0 * 60.0 : 0.0);           // [vbanidle]
+        vbanSender->setTwice (s.vbanTwice);                                    // [vbantwice]
         engine.setVbanTap (vbanSender.get());
     }
     // the unit boots with a fixed 192.168.1.103 on eth0 (seen 2026-12-06): ask the network's DHCP once (background), so
@@ -439,10 +633,15 @@ private:
     void startAudioCores()
     {
         const auto x = feat::settingsXml()   /* [package] */;
-        const juce::String want = x != nullptr ? x->getStringAttribute ("audioCores", "AUTO").trim().toUpperCase() : juce::String ("AUTO");
+        const auto ac = feat::audioCoresOf (x.get());                         // [xrunlog] the one rule: no setting = ALL CORES
+        const juce::String want = ac.cores.toUpperCase();
         mc::Config cfg;
-        if (x != nullptr)
-            for (const auto& kv : juce::StringArray::fromTokens (x->getStringAttribute ("audioCoresTune"), ",", ""))
+        juce::String tune = x != nullptr ? x->getStringAttribute ("audioCoresTune") : juce::String();
+       #ifdef SP16_APROF
+        if (const char* e = std::getenv ("SP16_MC_TUNE")) tune << "," << e;            // [lazywake] profiling A/B (e.g. hold:3000,sample:4,watch:0)
+       #endif
+        if (tune.isNotEmpty())
+            for (const auto& kv : juce::StringArray::fromTokens (tune, ",", ""))
             {
                 const auto k = kv.upToFirstOccurrenceOf (":", false, false).trim();
                 const int v = kv.fromFirstOccurrenceOf (":", false, false).getIntValue();
@@ -453,10 +652,21 @@ private:
                 else if (k == "force") cfg.force = v != 0;
                 else if (k == "keep") cfg.keepPct = juce::jlimit (5, 95, v);                // [overflow]
                 else if (k == "hold") cfg.holdMs = juce::jlimit (0, 60000, v);
+                else if (k == "sample") cfg.sampleEvery = juce::jlimit (1, 256, v);           // [lazywake]
+                else if (k == "watch") cfg.watchPct = juce::jlimit (0, 100, v);
             }
-        // [overflow] audioCoresMode: OVERFLOW (default: the audio thread keeps what fits in keep %, helpers are backup)
-        // or "balance" (the even split, for comparison)
-        if (x != nullptr) cfg.overflow = ! x->getStringAttribute ("audioCoresMode").equalsIgnoreCase ("balance");
+        // [overflow] audioCoresMode: OVERFLOW (BACKUP: the audio thread keeps what fits in keep %, helpers are backup)
+        // or "balance" (ALL CORES: the even split; [xrunlog] the 2.0 default)
+        cfg.overflow = ! ac.balance;                                          // [xrunlog] (was: no file = OVERFLOW on AUTO = 1 core)
+        // [lowlat] a block below 64 frames: BACKUP runs as ALL CORES. The audio thread's non-track work (~230 us a block on
+        // the unit: loop / PHONES I/O, prep, sequencer, master) hardly shrinks with the block, so "keep what fits, helpers
+        // only for the rest" left too little room. Unit 2026-12-18, a heavy song at 32 x 2, 5 min each: BACKUP keep 55
+        // = 184 blocks over the period + xruns, keep 35 = 90 blocks, ALL CORES = 2 blocks, 0 xruns, avg 280 us (39 %).
+        if (cfg.overflow && audio_period() < 64)
+        {
+            cfg.overflow = false;
+            logLine ("audio: multicore: period " + juce::String (audio_period()) + ": BACKUP runs as ALL CORES (small blocks)");
+        }
         int online = 0;
         for (unsigned m = threads_online(); m != 0; m &= m - 1) ++online;
         // AUTO = 1 core until the unit A/B passes (first unit run: panel / lamp threads starved by a FIFO thread on
@@ -476,7 +686,8 @@ private:
                           + " (asked " + juce::String (asked) + ", " + juce::String (online) + " online)";
         if (got > 1)
         {
-            line << (cfg.overflow ? ", mode OVERFLOW keep " + juce::String (cfg.keepPct) + " %, hold " + juce::String (cfg.holdMs) + " ms (helpers only for what does not fit, never spin)" : juce::String (", mode BALANCE"));
+            line << (cfg.overflow ? ", mode OVERFLOW keep " + juce::String (cfg.keepPct) + " %, hold " + juce::String (cfg.holdMs) + " ms (helpers only for what does not fit, never spin)" : juce::String (", mode BALANCE"))
+                 << ", lazy wake: costs timed 1 block in " << cfg.sampleEvery << ", overrun watch from " << cfg.watchPct << " % of keep";   // [lazywake]
             for (int w = 1; w < got; ++w)
             {
                 char cores[32]; threads_format_cores (pl.helperMask (w), cores, (int) sizeof cores);
@@ -557,6 +768,7 @@ private:
     std::unique_ptr<MidiClockIn> midiClock;
     std::unique_ptr<LinkSync> abletonLink;
     std::unique_ptr<Shell> shell;
+    std::unique_ptr<stickmount::Watcher> stick;                                // [stick612] Linux 6.12 only
     bool wantGpu = false;                                                 // [gpu]
     juce::String gpuStub;
     int gpuFb = 1;
@@ -576,6 +788,8 @@ int main (int argc, char* argv[])
         return rc;
     }
     if (argc >= 3 && std::strcmp (argv[1], "--clap-probe") == 0) return plug::probeChild (argv[2]);   // [plugintrack] PluginRack scan
+    if (argc >= 5 && std::strcmp (argv[1], "--key-learn") == 0) return keylearn::learnChild (argv[2], argv[3], argv[4]);   // [keylearn] KeyEar
+    plat_storage_prepare();                       // [ember16-612] 6.12: /root/data -> $HOME etc. (stock: nothing), before any path use
     juce::JUCEApplicationBase::createInstance = &juce_CreateApplication;
     return juce::JUCEApplicationBase::main (argc, (const char**) argv);
 }

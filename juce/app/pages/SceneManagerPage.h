@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // [scenes] SCENE MANAGER (HOME's SCENE / PATTERN box): PATTERN, SEQ. and TRACK views, COPY / PASTE / DELETE in each,
 // Controller, SceneManagerTrackViewController; behaviour + data from the emulator (stock 1.60, 2026-11-26, captures
 // private/ref/stock_pages/scenes_*.png, the saved .prj / .scn decoded: docs/TOUCH_AUDIT.md [scenes]).
@@ -311,10 +313,17 @@ private:
     int fileMenuCursor = 0;
 
     bool arrangementPlaying() const { return app.song != nullptr && app.song->isOn() && app.engine.isPlaying(); }
+    mutable std::array<int8_t, 256> usedTracks {}; mutable uint32_t usedGen = 0;
     bool usedScene (int s) const
     {
         if (app.project == nullptr || app.seq == nullptr) return false;
-        if (! sceneops::tracksEmpty (app.project->tree, s)) return true;
+        {   // [optui] asked for 16 scenes in every paint: the tree is looked through again only when it changed
+            const auto g = app.treeGen();
+            if (g == 0 || g != usedGen) { for (auto& v : usedTracks) v = -1; usedGen = g; }
+            auto& v = usedTracks[(size_t) s % usedTracks.size()];
+            if (v < 0 || g == 0) v = sceneops::tracksEmpty (app.project->tree, s) ? 0 : 1;
+            if (v == 1) return true;
+        }
         for (int k = 0; k < 64; ++k) if (! app.seq->patternEmpty (s, k)) return true;   // [songx] banks A-D
         return false;
     }
@@ -540,6 +549,8 @@ private:
     }
     void patternPaste()
     {
+        makeScene (sm.focus_scene);                              // [bugfix] an unused bank B-D scene (selector-push route:
+                                                                 // no tapPattern made it): the lanes had no node to land in
         app.seq->copyPattern (clipScene, clipPattern, sm.focus_scene, sm.focus_pattern);
         sceneops::copyPatternLanes (app.project->tree, clipScene, clipPattern, sm.focus_scene, sm.focus_pattern);
         repaintAll();
@@ -716,6 +727,7 @@ private:
         {
             const double v = bpm10 < 0 ? 0.0 : bpm10 / 10.0;
             const int s = sm.focus_scene;
+            makeScene (s);                                       // [bugfix] an unused bank B-D scene had no SceneData node
             sceneops::scene (app.project->tree, s).setProperty ("bpm", v, nullptr);
             app.project->scenes[s].bpm = v;
             logLine ("SCENE MANAGER scene " + juce::String (s + 1) + " BPM " + (v > 0.0 ? juce::String (v, 1) : juce::String ("none")));

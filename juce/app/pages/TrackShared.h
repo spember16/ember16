@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // Shared by TRACK MENU (hub + sub-pages), MIXER and TRACK SETTING: the current scene's track data in the project tree
 // (stock ProjectData > SceneDataN > TrackDataM), the TRACK MENU block model refresh, track mute/solo, the master
 // meter and touch handling of the TRACK MENU header/block (sub-pages call trackMenuTouch() for everything above
@@ -13,6 +15,7 @@
 #include "../midi/As1Presets.h"              // [miditracks]
 #include "../midi/CcRows.h"                  // [ccrows] MIDI hub CC1..CC4 rows
 #include "../midi/GuideLib.h"                // [synthpick] the SYNTH button's name
+#include "../mix/MasterTree.h"               // [masterpage] the master volume cap while MASTER is ON
 #include "../WaveLook.h"                       // [wavelook]
 #include "../FxAnim.h"                         // [fxanim] FX row icons
 #include "../Focus.h"                          // [bigknob] selector walk
@@ -20,6 +23,7 @@
 #include "../MasterKey.h"                      // [midifx] ECHO SCALE
 #include "../../../src/encaccel.h"              // [knobfiles] stock position-knob step
 #include "PluginUi.h"                          // [plugintype] the PLUGIN hub / HOME / picker pieces
+#include "../plugin/PluginNotes.h"             // [plugnotes] PLUGIN track notes: flags, NOTE THRU
 #include "../mod/ModMatrix.h"                  // [modmatrix] the MOD half of the LFO cell
 #include "../Features.h"
 extern "C" {
@@ -31,9 +35,17 @@ namespace tracks
 inline juce::ValueTree scene (AppContext& app)
 {
     if (app.project == nullptr) return {};
-    return app.project->tree.getChildWithName ("SceneData" + juce::String (app.project->scene));
+    // [pushpage] the node names are made once: this is asked for thousands of times a second while a Push is connected (its pad
+    // colours), and building the text + looking it up in JUCE's string pool cost more than the search itself
+    static const std::vector<juce::Identifier> ids = [] { std::vector<juce::Identifier> v; for (int i = 0; i < 64; ++i) v.emplace_back ("SceneData" + juce::String (i)); return v; }();
+    const int sc = app.project->scene;
+    return app.project->tree.getChildWithName (sc >= 0 && sc < 64 ? ids[(size_t) sc] : juce::Identifier ("SceneData" + juce::String (sc)));
 }
-inline juce::ValueTree track (AppContext& app, int t) { return scene (app).getChildWithName ("TrackData" + juce::String (t)); }
+inline juce::ValueTree track (AppContext& app, int t)
+{
+    static const std::vector<juce::Identifier> ids = [] { std::vector<juce::Identifier> v; for (int i = 0; i < 16; ++i) v.emplace_back ("TrackData" + juce::String (i)); return v; }();
+    return scene (app).getChildWithName (t >= 0 && t < 16 ? ids[(size_t) t] : juce::Identifier ("TrackData" + juce::String (t)));
+}
 inline juce::ValueTree routing (AppContext& app) { return scene (app).getChildWithName ("RoutingData"); }
 inline juce::UndoManager* undo() { return nullptr; }
 }
@@ -42,6 +54,11 @@ inline juce::UndoManager* undo() { return nullptr; }
 namespace mfxui
 {
 using tracks::track;
+// [testerfix] tracks whose notes run through a MIDI FX chain: MIDI / AS-1 (kind >= 2) and PLUGIN tracks (the engine's
+// mfxMidiMask = playsNotes(), PLUGIN included). The MIDI FX page's pick gate was kind >= 2 only, so a tile picked for a
+// PLUGIN track closed the picker and wrote nothing (tester report 2026-12-21). FREEZE TO PATTERN and the per-pattern
+// OFF stay MIDI / AS-1 only (not checked against PLUGIN steps: FreezeOps writes MIDI NOTE words).
+inline bool notesTrack (const AppContext& app) { return app.tm.kind >= 2 || app.tm.plugin_track != 0; }
 inline bool bypassed (const juce::ValueTree& td, int s) { const auto n = mfxtree::slotNode (td, s); return n.isValid() && (bool) n.getProperty ("bBypass", false); }
 // one track's slots of one scene -> the engine (a bypassed slot = NONE there); the MASTER KEY with it (ECHO SCALE).
 // Every scene keeps its own set (scene recall): the engine plays the playing scene's.
@@ -60,7 +77,7 @@ inline void pushScene (AppContext& app, int sc, int t)
 inline void pushKey (AppContext& app)
 {
     if (app.project == nullptr) return;
-    const auto k = mkey::read (app.project->tree);
+    const auto k = mkey::noteKey (app.project->tree);                 // [globalkey]
     app.engine.midiFx().setKey (k.root, k.minor);
     app.engine.midiFx().setUiScene (app.project->scene);
 }
@@ -83,7 +100,8 @@ inline void refreshRows (AppContext& app)
     {
         const auto* d = mfxtree::type (td, s);
         m.mfx_bypass[s] = bypassed (td, s) ? 1 : 0;
-        // [uipolish] the row icon as the FX rows: the effect's code-drawn icon, NONE = stock's no-entry tile icon
+        m.mfx_uid[s] = d != nullptr ? d->uid : 0;
+        // [uipolish] the row icon as the FX rows: [fxicons3] by uid (src/fxicons.h), else the code-drawn icon, NONE = stock's no-entry tile icon
         m.mfx_fn[s] = d != nullptr ? d->icon : nullptr;
         m.mfx_none[s] = d == nullptr ? 1 : 0;
         if (d == nullptr) { std::snprintf (m.mfx_text[s], sizeof m.mfx_text[s], "NONE"); continue; }   // [uipolish] stock's word (A15)
@@ -92,7 +110,7 @@ inline void refreshRows (AppContext& app)
         if (d->summary != nullptr) d->summary (sum, v);
         std::snprintf (m.mfx_text[s], sizeof m.mfx_text[s], "%s%s%s", d->rowName, sum[0] ? " " : "", sum);
     }
-    if (app.seq != nullptr && m.kind >= 2 && app.seq->patternMfxOff (app.model.selected))   // [freeze] this pattern plays dry
+    if (app.seq != nullptr && m.kind >= 2 && app.seq->patternMfxOff (app.model.selected))   // [freeze] this pattern plays dry   // [freeze] this pattern plays dry
         for (int s = 0; s < 3; ++s)
         {
             m.mfx_bypass[s] = 1;
@@ -127,6 +145,21 @@ inline bool toggleBypass (AppContext& app, int s)
 namespace tracks
 {
 
+// [multitrack] a MIDI / AS-1 track's tile / strip name: NOTES TO "T1 CH.2" (a dead route: "T1 CH.2 --", *dead set), else
+// stock's "MIDI CH.n" / "MIDI CH.OFF" (the stored MIDI OUT channel)
+inline void midiName (AppContext& app, int t, char* out, size_t n, bool* dead = nullptr)
+{
+    if (dead != nullptr) *dead = false;
+    if (const auto r = plugnotes::routeOf (app, t); r.valid())
+    {
+        const bool live = plugnotes::routeLive (app, t);
+        std::snprintf (out, n, "%s%s", noteroute::label (r).toRawUTF8(), live ? "" : " --");
+        if (dead != nullptr) *dead = ! live;
+        return;
+    }
+    const int ch = app.midi != nullptr ? app.midi->outChannel (t) : t;
+    if (ch >= 0) std::snprintf (out, n, "MIDI CH.%d", ch + 1); else std::snprintf (out, n, "MIDI CH.OFF");
+}
 // The tile view of one track on HOME (colour, type badge) from the tree.
 inline void refreshTile (AppContext& app, int t)
 {
@@ -136,16 +169,16 @@ inline void refreshTile (AppContext& app, int t)
     app.model.track[t].color = skin_color (51 + (c >= 0 && c < 16 ? c : t));
     const auto ty = ttype::of (td);                                         // [tracktypes] AS-1 shows MIDI badges
     app.model.track[t].type = ty == ttype::Thru ? 1 : ttype::isMidiFamily (ty) ? 2 : 0;
-    app.model.track[t].plugin = ty == ttype::Plugin ? 1 : 0;                // [uipolish] A4: the PLUGIN badge
+    app.model.track[t].plugin = ty == ttype::Instrument ? 2 : ty == ttype::Plugin ? 1 : 0;   // [instruments] 2 = INSTRUMENT                // [uipolish] A4: the PLUGIN badge
     app.model.track[t].name_dim = 0;                                         // [plugintype] (PLUGIN: tileFill)
     if (ttype::isMidiFamily (ty) && app.midi != nullptr)                    // stock: the tile / track box read MIDI CH.n
     {
-        const int ch = app.midi->trackChannel (t);
-        if (ch >= 0) std::snprintf (app.model.track[t].name, sizeof app.model.track[t].name, "MIDI CH.%d", ch + 1);
-        else std::snprintf (app.model.track[t].name, sizeof app.model.track[t].name, "MIDI CH.OFF");
+        bool dead = false;
+        midiName (app, t, app.model.track[t].name, sizeof app.model.track[t].name, &dead);   // [multitrack] or T1 CH.2
+        app.model.track[t].name_dim = dead ? 1 : 0;
     }
     else if (ty == ttype::Thru) app.model.track[t].name[0] = 0;
-    else if (ty == ttype::Plugin)                                           // [plugintrack] the plug-in's name
+    else if (ttype::isPluginLike (ty))                                      // [plugintrack] the plug-in's name
     {
         plugui::tileFill (app, app.model.track[t], t);                      // [plugintype] or its state, dimmed
         app.model.track[t].ts = app.model.track[t].loop = app.model.track[t].gate = 0;
@@ -153,15 +186,15 @@ inline void refreshTile (AppContext& app, int t)
 }
 
 // [tracktypes] what the TRACK MENU popup page (pages/TrackTypePages.h) shows, and where it goes back to
-struct PopRequest { enum Mode { TrackType, SelectCh, Bank, Program, PluginSelect, SynthSelect } mode = TrackType; PageId back = PageId::TrackMenu; };   // [plugintype] PluginSelect
-inline PopRequest& popRequest() { static PopRequest r; return r; }
+struct PopRequest { enum Mode { TrackType, SelectCh, Bank, Program, PluginSelect, SynthSelect, NotesTo } mode = TrackType; PageId back = PageId::TrackMenu; };   // [plugintype] PluginSelect [multitrack] NotesTo
+inline PopRequest& popRequest() { static PopRequest r[2]; return r[sp16_offscreen ? 1 : 0]; }     // [pushpage] one for the SP-16, one for Push's own page (these three)
 
 // [plugintrack] what the PLUGIN page opens with: SELECT PLUGIN at once, the track's PLUGIN FX instead of its instrument
 struct PluginRequest { bool select = false, fx = false; };
-inline PluginRequest& pluginRequest() { static PluginRequest r; return r; }
+inline PluginRequest& pluginRequest() { static PluginRequest r[2]; return r[sp16_offscreen ? 1 : 0]; }
 
 // [plugintype] the hub's / HOME's dock knobs of the selected PLUGIN track (PluginUi.h; the PLUGIN page has its own)
-inline plugui::Knobs& hubKnobs() { static plugui::Knobs k; return k; }
+inline plugui::Knobs& hubKnobs() { static plugui::Knobs k[2]; return k[sp16_offscreen ? 1 : 0]; }
 // the dock shows the plug-in's knobs: a PLUGIN track's SCREEN / KNOBS tile focused (hub), or the track selected (HOME)
 inline bool plugDock (const trackmenu_model_t& m) { return m.plugin_track && ! m.plug_inert && (m.focus == TM_PLAYBACK || m.focus == TM_AMP); }
 
@@ -221,6 +254,14 @@ inline int dockCellAt (int x)
     for (int i = 0; i < 6; ++i) if (x >= cx[i] - 6 && x < cx[i] + 93) return i;
     return -1;
 }
+// [fix163] a tap on the LFO dock that opens a destination list: 1 = DESTINATION (knob 6), 2 = DEST 2 (SHIFT + DESTINATION as
+// 1.63, or the DEST 2 box itself, knob 4), 0 = none. Not while a step is held (a lock gesture).
+inline int lfoDestTap (AppContext& app, int x, int y)
+{
+    if (y < 391 || (app.seq != nullptr && app.seq->heldStep() >= 0)) return 0;
+    const int c = dockCellAt (x);
+    return c == 5 ? (app.held ("shift") ? 2 : 1) : c == 3 ? 2 : 0;
+}
 // [mixermotion] the dock motion badge's touch zone (cell under x, -1 = none): 32 x 28 around the 16 x 12 badge under
 // the gauge (that part of a cell had no tap of its own; hold step + tap keeps the lock-mode cycle, SHIFT + tap = CLEAR)
 inline int motionDockMark (int x, int y)
@@ -230,6 +271,45 @@ inline int motionDockMark (int x, int y)
     for (int i = 0; i < 6; ++i) if (x >= cx[i] + TM_MOTION_BADGE_X - 8 && x < cx[i] + TM_MOTION_BADGE_X + 24) return i;
     return -1;
 }
+// [grain] TIME STRETCH of a SAMPLE track: 0 OFF, 1 RESMPL, 2 M.TMP, 3 GRAIN, [wave] 4 WAVE. [fix163] One place for the
+// two pages that turn it (HOME knob 4, SET SCALE knob 2): a GRAIN / WAVE track parks stock's mode at Off, so reading the
+// mode alone says OFF, and writing it alone leaves the track in GRAIN.
+inline int stretchOf (const ProjectInfo& p, int t)
+{
+    const auto& s = p.tracks[t].stretch;
+    return vtree::isWave (p, t) ? 4 : vtree::isGrain (p, t) ? 3 : s == "Resample" ? 1 : s == "MT" ? 2 : 0;
+}
+inline const char* stretchShown (int i) { static const char* n[5] = { "OFF", "RESMPL", "M.TMP", "GRAIN", "WAVE" }; return n[juce::jlimit (0, 4, i)]; }
+// OFF -> RESMPL -> M.TMP -> GRAIN (our 1.63 order) -> [wave] WAVE, one step per turn event like 1.63's knob. GRAIN / WAVE
+// park stock's stretchMode at Off (stock opens the project with TIME STRETCH OFF); see vtree::setGrain / setWave.
+// UNVERIFIED: stock's own step rate for this knob. Returns true when it changed.
+inline bool stepStretch (AppContext& app, int t, int d)
+{
+    auto* p = app.project;
+    if (p == nullptr) return false;
+    auto& tr = p->tracks[t];
+    const int cur = stretchOf (*p, t);
+    const int top = feat::on (feat::Grain) ? 4 : 2;                       // [package] GRAIN / WAVE hidden: stock's three
+    if (cur > top && d > 0) return false;                                 // a GRAIN track stays until turned down
+    const int nxt = cur > top ? top : juce::jlimit (0, top, cur + (d > 0 ? 1 : -1));
+    if (nxt == cur) return false;
+    static const char* mode[3] = { "Off", "Resample", "MT" };
+    if (nxt == 4) vtree::setWave (*p, t, true);                      // (switches GRAIN off)
+    else if (nxt == 3) { if (cur == 4) vtree::setWave (*p, t, false); vtree::setGrain (*p, t, true); }
+    else
+    {
+        if (vtree::isGrain (*p, t)) vtree::setGrain (*p, t, false);
+        if (vtree::isWave (*p, t)) vtree::setWave (*p, t, false);
+        tr.stretch = mode[nxt];
+        vtree::set (*p, t, "PlaybackData", "stretchMode", tr.stretch);
+    }
+    app.model.track[t].ts = nxt;
+    app.engine.trackChanged (t);
+    // [merge] M.TMP needs the sample's band split (made at load only for M.TMP tracks): split it in the background
+    if (nxt == 2 && app.projects != nullptr) app.projects->splitTrack (t);
+    return true;
+}
+
 // The TRACK MENU block model (app.tm) for the selected track: FX slots, bypass flags, thumbnails, steps.
 // [seqmarks] the TRACK MENU SEQUENCE strip of the selected track from the sequencer: on / off of the pattern, and for
 inline bool refreshStrip (AppContext& app)
@@ -286,25 +366,51 @@ inline bool refreshStrip (AppContext& app)
     return ch;
 }
 
+// and MIXER by the id, FX1 / FX2 only while that slot holds the destination's effect; FX3 and DEST 2 are ours.
+inline unsigned lfoArrow (const juce::ValueTree& td, int dest)
+{
+    if (dest >= 10 && dest <= 13) return TM_TO_PLAYBACK;
+    if (dest >= 20 && dest <= 23) return TM_TO_AMP;
+    if (dest >= 30 && dest <= 32) return TM_TO_MIXER;
+    fx::DestRef r;
+    if (! fx::decodeDest (dest, r) || r.slot < 0 || r.slot > 2) return 0;
+    const auto* ty = fxtree::type (td.getChildWithName ("InsertFx" + juce::String (r.slot)));
+    return ty != nullptr && std::strcmp (ty->treeName, r.treeName) == 0 ? TM_TO_FX1 << r.slot : 0;
+}
 inline void refreshTrackMenu (AppContext& app)
 {
     auto& m = app.tm;
     m.bypass_mode = bypassModes()[app.model.selected & 15] ? 1 : 0;
     m.home = &app.model;
     const int t = app.model.selected;
+    m.motion_rec = ! feat::on (feat::Motion) || app.seq == nullptr ? 0 : app.seq->motionTrack (t) ? 2 : 1;   // [motionswitch]
     auto td = track (app, t);
     // [fxframe] our 1.63: SAMPLE / THRU tracks show three FX rows (FX3 = InsertFx2, missing = NONE); MIDI keeps two
     m.nfx = td.getProperty ("trackMode", "Sample").toString() == "Midi" ? 2 : 3;
     m.mfx_rows = 0;                                                          // [midifx] set below for MIDI / AS-1
     {   // [tracktypes] the type's block
         const auto ty = ttype::of (td);
-        m.kind = ty == ttype::Plugin ? 0 : (int) ty;                          // [plugintrack] the SAMPLE block
-        m.plugin_track = ty == ttype::Plugin ? 1 : 0;
+        m.kind = ttype::isPluginLike (ty) ? 0 : (int) ty;                          // [plugintrack] the SAMPLE block
+        m.plugin_track = ty == ttype::Instrument ? 2 : ty == ttype::Plugin ? 1 : 0;   // [instruments] 2 = INSTRUMENT
         m.plugfx_hide = feat::on (feat::PluginFx) || mfxui::pluginFxInUse (app, app.model.selected) ? 0 : 1;   // [package] an effect already there stays
         if (m.plugin_track) refreshTile (app, t);                           // [uipolish] A4: HOME's reload writes the sample's name / M.TMP back
         if (m.mix_midi != (ttype::isMidiFamily (ty) ? 1 : 0)) { m.mix_midi = ttype::isMidiFamily (ty) ? 1 : 0; m.mix_vel = 0.0f; m.mix_held = m.mix_stuck = 0; }   // [midimixer]
         m.soft_limit = app.project != nullptr && (bool) app.project->tree.getProperty ("bSoftLimitter", false) ? 1 : 0;   // [integrate]
-        m.midi_ch = app.midi != nullptr ? app.midi->trackChannel (t) + 1 : t + 1;
+        m.midi_ch = app.midi != nullptr ? app.midi->outChannel (t) + 1 : t + 1;   // [multitrack] the stored channel (a routed track sends none)
+        {   // [multitrack] NOTES TO: the button, the strip text, the CC rows of a routed track (nothing goes out)
+            static char notesTos[2][24];                                       // [pushpage] each side's own text (m keeps the pointer)
+            char (&notesTo)[24] = notesTos[sp16_offscreen ? 1 : 0];
+            m.notes_to = nullptr; m.notes_to_dead = 0; m.route[0] = 0;
+            if (ty == ttype::Midi)
+            {
+                const auto r = plugnotes::routeOf (app, t);
+                const bool live = r.valid() && plugnotes::routeLive (app, t);
+                if (r.valid()) std::snprintf (notesTo, sizeof notesTo, "T%d PLUGIN", r.track + 1); else std::snprintf (notesTo, sizeof notesTo, "MIDI OUT");
+                m.notes_to = notesTo;
+                m.notes_to_dead = r.valid() && ! live ? 1 : 0;
+                if (r.valid()) midiName (app, t, m.route, sizeof m.route);
+            }
+        }
         auto o = td.getChildWithName ("MidiTrackData").getChildWithName ("MidiOtherData");
         m.bank_msb = juce::jlimit (0, 127, (int) o.getProperty ("bankselmsb", 0));
         m.bank_lsb = juce::jlimit (0, 127, (int) o.getProperty ("banksellsb", 0));
@@ -316,8 +422,11 @@ inline void refreshTrackMenu (AppContext& app)
             m.preset = as1presets::name (m.bank_msb, m.program);
         }
         if (m.kind >= 2) ccrows::fill (m, td);                                  // [ccrows]
+        if (m.route[0])                                                         // [multitrack] phase 1: CCs not to the plug-in
+            for (int s = 0; s < 4; ++s) { std::snprintf (m.cc_text[s], sizeof m.cc_text[s], "TO PLUG-IN: OFF"); m.cc_active[s] = 0; m.cc_bypass[s] = 1; }
         {   // [synthpick] the SYNTH button (MIDI tracks): the picked guide's synth, "NONE"
-            static std::string synthName;
+            static std::string synthNames[2];
+            std::string& synthName = synthNames[sp16_offscreen ? 1 : 0];        // [pushpage]
             m.synth = nullptr;
             if (ty == ttype::Midi)
             {
@@ -332,9 +441,10 @@ inline void refreshTrackMenu (AppContext& app)
     for (int s = 0; s < TM_MAX_FX; ++s)
     {
         auto fx = td.getChildWithName ("InsertFx" + juce::String (s));
-        const auto type = fx.getProperty ("effectType").toString();
+        const auto type = fxtree::typeName (fx);                           // [airwindows] loaded effects: our side data
         m.fx_type[s] = trackmenu_fx_index (type.toRawUTF8());
         m.fx_name[s] = fx::rowName (type.toRawUTF8());                     // [fxapps] ours without a stock picture
+        if (fxtree::missingName (fx).isNotEmpty()) m.fx_name[s] = "MISSING";   // [airwindows] its folder is not here (the FX page names it)
         m.bypass_fx[s] = (bool) fx.getProperty ("bBypass", false);
         fxanim::baseFor (type.toRawUTF8(), m.fx_src[s], m.fx_fn[s], m.fx_kind[s]);   // [fxanim] the row icon
     }
@@ -349,8 +459,11 @@ inline void refreshTrackMenu (AppContext& app)
     const auto lt = lfo.getProperty ("type").toString();
     m.lfo_type = lt == "Triangle" ? 1 : lt == "Saw" ? 2 : lt == "Square" ? 3 : 0;   // names other than Sine UNVERIFIED
     m.bypass_lfo = (bool) lfo.getProperty ("bypass", false);
+    m.lfo_to = 0;                                            // [fix163] the arrows from the LFO tile
+    if (m.kind < 2 && ! m.plugin_track)
+        for (const char* pr : { "destination", "destination2" }) m.lfo_to |= lfoArrow (td, (int) lfo.getProperty (pr, 0));
     {   // [modmatrix] SAMPLE tracks: the LFO cell splits into LFO over MOD; the MOD half shows the rows in use
-        m.mod_split = feat::on (feat::ModMatrix) && m.kind == 0 && ! m.plugin_track ? 1 : 0;
+        m.mod_split = feat::on (feat::ModMatrix) && (m.kind == 0 || m.kind >= 2) && ! m.plugin_track ? 1 : 0;   // [modmidi] + MIDI / AS-1
         trackmenu_layout (&m);                                               // [fxtiles] layout B with the split cell
         const auto tb = mod::mx::fromText (lfo.getProperty ("sp16appMod").toString().toRawUTF8());
         int used = 0, pad = 0;
@@ -369,7 +482,7 @@ inline void refreshTrackMenu (AppContext& app)
     if (auto* p = app.project)
     {
         const auto& tr = p->tracks[t];
-        if (tr.used && tr.length > 0 && ! m.plugin_track)    // PLAYBACK thumbnail: peak per column of the region
+        if (tr.used && tr.length > 0 && ! m.plugin_track && ! sp16_offscreen)    // PLAYBACK thumbnail: peak per column of the region
         {
             if (tr.sample != nullptr)                        // [opt C9] cached per sample + region
             {
@@ -441,13 +554,14 @@ inline void pushTrackTypes (AppContext& app)
     {
         const auto td = track (app, t);
         const auto mode = td.getProperty ("trackMode", "Sample").toString();
-        if (ttype::of (td) == ttype::Plugin) plug |= 1u << t;               // [plugintrack] not a sample player
+        if (ttype::isPluginLike (ttype::of (td))) plug |= 1u << t;               // [plugintrack] not a sample player
         else if (mode == "Sample") mask |= 1u << t;
         if (mode.equalsIgnoreCase (ttype::modeString (ttype::Thru))) thru |= 1u << t;   // [integrate]
     }
     app.engine.setSampleTracks (mask);
     app.engine.setThruTracks (thru);                                    // [integrate] LINE IN through the chain
     app.engine.setPluginTracks (plug);                                  // [plugintrack]
+    plugnotes::push (app);                                              // [plugnotes] MIDI note path flags + NOTE THRU
     if (app.pluginsChanged) app.pluginsChanged();                       // [plugintrack] instances follow the tree
 }
 
@@ -474,37 +588,94 @@ inline void toggleTrackFlag (AppContext& app, int t, const char* prop)
     logLine ("track " + juce::String (t + 1) + " " + prop + " " + (on ? "on" : "off"));
 }
 
+// [masterpage 2026-12-20] while the MASTER page's chain is ON the master volume stops at 100 (0 dB, unity): the chain
+// runs before the volume, so the CEILING holds at the output. OFF = 0..127 as before (the stored value untouched).
+constexpr int kMasterUnity = 100;
+inline int masterVolumeMax (AppContext& app)
+{
+    return app.project != nullptr && mastertree::read (app.project->tree).on ? kMasterUnity : 127;
+}
+// the master volume in effect (what the knobs show): the stored value, capped while MASTER is ON
+inline int masterVolume (AppContext& app)
+{
+    if (app.project == nullptr) return 100;
+    return juce::jmin ((int) app.project->tree.getProperty ("masterVolume", 100), masterVolumeMax (app));
+}
 // Master volume (ProjectData masterVolume) to the engine.
 inline void pushMaster (AppContext& app)
 {
     if (app.project == nullptr) return;
-    app.engine.setMasterVolume ((int) app.project->tree.getProperty ("masterVolume", 100));   // [trackmenu] Engine
+    app.engine.setMasterVolume (masterVolume (app));                         // [trackmenu] Engine ([masterpage] capped)
+}
+// a master volume edit (every knob / Push / OSC path): from the value in effect, within 0..masterVolumeMax; true =
+// held at the MASTER cap (the knob shows MAX)
+inline bool nudgeMasterVolume (AppContext& app, int d)
+{
+    if (app.project == nullptr) return false;
+    const int mx = masterVolumeMax (app), v = juce::jlimit (0, mx, masterVolume (app) + d);
+    app.project->tree.setProperty ("masterVolume", v, nullptr);
+    pushMaster (app);
+    return mx < 127 && d > 0 && v >= mx;
 }
 
-inline int accel (int d) { return std::abs (d) >= 3 ? d * 4 : d; }   // fast turns move further, like stock (HOME)
+// [knobaccel] a value knob: the faster it turns the further each click goes (slow 1, then 2, 4 and 7). It was "3 clicks in one poll = x4", which
+// never came at 200 polls a second, so LFO, AMP, GRAIN, MASTER, pressure, strip and CC knobs crept at any speed. HOME, MIXER, the effects and
+// the instruments use the unit's own rule (enc_fast). now < 0 = the clock; calls within one poll share its speed.
+inline int accel (int d, double now = -1.0)
+{
+    static double at = -10.0, rate = 0.0; static bool up = true;
+    if (d == 0) return 0;
+    if (std::abs (d) >= 3) return d * 4;
+    if (now < 0.0) now = juce::Time::getMillisecondCounterHiRes() * 0.001;
+    if (const double dt = now - at; dt > 0.003 || dt < 0.0)
+    {
+        const bool on = dt > 0.0 && dt < 0.2 && (d > 0) == up; at = now; up = d > 0;
+        rate = on ? rate + 0.4 * (std::abs (d) / dt - rate) : 0.0;                                     // clicks a second
+    }
+    return d * (rate < 13.0 ? 1 : rate < 21.0 ? 2 : rate < 32.0 ? 4 : 7);
+}
 
 // [knobfiles] stock's frame-position knob step (EP085_Main_R): each unit of the ACCELERATED encoder value (panel
 // round (5 x shown frames / W) frames = 5 pixels of the waveform at the current zoom; SHIFT = 1 frame. W = 581 on
 inline juce::int64 posKnobStep (double shownFrames, double w, bool fine) { return (juce::int64) encaccel_pos_step (shownFrames, w, fine ? 1 : 0); }
 
-// The master meter at ~60 frames a second (same movement as HOME); returns true when it moved.
-inline bool stepMasterMeter (AppContext& app, double& last)
+// [optui] the rows of a two-channel level meter that draw differently now: bar = (int) (v + 0.5) rows from the foot, peak marker =
+// 2 rows from row (int) (peak + 0.5) down (from 2 on; src/home.c walk_meter, src/mixer.c bar). Empty = the same picture:
+// nothing is repainted (it was: any move of half a pixel, and always the whole column).
+struct MeterRows
 {
+    int lo = 1 << 20, hi = -1;                                              // rows above the foot, hi exclusive
+    void add (float b0, float p0, float b1, float p1, int h)
+    {
+        const auto px = [h] (float v) { return juce::jlimit (0, h, (int) (v + 0.5f)); };
+        const int o = px (b0), n = px (b1), po = px (p0), pn = px (p1);
+        if (o != n) { lo = juce::jmin (lo, o, n); hi = juce::jmax (hi, o, n); }
+        if (po != pn)
+            for (const int p : { po, pn }) if (p >= 2) { lo = juce::jmin (lo, p - 2); hi = juce::jmax (hi, p); }
+    }
+    juce::Rectangle<int> rect (int x, int w, int bottom) const { return hi < 0 ? juce::Rectangle<int>() : juce::Rectangle<int> (x, bottom - hi, w, hi - lo); }
+};
+
+constexpr double kMeterMs = 33.0;                                           // every page's level meters: about 30 steps a second
+// The master meter (same movement as HOME), stepped every `ms`; the area to repaint (empty = its picture is the same)
+inline juce::Rectangle<int> stepMasterMeter (AppContext& app, double& last, double ms = kMeterMs)
+{
+    if (sp16_offscreen) return {};                                          // [pushpage] the peaks are the SP-16 page's
     const double now = juce::Time::getMillisecondCounterHiRes();
-    if (now - last < 16.0) return false;
+    if (now - last < ms) return {};
     const float dt = (float) juce::jmin (0.1, (now - last) / 1000.0);
     last = now;
     float pk[2];
     app.engine.takeMeterPeaks (pk[0], pk[1]);
-    bool moved = false;
+    MeterRows rows;
     for (int c = 0; c < 2; ++c)
     {
         const float mdb = pk[c] > 1.0e-6f ? 20000.0f * std::log10 (pk[c]) : -100000.0f;
         const float b0 = app.model.meter[c], p0 = app.model.peak[c];
         meter_step (&app.model.meter[c], &app.model.peak[c], meter_px (mdb), dt);
-        if (std::abs (app.model.meter[c] - b0) >= 0.5f || std::abs (app.model.peak[c] - p0) >= 0.5f) moved = true;
+        rows.add (b0, p0, app.model.meter[c], app.model.peak[c], METER_H);
     }
-    return moved;
+    return rows.rect (METER_X0, METER_X1 + METER_W - METER_X0, METER_BOTTOM);
 }
 inline juce::Rectangle<int> masterMeterArea() { return { METER_X0, METER_BOTTOM - METER_H - 2, METER_X1 + METER_W - METER_X0, METER_H + 4 }; }
 
@@ -546,6 +717,8 @@ inline void setTrackType (AppContext& app, ttype::Type ty)
     const int t = app.model.selected;
     auto td = track (app, t);
     if (! td.isValid() || ttype::of (td) == ty) return;
+    if (ttype::isPluginLike (ttype::of (td)) && ! ttype::isPluginLike (ty) && app.seq != nullptr) app.seq->clearPlugNoteWords (t);   // [plugnotes] ([instruments] PLUGIN <-> INSTRUMENT keeps them)
+    if (ty != ttype::Midi) td.removeProperty ("sp16xNoteRoute", nullptr);   // [multitrack] NOTES TO: MIDI tracks only (AS-1 / SAMPLE / THRU / PLUGIN clear it)
     const bool modeChanged = ttype::write (td, ty);
     if (modeChanged)
     {
@@ -569,7 +742,12 @@ inline bool toggleBypassOf (AppContext& app, int focus)
     juce::ValueTree n;
     const char* prop = "bBypass";
     if (const int ms = trackmenu_mfx_slot (focus); ms >= 0) return mfxui::toggleBypass (app, ms);   // [midifx]
-    if (app.tm.plugin_track && (focus == TM_PLAYBACK || focus == TM_AMP || focus == TM_PLUGFX)) return false;   // [plugintype] SCREEN / KNOBS / PLUGIN FX: no bypass
+    if (app.tm.plugin_track && (focus == TM_PLAYBACK || focus == TM_AMP || focus == TM_PLUGFX))   // [sp16conf] SCREEN / KNOBS = the plug-in,
+    {                                                                                          // PLUGIN FX = its effect (SPEC 12 BYPASS)
+        const bool ok = app.plugins != nullptr && app.plugins->toggleBypass (app.model.selected, focus == TM_PLUGFX);
+        if (ok) refreshTrackMenu (app);
+        return ok;
+    }
     if (app.tm.kind >= 2)                                                   // [tracktypes] MIDI: CC1 / CC2 MidiBypassFlg (0 / 1)
     {
         const int cp = trackmenu_cc_page (focus);                           // [ccrows] CC3 / CC4 rows: our nodes, same flag
@@ -610,6 +788,7 @@ inline bool trackMenuButton (AppContext& app, int x, int y, juce::Rectangle<int>
 {
     lit = 0.146f;
     hole = {};
+    if (trackmenu_hit_motionrec (&app.tm, x, y)) { r = { TM_MREC_X, TM_MREC_Y, TM_MREC_W, TM_MREC_H }; return true; }   // [motionswitch]
     int f = TM_NONE;
     if (! (trackmenu_hit_back (x, y) || trackmenu_hit_tracktype (x, y) || trackmenu_hit_bypass (x, y) || trackmenu_hit_typebtn (&app.tm, x, y)))
     {
@@ -628,12 +807,7 @@ inline bool trackMenuButton (AppContext& app, int x, int y, juce::Rectangle<int>
 // dock), so the hub shows them focused.
 inline void tileBox (const trackmenu_model_t& m, int f, int& x, int& y, int& w, int& h)
 {
-    x = y = w = h = 0;
-    if (m.plugin_track) { trackmenu_tile_bounds_m (&m, f, &x, &y, &w, &h); return; }   // [plugintype]
-    if (trackmenu_mfx_slot (f) >= 0) { trackmenu_mfx_row_bounds (trackmenu_mfx_slot (f), &x, &y, &w, &h); return; }   // [midifx]
-    if (m.kind >= 2 && trackmenu_cc_page (f)) { trackmenu_cc_row_bounds (trackmenu_cc_page (f), &x, &y, &w, &h); return; }
-    if (m.nfx >= 3 && m.kind < 2 && trackmenu_fx_slot (f) >= 0) { trackmenu_fx_row_bounds (trackmenu_fx_slot (f), &x, &y, &w, &h); return; }
-    trackmenu_tile_bounds (f, &x, &y, &w, &h);
+    trackmenu_focus_box (&m, f, &x, &y, &w, &h);                  // [bugfix] (src/trackmenu.c): the split LFO tile = its half
 }
 inline bool hubFocusList (AppContext& app, focus::List& l)
 {
@@ -666,6 +840,13 @@ inline bool trackMenuTouch (AppContext& app, int x, int y, PageId back = PageId:
 {
     auto& m = app.tm;
     if (trackmenu_hit_back (x, y)) { app.go (back); return true; }
+    if (trackmenu_hit_motionrec (&m, x, y) && app.seq != nullptr)            // [motionswitch] this track's MOTION REC
+    {
+        app.seq->setMotionTrack (app.model.selected, m.motion_rec != 2);
+        m.motion_rec = app.seq->motionTrack (app.model.selected) ? 2 : 1;
+        app.repaint ({ TM_MREC_X, TM_MREC_Y, TM_MREC_W, TM_MREC_H });
+        return true;
+    }
     if (trackmenu_hit_tracktype (x, y)) { popRequest() = { PopRequest::TrackType, back == PageId::Home ? PageId::TrackMenu : back }; app.go (PageId::TrackPop); return true; }
     if (const int b = trackmenu_hit_typebtn (&m, x, y))                     // [tracktypes] MIDI / THRU hub buttons
     {
@@ -683,6 +864,7 @@ inline bool trackMenuTouch (AppContext& app, int x, int y, PageId back = PageId:
         if (b == 5) { app.go (PageId::SetScale); return true; }   // [miditracks] MIDI hub SET SCALE (SongPages.h SetScalePage)
         if (b == 6) { popRequest() = { PopRequest::PluginSelect, PageId::TrackMenu }; app.go (PageId::TrackPop); return true; }   // [plugintype] SELECT PLUGIN
         if (b == 7) { popRequest() = { PopRequest::SynthSelect, PageId::TrackMenu }; app.go (PageId::TrackPop); return true; }   // [synthpick] SYNTH
+        if (b == 8) { popRequest() = { PopRequest::NotesTo, PageId::TrackMenu }; app.go (PageId::TrackPop); return true; }   // [multitrack] NOTES TO
         popRequest() = { b == 1 ? PopRequest::SelectCh : b == 2 ? PopRequest::Bank : PopRequest::Program, PageId::TrackMenu };
         app.go (PageId::TrackPop);
         return true;

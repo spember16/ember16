@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // [project] Owns the loaded project and does the slow work off the UI thread: open (decode every sample of every
 // scene), save (serialise on the UI thread, compress + write + verify in the background), delete, sample assign.
 // One background job at a time; results come back on the UI thread (MessageManager::callAsync).
@@ -14,7 +16,9 @@
 #include "Project.h"
 #include "Engine.h"
 #include "Log.h"
+#include "DriveCheck.h"                                            // [drivesafety] full, locked or gone
 #include "SceneLoader.h"                                           // [ondemand]
+#include "BlankProject.h"                                          // [bugfix] the blank project at start
 
 class ProjectService final : private juce::Thread
 {
@@ -54,6 +58,20 @@ public:
         if (as == nullptr) prj::rememberProject (f);
         else if (*as != juce::File()) prj::rememberProject (*as);       // [powerdown]
         startLoader();                                                  // [ondemand]
+        return true;
+    }
+
+    // [bugfix] no playable project at start: stock's blank project (BlankProject.h) in memory, unsaved and nameless
+    // (file = none: SAVE asks for a name, like CREATE NEW's; nothing remembered as the last project). Without it the
+    // pages ran with app.project == nullptr (a PLAYBACK / AMP ENVELOPE full page crashed, external report P1-1).
+    bool loadBlankAtStart()
+    {
+        auto p = std::make_unique<ProjectInfo>();
+        if (! prj::loadTree (blank::project ({}), {}, *p, formats, false)) return false;
+        p->file = juce::File();
+        current = std::move (p);
+        engine.setProject (current.get());
+        startLoader();
         return true;
     }
 
@@ -113,11 +131,12 @@ public:
         {
             const auto t0 = juce::Time::getMillisecondCounterHiRes();
             const auto err = prj::writeFile (dest, *payload, *trailer);
+            const auto why = err.isEmpty() ? drivecheck::State::ok : drivecheck::look (dest.getParentDirectory().getFullPathName().toStdString());   // [drivesafety]
             if (err.isEmpty()) writeSidecar (dest, *payload);                 // [integrate] stock re-save safety
             const auto ms = juce::Time::getMillisecondCounterHiRes() - t0;
-            juce::MessageManager::callAsync ([this, dest, err, ms, done, savedHash]
+            juce::MessageManager::callAsync ([this, dest, err, why, ms, done, savedHash]
             {
-                if (err.isNotEmpty()) { logLine ("save " + dest.getFullPathName() + " FAILED: " + err); done (false, "CANNOT SAVE PROJECT FILE"); return; }
+                if (err.isNotEmpty()) { logLine ("save " + dest.getFullPathName() + " FAILED: " + err + ", the drive: " + drivecheck::name (why)); done (false, drivecheck::message (why, "CANNOT SAVE PROJECT FILE")); return; }
                 if (current != nullptr) current->file = dest;
                 cleanHash = savedHash;                                           // [pretest]
                 prj::rememberProject (dest);
@@ -165,6 +184,8 @@ public:
         for (auto& sc : current->scenes)
             for (auto& tr : sc.tracks)
                 if (const auto nu = moved (tr.url); nu.isNotEmpty()) { tr.url = nu; tr.file = prj::resolve (nu); }
+        for (auto& tr : current->tracks)                                   // [bugfix] the live tracks too (keepSet / joinScene)
+            if (const auto nu = moved (tr.url); nu.isNotEmpty()) { tr.url = nu; tr.file = prj::resolve (nu); }
         std::map<juce::String, std::shared_ptr<SampleData>> keyed;
         for (auto& kv : current->samples)
         {
@@ -499,6 +520,9 @@ public:
         else planLoads();
         return loader.ready (s);
     }
+    // [scenekeys] a scene chosen with its key and let go again: no longer kept as the queued one
+    int queuedScene() const { return queuedNow; }                  // tests
+    void prepareDrop() { if (loader.active() && queuedNow >= 0) { queuedNow = -1; planLoads(); } }
     // follow actions etc.: scene s may come next (preloaded after the queued scene, before the neighbours)
     void preloadHint (int s)
     {

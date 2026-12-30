@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // What the header shows for an outside tempo source (Pro DJ Link now, MIDI clock next): last time it delivered a beat
 // or clock, its tempo, and who sent it. Written by the source's thread, read by the UI.
 #pragma once

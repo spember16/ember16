@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // Time stretch with independent pitch (stock "M.TMP"): WSOLA over a stereo region, pitch by resampling inside each grain.
 //   timeRate  = source samples consumed per output sample (tempo ratio)
 //   pitch     = playback-rate factor inside a grain (2^(cents/1200))
@@ -7,6 +9,7 @@
 // in, so the sample's attack is kept.
 #pragma once
 #include <algorithm>
+#include <climits>
 #include <cmath>
 #include <iterator>
 #include <memory>
@@ -58,16 +61,20 @@ public:
     void start (const Src& src_, double begin, double end, double timeRate_, double pitch_, int h = 1024, int s = 384)   // [pcm]
     {
         H = h; N = 2 * h; S = s;
+        left = LONG_MAX;
         L = src_.l; R = src_.r; mode = src_.mode(); srcBegin = begin; srcEnd = end; timeRate = timeRate_; pitch = pitch_;
         window = hann (N);                                      // [opt] shared table (was N cos() per start)
         ds = H >= 2048 ? 8 : 4; js = H >= 2048 ? 16 : 8;
         nCand = 2 * S / ds + 1;
-        setupLattice();
+        if (pitch != forPitch || H != forH || S != forS) { setupLattice(); forPitch = pitch; forH = H; forS = S; }   // [optdsp] same note, next hit: the same lattice
         nominal = begin; hop = 0; curOk = false; curStart = begin; finished = false;
         beginHop();
     }
 
     bool isFinished() const { return finished && inHop >= H; }
+    // [optdsp] at most n more samples will be asked for (a piece between two hits, its fade): the next grain is not looked
+    // for in a hop that outlasts them - it would never be heard
+    void only (long n) { left = n; }
 
     // Adds n stereo samples (scaled by gL/gR) into outL/outR. [pcm] the source read is chosen once per call
     void render (float* outL, float* outR, int n, float gL, float gR)
@@ -100,7 +107,16 @@ private:
                 ++hop; beginHopT<M>();
             }
             const int take = std::min (n - done, H - inHop);
-            searchUpToT<M> (inHop + take);
+            if (H - inHop < left) searchUpToT<M> (inHop + take);
+            left -= take;
+#if STRETCH_NEON
+            if (pitch > 0.0 && pitch <= kMaxPitch && (! prevOk || prevStart >= srcBegin) && (! curOk || curStart >= srcBegin))
+            {
+                for (int i = 0; i < take; i += kChunk) chunk<M> (outL + done + i, outR + done + i, inHop + i, std::min (kChunk, take - i), gL, gR);
+                inHop += take; done += take;
+                continue;
+            }
+#endif
             // [unitfix2] the usual chunk: both grains' reads lie inside the region -> no per-read range checks (same
             // positions, same arithmetic as src())
             const double pf = prevStart + (H + inHop) * pitch, pl = prevStart + (H + inHop + take - 1) * pitch;
@@ -148,6 +164,364 @@ private:
         }
     }
 
+#if STRETCH_NEON
+    // [optdsp] ---- the same reads and sums in blocks (bit for bit: tools/dsphash_test.sh) ----
+    static constexpr int kChunk = 64; static constexpr double kMaxPitch = 4.0;
+    // 8 samples of the native format as floats: pcm::at<F> of each
+    template <int F> static inline float32x4x2_t eight (const void* p, int i)
+    {
+        float32x4x2_t o;
+        if constexpr (F == pcm::S16)
+        {
+            const int16x8_t v = vld1q_s16 (static_cast<const int16_t*> (p) + i);
+            o.val[0] = vmulq_n_f32 (vcvtq_f32_s32 (vmovl_s16 (vget_low_s16 (v))), 1.0f / 32768.0f); o.val[1] = vmulq_n_f32 (vcvtq_f32_s32 (vmovl_s16 (vget_high_s16 (v))), 1.0f / 32768.0f);
+        }
+        else if constexpr (F == pcm::S24)
+        {
+            const uint8x8x3_t v = vld3_u8 (static_cast<const uint8_t*> (p) + 3 * i);
+            const int16x8_t hi = vreinterpretq_s16_u16 (vorrq_u16 (vshll_n_u8 (v.val[2], 8), vmovl_u8 (v.val[1]))); const uint16x8_t lo = vmovl_u8 (v.val[0]);
+            // (the top 16 bits, signed) * 256 + the low byte
+            o.val[0] = vmulq_n_f32 (vcvtq_f32_s32 (vorrq_s32 (vshll_n_s16 (vget_low_s16 (hi), 8), vreinterpretq_s32_u32 (vmovl_u16 (vget_low_u16 (lo))))), 1.0f / 8388608.0f);
+            o.val[1] = vmulq_n_f32 (vcvtq_f32_s32 (vorrq_s32 (vshll_n_s16 (vget_high_s16 (hi), 8), vreinterpretq_s32_u32 (vmovl_u16 (vget_high_u16 (lo))))), 1.0f / 8388608.0f);
+        }
+        else if constexpr (F == pcm::S24W)
+        {
+            const int32_t* q = static_cast<const int32_t*> (p) + i;
+            o.val[0] = vmulq_n_f32 (vcvtq_f32_s32 (vld1q_s32 (q)), 1.0f / 8388608.0f); o.val[1] = vmulq_n_f32 (vcvtq_f32_s32 (vld1q_s32 (q + 4)), 1.0f / 8388608.0f);
+        }
+        else { const float* q = static_cast<const float*> (p) + i; o.val[0] = vld1q_f32 (q); o.val[1] = vld1q_f32 (q + 4); }
+        return o;
+    }
+    // rd<M> of frames [k, k + n): the band itself, or computed into tmp (whole eights while the region has them)
+    template <int M> const float* span (const Chan& c, int k, int n, float* tmp) const
+    {
+        if constexpr (M == 0) return c.b + k;
+        else
+        {
+            const int end = (int) srcEnd;
+            int i = 0;
+            for (; i < n && k + i + 8 <= end; i += 8)
+            {
+                __builtin_prefetch (static_cast<const uint8_t*> (c.x) + pcm_bytes (M - 1) * (k + i) + 128); __builtin_prefetch (c.b + k + i + 40);
+                const float32x4x2_t x = eight<M - 1> (c.x, k + i);
+                vst1q_f32 (tmp + i, vsubq_f32 (x.val[0], vld1q_f32 (c.b + k + i))); vst1q_f32 (tmp + i + 4, vsubq_f32 (x.val[1], vld1q_f32 (c.b + k + i + 4)));
+            }
+            for (; i < n; ++i) tmp[i] = rd<M> (c, k + i);
+            return tmp;
+        }
+    }
+    // start + j for j in [j0, j1] has one fraction (no rounding on the way): then f and the first index
+    static bool even (double start, int j0, int j1, float& f, int& k)
+    {
+        const double a = start + j0, b = start + j1, fr = start - (double) (int) start;
+        k = (int) a; f = (float) (a - k);
+        return a - k == fr && b - (int) b == fr;
+    }
+    // one grain of the overlap-add: frames j .. j + n of it (all inside the region) times w (nullptr = 1), summed into acc
+    template <int M> void grain (double start, int j, int n, const float* w, float* accL, float* accR) const       // pitch 1
+    {
+        float f; int k; even (start, j, j + n - 1, f, k);
+        const float32x4_t vf = vdupq_n_f32 (f);
+        for (int c = 0; c < 2; ++c)
+        {
+            float tmp[kChunk + 16]; const float* x = span<M> (c ? R : L, k, n + 1, tmp); float* o = c ? accR : accL;
+            int i = 0;
+            for (; i + 4 <= n; i += 4)
+            {
+                const float32x4_t a = vld1q_f32 (x + i), y = simd::mla (a, vsubq_f32 (vld1q_f32 (x + i + 1), a), vf);
+                vst1q_f32 (o + i, w ? simd::mla (vld1q_f32 (o + i), y, vld1q_f32 (w + i)) : vaddq_f32 (vld1q_f32 (o + i), y));
+            }
+            for (; i < n; ++i) { const float y = x[i] + (x[i + 1] - x[i]) * f; o[i] += w ? y * w[i] : y; }
+        }
+    }
+    // frame and fraction of start + (j + i * step) * pitch, i < n (up to 3 more are written). Four at a time: each value is
+    // a chain of double operations the A9 waits for, side by side they overlap
+    void places (double start, int j, int step, int n, int* kk, float* ff) const
+    {
+        const double pt = pitch, four = 4 * step;
+        double j0 = j, j1 = j + step, j2 = j + 2 * step, j3 = j + 3 * step;
+        for (int i = 0; i < n; i += 4)
+        {
+            double p0 = j0 * pt, p1 = j1 * pt, p2 = j2 * pt, p3 = j3 * pt;
+            p0 = start + p0; p1 = start + p1; p2 = start + p2; p3 = start + p3;
+            const int k0 = (int) p0, k1 = (int) p1, k2 = (int) p2, k3 = (int) p3;
+            const double d0 = k0, d1 = k1, d2 = k2, d3 = k3;
+            p0 -= d0; p1 -= d1; p2 -= d2; p3 -= d3;
+            kk[i] = k0; kk[i + 1] = k1; kk[i + 2] = k2; kk[i + 3] = k3;
+            ff[i] = (float) p0; ff[i + 1] = (float) p1; ff[i + 2] = (float) p2; ff[i + 3] = (float) p3;
+            j0 += four; j1 += four; j2 += four; j3 += four;
+        }
+    }
+    static constexpr int kWide = (int) (kChunk * kMaxPitch) + 16;
+    // the frames a stretch of places reads, l r l r ...; returns the pointer frame 0 of the source would have
+    template <int M> const float* spread (int k0, int cnt, float* x) const
+    {
+        float tl[kWide], tr[kWide];
+        const float* l = span<M> (L, k0, cnt, tl); const float* r = span<M> (R, k0, cnt, tr);
+        int i = 0;
+        for (; i + 8 <= cnt; i += 8)
+        {
+            const float32x4x2_t z { { vld1q_f32 (l + i), vld1q_f32 (r + i) } }, y { { vld1q_f32 (l + i + 4), vld1q_f32 (r + i + 4) } };
+            vst2q_f32 (x + 2 * i, z); vst2q_f32 (x + 2 * i + 8, y);
+        }
+        for (; i < cnt; ++i) { x[2 * i] = l[i]; x[2 * i + 1] = r[i]; }
+        return x - 2 * k0;
+    }
+    // the usual chunk: both grains inside the region over all of it, n = a multiple of 4
+    template <int M> void bothAt (double p, double c, int j, int n, float* outL, float* outR, float gL, float gR) const
+    {
+        int kp[kChunk], kc[kChunk]; float fp[kChunk], fc[kChunk], xp[2 * kWide], xc[2 * kWide];
+        places (p, H + j, 1, n, kp, fp); places (c, j, 1, n, kc, fc);
+        const float* bp = spread<M> (kp[0], kp[n - 1] - kp[0] + 2, xp); const float* bc = spread<M> (kc[0], kc[n - 1] - kc[0] + 2, xc);
+        const float* w = window + H + j; const float* v = window + j;
+        const float32x2_t g = simd::pair (gL, gR), zero = vdup_n_f32 (0.0f);
+        for (int i = 0; i < n; i += 4)
+        {
+            const float32x4_t F = vld1q_f32 (fp + i), G = vld1q_f32 (fc + i), W = vld1q_f32 (w + i), V = vld1q_f32 (v + i);
+            const float32x2_t F0 = vget_low_f32 (F), F1 = vget_high_f32 (F), G0 = vget_low_f32 (G), G1 = vget_high_f32 (G), W0 = vget_low_f32 (W), W1 = vget_high_f32 (W), V0 = vget_low_f32 (V), V1 = vget_high_f32 (V);
+            const float32x4_t a0 = vld1q_f32 (bp + 2 * kp[i]), a1 = vld1q_f32 (bp + 2 * kp[i + 1]), a2 = vld1q_f32 (bp + 2 * kp[i + 2]), a3 = vld1q_f32 (bp + 2 * kp[i + 3]);
+            const float32x4_t b0 = vld1q_f32 (bc + 2 * kc[i]), b1 = vld1q_f32 (bc + 2 * kc[i + 1]), b2 = vld1q_f32 (bc + 2 * kc[i + 2]), b3 = vld1q_f32 (bc + 2 * kc[i + 3]);
+            float32x2_t x0 = vget_low_f32 (a0), x1 = vget_low_f32 (a1), x2 = vget_low_f32 (a2), x3 = vget_low_f32 (a3), y0 = vget_low_f32 (b0), y1 = vget_low_f32 (b1), y2 = vget_low_f32 (b2), y3 = vget_low_f32 (b3);
+            const float32x2_t c0 = vsub_f32 (vget_high_f32 (a0), x0), c1 = vsub_f32 (vget_high_f32 (a1), x1), c2 = vsub_f32 (vget_high_f32 (a2), x2), c3 = vsub_f32 (vget_high_f32 (a3), x3);
+            const float32x2_t d0 = vsub_f32 (vget_high_f32 (b0), y0), d1 = vsub_f32 (vget_high_f32 (b1), y1), d2 = vsub_f32 (vget_high_f32 (b2), y2), d3 = vsub_f32 (vget_high_f32 (b3), y3);
+            x0 = simd::mlaL<0> (x0, c0, F0); x1 = simd::mlaL<1> (x1, c1, F0); x2 = simd::mlaL<0> (x2, c2, F1); x3 = simd::mlaL<1> (x3, c3, F1);
+            y0 = simd::mlaL<0> (y0, d0, G0); y1 = simd::mlaL<1> (y1, d1, G0); y2 = simd::mlaL<0> (y2, d2, G1); y3 = simd::mlaL<1> (y3, d3, G1);
+            x0 = simd::mlaL<0> (zero, x0, W0); x1 = simd::mlaL<1> (zero, x1, W0); x2 = simd::mlaL<0> (zero, x2, W1); x3 = simd::mlaL<1> (zero, x3, W1);
+            x0 = simd::mlaL<0> (x0, y0, V0); x1 = simd::mlaL<1> (x1, y1, V0); x2 = simd::mlaL<0> (x2, y2, V1); x3 = simd::mlaL<1> (x3, y3, V1);
+            const float32x2x2_t s = vtrn_f32 (x0, x1), t = vtrn_f32 (x2, x3);                  // l l, r r
+            vst1_f32 (outL + i, simd::mlaL<0> (vld1_f32 (outL + i), s.val[0], g)); vst1_f32 (outL + i + 2, simd::mlaL<0> (vld1_f32 (outL + i + 2), t.val[0], g));
+            vst1_f32 (outR + i, simd::mlaL<1> (vld1_f32 (outR + i), s.val[1], g)); vst1_f32 (outR + i + 2, simd::mlaL<1> (vld1_f32 (outR + i + 2), t.val[1], g));
+        }
+    }
+    // the same at pitch 1 (one fraction per grain)
+    template <int M> void bothOne (double p, double c, int j, int n, float* outL, float* outR, float gL, float gR) const
+    {
+        float fp, fc; int kp, kc; even (p, H + j, H + j + n - 1, fp, kp); even (c, j, j + n - 1, fc, kc);
+        const float32x4_t F = vdupq_n_f32 (fp), G = vdupq_n_f32 (fc), zero = vdupq_n_f32 (0.0f); const float* w = window + H + j; const float* v = window + j;
+        float tp[2][kChunk + 16], tc[2][kChunk + 16];
+        for (int ch = 0; ch < 2; ++ch)
+        {
+            const Chan& C = ch ? R : L; float* o = ch ? outR : outL; const float32x4_t g = vdupq_n_f32 (ch ? gR : gL);
+            const float* a = span<M> (C, kp, n + 1, tp[ch]); const float* b = span<M> (C, kc, n + 1, tc[ch]);
+            for (int i = 0; i < n; i += 4)
+            {
+                const float32x4_t x = vld1q_f32 (a + i), y = vld1q_f32 (b + i), dx = vsubq_f32 (vld1q_f32 (a + i + 1), x), dy = vsubq_f32 (vld1q_f32 (b + i + 1), y);
+                const float32x4_t s = simd::mla (simd::mla (zero, simd::mla (x, dx, F), vld1q_f32 (w + i)), simd::mla (y, dy, G), vld1q_f32 (v + i));
+                vst1q_f32 (o + i, simd::mla (vld1q_f32 (o + i), s, g));
+            }
+        }
+    }
+    // the continuation points a[na ..], n of them
+    template <int M> void ahead (int n)
+    {
+        int kk[20]; float ff[20];
+        n = std::min (n, 16);
+        places (natural, na * js, js, n, kk, ff);
+        float e = e1;
+        for (int i = 0; i < n; ++i)
+        {
+            const int k = kk[i]; const float f = ff[i];
+            const float l0 = rd<M> (L, k), l1 = rd<M> (L, k + 1), r0 = rd<M> (R, k), r1 = rd<M> (R, k + 1), x = (l0 + (l1 - l0) * f) + (r0 + (r1 - r0) * f);
+            a[na + i] = x; e += x * x;
+        }
+        e1 = e; na += n; units += kPtU * n;
+    }
+    template <int M> void grainAt (double start, int j, int n, const float* w, float* acc) const                    // any pitch; acc = l, r, l, r ...
+    {
+        int kk[kChunk + 4]; float ff[kChunk + 4];
+        places (start, j, 1, n, kk, ff);
+        float x[2 * kWide]; const float* b = spread<M> (kk[0], kk[n - 1] - kk[0] + 2, x);
+        int i = 0;
+        auto two = [&] (int q) { return vld1q_f32 (b + 2 * kk[q]); };                       // l, r of a frame and of the next
+        auto mid = [] (float32x4_t v, float32x2_t f, auto lane) { const float32x2_t a = vget_low_f32 (v); return simd::mlaL<decltype (lane)::value> (a, vsub_f32 (vget_high_f32 (v), a), f); };
+        const std::integral_constant<int, 0> L0; const std::integral_constant<int, 1> L1;
+        for (i = 0; i + 4 <= n; i += 4)
+        {
+            const float32x4_t v0 = two (i), v1 = two (i + 1), v2 = two (i + 2), v3 = two (i + 3); const float32x4_t f = vld1q_f32 (ff + i);
+            const float32x4_t p = vcombine_f32 (mid (v0, vget_low_f32 (f), L0), mid (v1, vget_low_f32 (f), L1)), q = vcombine_f32 (mid (v2, vget_high_f32 (f), L0), mid (v3, vget_high_f32 (f), L1));
+            float* o = acc + 2 * i;
+            if (w)
+            {
+                const float32x4_t g = vld1q_f32 (w + i); const float32x4x2_t gg = vzipq_f32 (g, g);
+                vst1q_f32 (o, simd::mla (vld1q_f32 (o), p, gg.val[0])); vst1q_f32 (o + 4, simd::mla (vld1q_f32 (o + 4), q, gg.val[1]));
+            }
+            else { vst1q_f32 (o, vaddq_f32 (vld1q_f32 (o), p)); vst1q_f32 (o + 4, vaddq_f32 (vld1q_f32 (o + 4), q)); }
+        }
+        for (; i < n; ++i)
+        {
+            const float* v = b + 2 * kk[i]; const float yl = v[0] + (v[2] - v[0]) * ff[i], yr = v[1] + (v[3] - v[1]) * ff[i];
+            acc[2 * i] += w ? yl * w[i] : yl; acc[2 * i + 1] += w ? yr * w[i] : yr;
+        }
+    }
+    // frames of [j, j + n) of a grain that lie inside the region (it is only ever left at its end)
+    int within (double start, int j, int n) const
+    {
+        while (n > 0 && ! inside (start + (j + n - 1) * pitch)) --n;
+        return n;
+    }
+    template <int M> void chunk (float* outL, float* outR, int j, int n, float gL, float gR) const
+    {
+        const int np = prevOk ? within (prevStart, H + j, n) : 0, nc = curOk ? within (curStart, j, n) : 0;
+        const float* wp = window + H + j; const float* wc = hop == 0 ? nullptr : window + j;      // keep the attack of the very first grain
+        float f; int k, i = 0;
+        const bool one = pitch == 1.0 && (np == 0 || even (prevStart, H + j, H + j + np - 1, f, k)) && (nc == 0 || even (curStart, j, j + nc - 1, f, k));
+        if (np == n && nc == n && hop > 0 && (n & 3) == 0)
+        {
+            if (one) bothOne<M> (prevStart, curStart, j, n, outL, outR, gL, gR); else bothAt<M> (prevStart, curStart, j, n, outL, outR, gL, gR);
+            return;
+        }
+        float acc[2 * kChunk + 8] = {};
+        const float32x4_t vl = vdupq_n_f32 (gL), vr = vdupq_n_f32 (gR);
+        if (one)
+        {
+            float* a = acc; float* b = acc + kChunk + 4;
+            if (np > 0) grain<M> (prevStart, H + j, np, wp, a, b);
+            if (nc > 0) grain<M> (curStart, j, nc, wc, a, b);
+            for (; i + 4 <= n; i += 4) { vst1q_f32 (outL + i, simd::mla (vld1q_f32 (outL + i), vld1q_f32 (a + i), vl)); vst1q_f32 (outR + i, simd::mla (vld1q_f32 (outR + i), vld1q_f32 (b + i), vr)); }
+            for (; i < n; ++i) { outL[i] += a[i] * gL; outR[i] += b[i] * gR; }
+            return;
+        }
+        if (np > 0) grainAt<M> (prevStart, H + j, np, wp, acc);
+        if (nc > 0) grainAt<M> (curStart, j, nc, wc, acc);
+        for (; i + 4 <= n; i += 4)
+        {
+            const float32x4x2_t z = vld2q_f32 (acc + 2 * i);
+            vst1q_f32 (outL + i, simd::mla (vld1q_f32 (outL + i), z.val[0], vl)); vst1q_f32 (outR + i, simd::mla (vld1q_f32 (outR + i), z.val[1], vr));
+        }
+        for (; i < n; ++i) { outL[i] += acc[2 * i] * gL; outR[i] += acc[2 * i + 1] * gR; }
+    }
+
+    // lattice points [from, to) (from = a multiple of 16) into the rows
+    template <int M> void lattice (int from, int to)
+    {
+        while (from < to)
+        {
+            const int n = std::min (to - from, 64);
+            alignas (16) float t[64 + 16] = {};
+            const int a = std::max (from, latLo), b = std::min (from + n, latHi);               // outside the region: 0
+            if (a < b) points<M> (a, b, t + (a - from));
+            if (latStep == 1) for (int i = 0; i < n; i += 4) vst1q_f32 (lat + from + i, vld1q_f32 (t + i));
+            else if (latStep == 2)
+                for (int i = 0; i < n; i += 8) { const float32x4x2_t z = vld2q_f32 (t + i); float* o = lat + (from + i) / 2; vst1q_f32 (o, z.val[0]); vst1q_f32 (o + LAT / 2, z.val[1]); }
+            else
+                for (int i = 0; i < n; i += 16)
+                {
+                    const float32x4x4_t z = vld4q_f32 (t + i); float* o = lat + (from + i) / 4;
+                    vst1q_f32 (o, z.val[0]); vst1q_f32 (o + LAT / 4, z.val[1]); vst1q_f32 (o + LAT / 2, z.val[2]); vst1q_f32 (o + 3 * (LAT / 4), z.val[3]);
+                }
+            from += n;
+        }
+    }
+    double latAt (int i) const { return nominal + (double) (i * latQ - S); }
+    template <int M> void points (int a, int b, float* o) const                                 // all inside the region
+    {
+        const double p0 = latAt (a), p1 = latAt (b - 1), fr = nominal - (double) (int) nominal;
+        const int k = (int) p0, n = b - a, q = latQ;
+        int i = 0;
+        if (p0 - k == fr && p1 - (int) p1 == fr && k >= 0)                                      // one fraction for all of them
+        {
+            const float32x4_t f = vdupq_n_f32 ((float) fr);
+            const int whole = std::min (n, ((int) srcEnd - k - 1) / q) & ~3, frames = whole * q;    // points whose vectors stay below the region's end
+            float tl[4 * 64 + 16], tr[4 * 64 + 16];
+            if (whole > 0 && (M == 0 || q <= 4))
+            {
+                const float* l = span<M> (L, k, frames + (q == 1), tl); const float* r = span<M> (R, k, frames + (q == 1), tr);
+                auto mid = [&] (float32x4_t x, float32x4_t y) { return simd::mla (x, vsubq_f32 (y, x), f); };
+                if (q == 1)
+                    for (; i < whole; i += 4) vst1q_f32 (o + i, vaddq_f32 (mid (vld1q_f32 (l + i), vld1q_f32 (l + i + 1)), mid (vld1q_f32 (r + i), vld1q_f32 (r + i + 1))));
+                else if (q == 2)
+                    for (; i < whole; i += 4) { const float32x4x2_t x = vld2q_f32 (l + 2 * i), y = vld2q_f32 (r + 2 * i); vst1q_f32 (o + i, vaddq_f32 (mid (x.val[0], x.val[1]), mid (y.val[0], y.val[1]))); }
+                else if (q == 4)
+                    for (; i < whole; i += 4) { const float32x4x4_t x = vld4q_f32 (l + 4 * i), y = vld4q_f32 (r + 4 * i); vst1q_f32 (o + i, vaddq_f32 (mid (x.val[0], x.val[1]), mid (y.val[0], y.val[1]))); }
+                else if (q == 8)
+                    for (; i < whole; i += 4)
+                    {   // two frames of every eight
+                        auto four = [] (const float* z) { return vtrnq_f32 (vcombine_f32 (vld1_f32 (z), vld1_f32 (z + 16)), vcombine_f32 (vld1_f32 (z + 8), vld1_f32 (z + 24))); };
+                        const float32x4x2_t x = four (l + 8 * i), y = four (r + 8 * i);
+                        vst1q_f32 (o + i, vaddq_f32 (mid (x.val[0], x.val[1]), mid (y.val[0], y.val[1])));
+                    }
+            }
+        }
+        for (; i < n; ++i) { const double p = latAt (a + i); o[i] = lerp<M> (L, p) + lerp<M> (R, p); }
+    }
+    // Four candidates side by side: each as the one-candidate loop (its four partial sums = one lane of vs / vq).
+    // The four around `natural` come first: the grain's own continuation usually wins, so its score is known early. The
+    // others are dropped after an eighth / quarter / half of the points when even a perfect rest could not reach it
+    // (Cauchy-Schwarz: score^2 <= (s^2 / e + rest energy of a) / energy of a, with room for the rounding), so the
+    // chosen start is the same as with every candidate worked out.
+    void beginCandidates()
+    {
+        float t = 0.0f; int k = na;
+        for (int stage = 4; stage > 0; stage /= 2)
+        {
+            for (; k > stage * (na / 8 & ~3); --k) t += a[k - 1] * a[k - 1];
+            tail[stage] = t;
+        }
+        firstFour = std::clamp ((int) ((natural - nominal + S) / ds + 0.5), 0, nCand - 1) / 4;
+        bestCi = nCand;
+    }
+    void four()
+    {
+        const int K = na, nb = (nCand + 3) >> 2, at = firstFour + (ci >> 2), c0 = 4 * (at < nb ? at : at - nb), Q = K / 8 & ~3;
+        const float* m = lat + c0;
+        float32x4_t s0 = vdupq_n_f32 (0.0f), s1 = s0, s2 = s0, s3 = s0, q0 = s0, q1 = s0, q2 = s0, q3 = s0;
+        const int* ra = rowA; const int* rb = rowB; const float* fk = latFr; const float* ak = a;
+        const bool frac = latFrac, seek = bestScore > 0.05f;    // seek: something to beat
+        const float need = (bestScore * bestScore - 1.0e-4f) * e1;
+        const int n = std::min (4, nCand - c0);
+        ci += 4; units += n * candUnits;
+        if (ci >= 4 * nb) searching = false;
+        int k = 0;
+        for (int stage = seek ? 1 : 8; stage <= 8; stage *= 2)  // an eighth, a quarter, half, all of the points
+        {
+            const int to = stage == 8 ? K : stage * Q;
+            if (frac)
+                for (; k + 4 <= to; k += 4)
+                {
+                    const float32x4_t fr = vld1q_f32 (fk + k), av = vld1q_f32 (ak + k); const float32x2_t fl = vget_low_f32 (fr), fh = vget_high_f32 (fr), al = vget_low_f32 (av), ah = vget_high_f32 (av);
+                    float32x4_t b = vld1q_f32 (m + ra[k]);     b = simd::mlaL<0> (b, vsubq_f32 (vld1q_f32 (m + rb[k]), b), fl);     s0 = vmlaq_lane_f32 (s0, b, al, 0); q0 = vmlaq_f32 (q0, b, b);
+                    float32x4_t c = vld1q_f32 (m + ra[k + 1]); c = simd::mlaL<1> (c, vsubq_f32 (vld1q_f32 (m + rb[k + 1]), c), fl); s1 = vmlaq_lane_f32 (s1, c, al, 1); q1 = vmlaq_f32 (q1, c, c);
+                    float32x4_t d = vld1q_f32 (m + ra[k + 2]); d = simd::mlaL<0> (d, vsubq_f32 (vld1q_f32 (m + rb[k + 2]), d), fh); s2 = vmlaq_lane_f32 (s2, d, ah, 0); q2 = vmlaq_f32 (q2, d, d);
+                    float32x4_t e = vld1q_f32 (m + ra[k + 3]); e = simd::mlaL<1> (e, vsubq_f32 (vld1q_f32 (m + rb[k + 3]), e), fh); s3 = vmlaq_lane_f32 (s3, e, ah, 1); q3 = vmlaq_f32 (q3, e, e);
+                }
+            else
+                for (; k + 4 <= to; k += 4)
+                {
+                    const float32x4_t av = vld1q_f32 (ak + k); const float32x2_t al = vget_low_f32 (av), ah = vget_high_f32 (av);
+                    const float32x4_t b = vld1q_f32 (m + ra[k]), c = vld1q_f32 (m + ra[k + 1]), d = vld1q_f32 (m + ra[k + 2]), e = vld1q_f32 (m + ra[k + 3]);
+                    s0 = vmlaq_lane_f32 (s0, b, al, 0); q0 = vmlaq_f32 (q0, b, b); s1 = vmlaq_lane_f32 (s1, c, al, 1); q1 = vmlaq_f32 (q1, c, c);
+                    s2 = vmlaq_lane_f32 (s2, d, ah, 0); q2 = vmlaq_f32 (q2, d, d); s3 = vmlaq_lane_f32 (s3, e, ah, 1); q3 = vmlaq_f32 (q3, e, e);
+                }
+            if (stage == 8) break;
+            const float room = need - tail[stage];
+            if (room <= 0.0f) continue;
+            const float32x4_t s = vmaxq_f32 (vaddq_f32 (vaddq_f32 (s0, s1), vaddq_f32 (s2, s3)), vdupq_n_f32 (0.0f)), e = vaddq_f32 (vaddq_f32 (q0, q1), vaddq_f32 (q2, q3));
+            const uint32x4_t d = vreinterpretq_u32_f32 (vsubq_f32 (vmulq_f32 (s, s), vmulq_n_f32 (e, room)));   // the sign bit in all four lanes: none can win
+            const uint32x2_t h = vand_u32 (vget_low_u32 (d), vget_high_u32 (d));
+            if (vget_lane_u32 (vpmin_u32 (h, h), 0) & 0x80000000u) return;
+        }
+        for (; k < K; ++k)
+        {
+            float32x4_t b = vld1q_f32 (m + ra[k]);
+            if (frac) b = vmlaq_n_f32 (b, vsubq_f32 (vld1q_f32 (m + rb[k]), b), fk[k]);
+            s0 = vmlaq_n_f32 (s0, b, ak[k]); q0 = vmlaq_f32 (q0, b, b);
+        }
+        float sc[4], en[4];
+        vst1q_f32 (sc, vaddq_f32 (vaddq_f32 (s0, s1), vaddq_f32 (s2, s3)));
+        vst1q_f32 (en, vaddq_f32 (vdupq_n_f32 (1.0e-9f), vaddq_f32 (vaddq_f32 (q0, q1), vaddq_f32 (q2, q3))));
+        for (int c = 0; c < n; ++c)
+        {
+            const double cand = nominal + (-S + (c0 + c) * ds);
+            if (cand < srcBegin) continue;
+            // cannot win (score / sqrt (e1 * e2) < best, with room for the rounding): no square root / division
+            const float e = e1 * en[c];
+            if (bestScore > 0.0f && (sc[c] <= 0.0f || sc[c] * sc[c] < bestScore * bestScore * e * 0.9999f)) continue;
+            const float score = sc[c] / std::sqrt (e);
+            if (score > bestScore || (score == bestScore && c0 + c < bestCi)) { bestScore = score; best = cand; bestCi = c0 + c; }   // the first of equals, as in rising order
+        }
+    }
+#endif
+
     bool inside (double pos) const { return ! (pos < srcBegin || pos >= srcEnd - 1); }
     template <int M> float lerp (const Chan& ch, double pos) const
     {
@@ -182,7 +556,7 @@ private:
         nPts = K;
         useLat = false;
         candUnits = 2 * K;                                      // without the lattice: 2 src() per point
-        unitsTotal = 2 * nPts + (long) nCand * candUnits;
+        unitsTotal = kPtU * nPts + (long) nCand * candUnits;
         for (int q : { pitch == 1.0 ? ds : (H >= 2048 ? 4 : 1), 2, 4 })
         {
             if (q > ds || ds % q != 0) continue;
@@ -190,19 +564,26 @@ private:
             const int reach = (int) std::floor ((K - 1) * r) + 1;
             const int n = (nCand - 1) * (ds / q) + reach + 1;
             if (n > LAT || K > HMAX / 4) continue;
-            candUnits = K / 8;                                  // ~ K lattice reads + 2 sums ~ 8 src() pairs (Mac-tuned: flattest)
+            candUnits = STRETCH_NEON ? K * 3 / 32 : K / 8;                                  // ~ K lattice reads + 2 sums ~ 8 src() pairs (Mac-tuned: flattest)
             latQ = q; latStep = ds / q; latReach = reach; nLat = n; latFrac = false; latStride = 0;
-            unitsTotal = 2 * nPts + 2 * nLat + (long) nCand * candUnits;
+            unitsTotal = kPtU * nPts + kLatU * nLat + (long) nCand * candUnits;
             for (int k = 0; k < K; ++k)
             {
                 const double x = k * r;
-                latOff[k] = (int) std::floor (x);
+                latOff[k] = (int) x;                            // (x >= 0: the floor)
                 latFr[k] = (float) (x - latOff[k]);
                 latFrac = latFrac || latFr[k] != 0.0f;
             }
+#if STRETCH_NEON
+            for (int k = 0; k < K; ++k)                         // [optdsp] point i lives in row i % latStep: the four next candidates side by side
+            {
+                const int sh = latStep >> 1, row = LAT >> sh, o = latOff[k];    // latStep 1, 2, 4 (the A9 has no integer division)
+                rowA[k] = (o & (latStep - 1)) * row + (o >> sh); rowB[k] = ((o + 1) & (latStep - 1)) * row + ((o + 1) >> sh);
+            }
+#endif
             if (! latFrac && K >= 2 && latOff[1] == 2) latStride = 2;
             for (int k = 0; k < K && latStride; ++k) if (latOff[k] != 2 * k) latStride = 0;
-            if (latFrac) { candUnits = K * 3 / 16; unitsTotal = 2 * nPts + 2 * nLat + (long) nCand * candUnits; }
+            if (latFrac) { candUnits = STRETCH_NEON ? K / 8 : K * 3 / 16; unitsTotal = kPtU * nPts + kLatU * nLat + (long) nCand * candUnits; }
             useLat = true;
             return;
         }
@@ -224,6 +605,16 @@ private:
         // [unitfix2] whole read spans inside the region: no per-read range check (same values)
         spanIn = inside (natural) && inside (natural + (nPts - 1) * js * pitch);
         latIn = useLat && inside (nominal - S) && inside (nominal + (double) ((nLat - 1) * latQ - S));
+#if STRETCH_NEON
+        latLo = 0; latHi = nLat;
+        if (useLat && ! latIn)                                  // [optdsp] the lattice points inside the region: [latLo, latHi)
+        {
+            latLo = std::clamp ((int) std::ceil ((srcBegin - nominal + S) / latQ) - 2, 0, nLat);
+            while (latLo < nLat && latAt (latLo) < srcBegin) ++latLo;
+            latHi = std::clamp ((int) std::floor ((srcEnd - 1 - nominal + S) / latQ) + 3, latLo, nLat);
+            while (latHi > latLo && latAt (latHi - 1) >= srcEnd - 1) --latHi;
+        }
+#endif
     }
 
     // Best start near `nominal` whose first half resembles the continuation of this grain. [unitfix2] The work is a
@@ -232,7 +623,32 @@ private:
     template <int M> void searchUpToT (int pos)
     {
         if (! searching) return;
-        const long goal = (long) (((long long) unitsTotal * pos + H - 1) / H);
+        const unsigned all = (unsigned) unitsTotal * (unsigned) pos + (unsigned) H - 1;       // (< 2^32: ~10 000 units x 2048)
+        const long goal = (long) (H == 1024 ? all >> 10 : H == 2048 ? all >> 11 : all / (unsigned) H);
+#if STRETCH_NEON
+        if (useLat)
+        {
+            while (searching && units < goal)
+            {
+                if (na < nPts)
+                {
+                    if (spanIn) ahead<M> ((int) std::min<long> (nPts - na, (goal - units + kPtU - 1) / kPtU)); else step<M>();
+                    continue;
+                }
+                if (latDone < nLat)
+                {
+                    const int to = std::min (nLat, latDone + 64);
+                    if (pos < H && units + kLatU * (to - latDone) > goal) return;      // whole pieces: when their last point is due
+                    if (latDone == 0) beginCandidates();
+                    lattice<M> (latDone, to); units += kLatU * (to - latDone); latDone = to;
+                    continue;
+                }
+                if (pos < H && units + 4 * candUnits > goal) return;
+                four();
+            }
+            return;
+        }
+#endif
         while (searching && units < goal) step<M>();
     }
     template <int M> void step()
@@ -244,7 +660,7 @@ private:
             const double p = natural + j * pitch;
             a[na] = spanIn ? lerp<M> (L, p) + lerp<M> (R, p) : src<M> (L, p) + src<M> (R, p);
             e1 += a[na] * a[na];
-            ++na; units += 2;
+            ++na; units += kPtU;
             return;
         }
         const double target = nominal;
@@ -255,7 +671,7 @@ private:
             {
                 const double p = target + (double) (latDone * latQ - S);
                 lat[latDone] = latIn ? lerp<M> (L, p) + lerp<M> (R, p) : src<M> (L, p) + src<M> (R, p);
-                ++latDone; units += 2;
+                ++latDone; units += kLatU;
                 return;
             }
         }
@@ -303,6 +719,20 @@ private:
             if (latFrac)
             {
                 auto at = [&] (int i) { const float* q = m + latOff[i]; return q[0] + (q[1] - q[0]) * latFr[i]; };
+#if STRETCH_NEON
+                {   // [optaudio] the same four partial sums as lanes
+                    float32x4_t vs = vdupq_n_f32 (0.0f), vq = vdupq_n_f32 (0.0f);
+                    for (; k + 4 <= na; k += 4)
+                    {
+                        const float32x2x2_t x = vtrn_f32 (vld1_f32 (m + latOff[k]), vld1_f32 (m + latOff[k + 1])), y = vtrn_f32 (vld1_f32 (m + latOff[k + 2]), vld1_f32 (m + latOff[k + 3]));
+                        const float32x4_t p = vcombine_f32 (x.val[0], y.val[0]), q = vcombine_f32 (x.val[1], y.val[1]), av = vld1q_f32 (a + k);
+                        const float32x4_t b = vaddq_f32 (p, vmulq_f32 (vsubq_f32 (q, p), vld1q_f32 (latFr + k)));
+                        vs = vaddq_f32 (vs, vmulq_f32 (av, b)); vq = vaddq_f32 (vq, vmulq_f32 (b, b));
+                    }
+                    s0 = vgetq_lane_f32 (vs, 0); s1 = vgetq_lane_f32 (vs, 1); s2 = vgetq_lane_f32 (vs, 2); s3 = vgetq_lane_f32 (vs, 3);
+                    q0 = vgetq_lane_f32 (vq, 0); q1 = vgetq_lane_f32 (vq, 1); q2 = vgetq_lane_f32 (vq, 2); q3 = vgetq_lane_f32 (vq, 3);
+                }
+#endif
                 for (; k + 4 <= na; k += 4)
                 {
                     const float b0 = at (k), b1 = at (k + 1), b2 = at (k + 2), b3 = at (k + 3);
@@ -371,7 +801,16 @@ private:
     bool searching = false;
     int ci = 0, na = 0, nCand = 0, ds = 4, js = 8;
     static constexpr int LAT = 6144;                            // [unitfix2] search lattice (see setupLattice)
-    float lat[LAT] {};
+    float lat[LAT + 16] {};                                     // [optdsp] NEON: in latStep rows of LAT / latStep
+#if STRETCH_NEON
+    int rowA[HMAX / 4] {}, rowB[HMAX / 4] {}, latLo = 0, latHi = 0, firstFour = 0, bestCi = 0;
+    float tail[5] {};
+    static constexpr int kPtU = 7, kLatU = 2;                   // work units (~25 cycles of the A9): a continuation point, a lattice point
+#else
+    static constexpr int kPtU = 2, kLatU = 2;
+#endif
+    long left = LONG_MAX;                                       // samples still wanted (only())
+    double forPitch = -1.0; int forH = 0, forS = 0;             // what setupLattice was last run for
     float latFr[HMAX / 4] {};
     int latOff[HMAX / 4] {};
     int latStride = 0;                                          // 2: candidate points = every other lattice point
@@ -508,11 +947,21 @@ public:
         {
             if (posInSeg >= segLenOut && ! nextSegment()) break;
             const int take = (int) std::min<long> ((long) (n - i), segLenOut - posInSeg);
-            float aL[64] = {}, aR[64] = {}, bL[64] = {}, bR[64] = {};
             const int m = std::min (take, 64);
+            if (xf == 0) { v[cur].render (outL + i, outR + i, m, gL, gR); i += m; posInSeg += m; continue; }   // [optdsp] no crossfade: the same sums, straight out
+            float aL[64] = {}, aR[64] = {}, bL[64] = {}, bR[64] = {};
             v[cur].render (aL, aR, m, 1.0f, 1.0f);
             if (xf > 0) v[1 - cur].render (bL, bR, m, 1.0f, 1.0f);
-            for (int k = 0; k < m; ++k)
+            int k = 0;
+#if STRETCH_NEON
+            for (; k + 4 <= m && xf >= 4; k += 4, xf -= 4)      // [optdsp]
+            {
+                const float32x4_t b = vld1q_f32 (kFade.down + XF - xf), f = vsubq_f32 (vdupq_n_f32 (1.0f), b);
+                vst1q_f32 (outL + i + k, vaddq_f32 (vld1q_f32 (outL + i + k), vmulq_n_f32 (vaddq_f32 (vmulq_f32 (vld1q_f32 (aL + k), f), vmulq_f32 (vld1q_f32 (bL + k), b)), gL)));
+                vst1q_f32 (outR + i + k, vaddq_f32 (vld1q_f32 (outR + i + k), vmulq_n_f32 (vaddq_f32 (vmulq_f32 (vld1q_f32 (aR + k), f), vmulq_f32 (vld1q_f32 (bR + k), b)), gR)));
+            }
+#endif
+            for (; k < m; ++k)
             {
                 float fa = 1.0f, fb = 0.0f;
                 if (xf > 0) { fa = 1.0f - (float) xf / XF; fb = (float) xf / XF; --xf; }
@@ -538,6 +987,8 @@ public:
 
 private:
     static constexpr int XF = 220;                          // 5 ms crossfade between pieces
+    struct Fade { float down[XF + 1]; Fade() { for (int k = 0; k <= XF; ++k) down[k] = (float) (XF - k) / XF; } };
+    static const Fade kFade;                                // filled at program start
 
     bool nextSegment()
     {
@@ -552,6 +1003,7 @@ private:
         if (seg > 0) { cur = 1 - cur; xf = XF; }            // previous piece fades out over 5 ms
         // the piece may run on a little past its end so the crossfade has material; it never reads the next hit
         if (audible) v[cur].start (src, a, std::min (regionEnd, b + XF * pitch), timeRate, pitch, H, S);
+        if (audible) v[cur].only (segLenOut + XF);
         return true;
     }
 
@@ -567,6 +1019,8 @@ private:
     bool done = true, audible = true;
     WsolaVoice v[2];
 };
+
+inline const LockedStretch::Fade LockedStretch::kFade;
 
 // Both bands transient-locked on the same hits.
 class LockedTwoBand

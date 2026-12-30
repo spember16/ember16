@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // [tracktypes] The touch strip: MODE (PITCH / REPEAT / USER1 / USER2, AppContext::stripMode, lamps by PadModes) and
 // HOLD (AppContext::stripHold) act on the SELECTED track. UI thread (Shell::pollPanel every 5 ms): the panel's CDC
 // reader (src/panel.c) gives the newest strip value; this class turns it into the mode's action and the strip LEDs
@@ -20,8 +22,17 @@
 // values (a still finger keeps writing); the release writes the value the track returns to. REPEAT: not recorded.
 // REC off: no take-over on SAMPLE / THRU tracks (PITCH adds to a playing lane, USER rows override it, as on the knob
 // value); MIDI / AS-1 tracks take the lane over until the pass ends, as a knob does (the strip's messages are heard).
+// [stripsq] SQUEEZE (ours): PITCH on a talking drum (an INSTRUMENT whose engine offers strip_param: ELEMENTS' drums) is the drummer's other
+// hand: the finger's place = how tight, bottom loose, top = RANGE; it acts on what rings and on the next hit, so it can be there BEFORE the
+// hit; let go = loose, HOLD keeps it. UTILITY > PLAYING > TOUCH STRIP ON TALKING DRUMS turns it off (Settings stripSqueeze). REC + PLAY:
+// the squeeze is written as step locks of that parameter (instruments have no motion lanes).
 // Storage (stock ProjectData > RibbonData): PitchSetting {topCent, bottomCent}; UserSetting0 / UserSetting1 > Item0..7
-// {target (packed stock id, 255 = none: strip/StripTargets.h), topValue, bottomValue (display units; void = unset)}.
+// {target (packed stock id, 255 = none: strip/StripTargets.h), topValue, bottomValue (void = unset)}. [striprows] Stock keeps the
+// values of effect parameters, ATTACK / HOLD / RELEASE and LFO SPEED as 0..1 doubles, the others as whole display units; whole
+// numbers on such a row = our versions before 2.0. Our own rows (our effects on FX1 / FX2, all of FX3, GRAIN, WAVE): target
+// 255 (stock: an empty row), sp16Target = kOwnDest + destination id, values in the parameter's own units.
+// LFO SPEED / DEPTH and SEQUENCE RETRIGGER CNT / SPD take the place of the track's (or the step's) value while touched / held,
+// every track type; they and GRAIN / WAVE have no motion lane, so REC does not record them.
 #pragma once
 #include "../AppContext.h"
 #include "../Log.h"
@@ -31,9 +42,12 @@
 #include "../fx/FxTree.h"                                        // [striprec] FX rows: committed type, knob value
 #include "../motion/MotionRec.h"                                 // [striprec]
 #include "../midi/MidiTrack.h"                                   // [striprec] ACTIVE of a CC page row
+#include "../mod/ModUnits.h"                                     // [striprows] our rows: names, ranges
 #include "StripTargets.h"
 #include "StripRules.h"
+#include <deque>
 #include <functional>
+#include <string>
 
 namespace strip
 {
@@ -47,19 +61,47 @@ inline juce::ValueTree ribbon (ProjectInfo* p, bool create = false)
 // [midicc34] the picker with our MIDI CC3 / CC4 rows after stock's MIDI CC2 group (before MIXER). Their codes (kOwnTarget
 // + midi slot 12..23) never go into stock's Item `target` (stock reads it: a code it does not know stays out of its
 // project): such an item keeps target = 255 (stock: none, "-") and our code in sp16Target (sidecar-carried).
-constexpr int32_t kOwnTarget = 0x53500000;
+constexpr int32_t kOwnTarget = 0x53500000, kOwnDest = kOwnTarget + 0x10000;    // [striprows] kOwnDest + mod destination id
 inline const PickRow* allRows (int& n)
 {
     static std::vector<PickRow> rows;
-    if (rows.empty())
+    static std::deque<std::string> names;                              // (stable c_str()s)
+    static int haveLoaded = -1;
+    if (rows.empty() || haveLoaded != fx::loaded().n)                   // [airwindows] effects found since: their rows too
     {
+        haveLoaded = fx::loaded().n;
+        rows.clear(); names.clear();
         int sn = 0;
         const PickRow* k = pickRows (sn);
+        std::vector<int> ids ((size_t) mod::kMaxDests * 2);              // [striprows] every pad destination stock's list has no row for
+        {   // (what a package hides is left out of the picker only: StripUserPage)
+            const unsigned hide = mod::listHide();
+            mod::listHide() = 0;
+            ids.resize ((size_t) mod::destList (2, ids.data(), (int) ids.size()));
+            mod::listHide() = hide;
+        }
+        bool have[400] {};
+        for (int i = 0; i < sn; ++i) if (! k[i].header && k[i].dest > 0 && k[i].dest < 400) have[munits::fromStock (k[i].dest)] = true;
+        auto own = [&] (auto&& want, const char* header)
+        {
+            bool first = header != nullptr;
+            for (const int id : ids)
+            {
+                if ((id < 400 && have[id]) || ! want (id)) continue;
+                if (first) { rows.push_back ({ 1, header, 255, 0, 0, 0 }); first = false; }
+                int lo, hi; munits::ownRange (id, lo, hi);
+                names.push_back (munits::name (id).toStdString());
+                rows.push_back ({ 0, names.back().c_str(), kOwnDest + id, (int16_t) id, lo, hi });
+            }
+        };
+        auto fxSlot = [&] (int s) { return [s] (int id) { fx::DestRef d; return id != mod::Send && mod::kindOf (id) == mod::KFx && fx::decodeDest (id, d) && d.slot == s; }; };
         static const char* const lb[14] = { "MIDI CC3", "MIDI CC3 > PARAMETER1", "MIDI CC3 > PARAMETER2", "MIDI CC3 > PARAMETER3",
             "MIDI CC3 > PARAMETER4", "MIDI CC3 > PARAMETER5", "MIDI CC3 > PARAMETER6", "MIDI CC4", "MIDI CC4 > PARAMETER1",
             "MIDI CC4 > PARAMETER2", "MIDI CC4 > PARAMETER3", "MIDI CC4 > PARAMETER4", "MIDI CC4 > PARAMETER5", "MIDI CC4 > PARAMETER6" };
         for (int i = 0; i < sn; ++i)
         {
+            if (k[i].header && std::strcmp (k[i].label, "FX2") == 0) own (fxSlot (0), nullptr);
+            if (k[i].header && std::strcmp (k[i].label, "MIDI NOTE") == 0) { own (fxSlot (1), nullptr); own (fxSlot (2), "FX3"); }
             if (k[i].header && std::strcmp (k[i].label, "MIXER") == 0)
                 for (int r = 0; r < 14; ++r)
                 {
@@ -68,7 +110,10 @@ inline const PickRow* allRows (int& n)
                                                : PickRow { 0, lb[r], kOwnTarget + j, (int16_t) mod::midiSlotDest (j), 0, 127 });
                 }
             rows.push_back (k[i]);
+            rows.back().dest = (int16_t) munits::fromStock (k[i].dest);
         }
+        own ([] (int id) { return mod::kindOf (id) == mod::KGrain; }, "GRAIN");
+        own ([] (int id) { return mod::kindOf (id) == mod::KWave; }, "WAVE");
     }
     n = (int) rows.size();
     return rows.data();
@@ -83,9 +128,12 @@ inline const PickRow* rowOfTarget (int target)
 inline int itemTarget (const juce::ValueTree& it)                     // [midicc34] stock's target, or our sp16Target
 {
     const int t = (int) it.getProperty ("target", 255);
-    return t == 255 && it.hasProperty ("sp16Target") ? (int) it.getProperty ("sp16Target") : t;
+    if (t == 255 && it.hasProperty ("sp16Target")) return (int) it.getProperty ("sp16Target");
+    if (const auto m = munits::from163 (t); m.added && m.dest != 0) return kOwnDest + m.dest;     // [mod163] 1.63.3's REVERB / TAPE ECHO rows
+    return t;
 }
-struct UserItem { const PickRow* row = nullptr; int bottom = 0, top = 0; };
+// bottom / top in the row's units (shown); nb / nt = 0..1 over its range (what moves)
+struct UserItem { const PickRow* row = nullptr; int bottom = 0, top = 0; float nb = 0, nt = 1; };
 inline UserItem readItem (ProjectInfo* p, int user, int i)
 {
     UserItem u;
@@ -93,10 +141,36 @@ inline UserItem readItem (ProjectInfo* p, int user, int i)
     if (! it.isValid()) return u;
     u.row = rowOfTarget (itemTarget (it));                             // [midicc34]
     if (u.row == nullptr) return u;
-    const auto& b = it.getProperty ("bottomValue"), & t = it.getProperty ("topValue");
-    u.bottom = b.isVoid() ? u.row->lo : juce::jlimit (u.row->lo, u.row->hi, (int) b);
-    u.top = t.isVoid() ? u.row->hi : juce::jlimit (u.row->lo, u.row->hi, (int) t);
+    const int target = (int) it.getProperty ("target", 255);
+    const bool of99 = target != 255 && target != u.row->target;           // [mod163] the mod's rows: 0..99 = the whole range
+    const float span = (float) juce::jmax (1, u.row->hi - u.row->lo);
+    auto get = [&] (const char* prop, int def, float& nv)
+    {
+        const auto& v = it.getProperty (prop);
+        int x = v.isVoid() ? def : juce::jlimit (u.row->lo, u.row->hi, (int) v);
+        nv = (float) (x - u.row->lo) / span;
+        if (! v.isVoid() && (of99 || (v.isDouble() && munits::stockNorm (target) && target != 255)))      // [striprows] stock's 0..1
+        {
+            const double d = (double) v / (of99 ? 99.0 : 1.0);
+            nv = std::isfinite (d) ? (float) juce::jlimit (0.0, 1.0, d) : 0.0f;
+            x = munits::fromNorm (nv, u.row->lo, u.row->hi);
+        }
+        return x;
+    };
+    u.bottom = get ("bottomValue", u.row->lo, u.nb);
+    u.top = get ("topValue", u.row->hi, u.nt);
     return u;
+}
+// the row and its values into the item, as stock keeps them (its rows) or ours (target 255 = stock's empty row)
+inline void writeItem (juce::ValueTree it, const PickRow& r, int bottom, int top)
+{
+    const bool own = r.target >= kOwnTarget;
+    it.setProperty ("target", own ? 255 : r.target, nullptr);
+    if (own) it.setProperty ("sp16Target", r.target, nullptr); else it.removeProperty ("sp16Target", nullptr);
+    const bool norm = ! own && munits::stockNorm (r.target);
+    auto val = [&] (int v) { return norm ? juce::var ((double) (v - r.lo) / (double) juce::jmax (1, r.hi - r.lo)) : juce::var (v); };
+    it.setProperty ("bottomValue", val (bottom), nullptr);
+    it.setProperty ("topValue", val (top), nullptr);
 }
 inline void pitchRange (ProjectInfo* p, int& bottom, int& top)
 {
@@ -108,15 +182,23 @@ inline void pitchRange (ProjectInfo* p, int& bottom, int& top)
 class TouchStrip
 {
 public:
+    // [stripsq] (Shell) the parameter the strip squeezes on track t (-1 none), its value at the top; the finger 0..1 / -1; one step lock while REC
+    std::function<int (int t, float& top)> squeezeOf;
+    std::function<void (int t, float pos)> squeezeTo;
+    std::function<void (int t, int param, float v, bool force)> squeezeRec;
+    bool squeezing (AppContext& app) const { float top = 0; return squeezeOf && squeezeTo && app.stripMode == 0 && squeezeOf (app.model.selected & 15, top) >= 0; }
+    static constexpr int kSqueeze = 4;                                 // a mode of its own inside: PITCH's lamp stays on
     std::function<void (int pad)> rehit;          // REPEAT: re-hit a held pad (Shell: PadModes padUp + padDown)
 
+    bool busy() const { return touching || held; }   // [optui] a finger on it, or a latched value (REPEAT goes on)
+    int workTrack() const { return touching || held ? lastSel : -1; }   // tests
     // every panel frame; padHeld[i] = pad i is down now
     void poll (AppContext& app, const panel_state_t& ps, const bool* padHeld)
     {
         if (! ps.strip_ok) return;
         const bool contact = (ps.strip_value & 0x8000) != 0;
         const int pos = ps.strip_value & 0x7f;
-        const int mode = app.stripMode, sel = app.model.selected;
+        const int mode = squeezing (app) ? kSqueeze : app.stripMode, sel = app.model.selected;
         const double now = app.nowSec();
         if (mode != lastMode || sel != lastSel) { release (app, true); lastMode = mode; lastSel = sel; }
         if (! app.stripHold && held) release (app, false);             // HOLD switched off: let go now
@@ -133,13 +215,14 @@ public:
             else release (app, false);
         }
         if (mode == 1 && (touching || held)) repeatTick (app, now, padHeld);   // [unitfix3] latched REPEAT keeps repeating
+        if (mode == kSqueeze && (touching || held)) squeezeRecord (sel, false);   // [stripsq] each step gets where the hand is
         if (touching || held) recSubmit (app, false);                  // [striprec] a still / latched value keeps recording
         for (int i = 0; i < 16; ++i) prevHeld[i] = padHeld[i];             // [leanings] press vs held before the touch
         lastPos = pos; lastFrames = ps.strip_frames;
         // idle: PITCH shows its centre (hwsuite E10), the other modes are dark. [stripleds] Set for the CURRENT mode every
         // frame: a mode change calls release() before lastMode moves on, so leaving PITCH re-lit the centre and REPEAT
         // kept it on (tester 2026-12-07).
-        if (! touching && ! held) setLeds (app, mode == 0 ? pitchLeds (64) : 0);
+        if (! touching && ! held) setLeds (app, mode == 0 ? pitchLeds (64) : mode == kSqueeze ? squeezeLeds (-1) : 0);
     }
 
     bool active() const { return touching || held; }
@@ -160,6 +243,7 @@ private:
     bool prevHeld[16] {};
     double pendAt[16] { -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1 };   // [leanings] deferred press: its step
     bool tapOn[16] {};                            // [leanings] a one-shot tap hit to end on the next tick
+    int noteMoved = -1;                           // [striprows] the MIDI track whose note VELOCITY / LENGTH the strip holds
     int lastSentCc[8] { -1, -1, -1, -1, -1, -1, -1, -1 };
 
     static bool isMidi (AppContext& app, int t) { return ttype::isMidiFamily (ttype::of (tracksTrack (app, t))); }
@@ -178,6 +262,13 @@ private:
     void act (AppContext& app, int mode, int sel, int pos, double now, bool first)
     {
         recN = 0; recT = sel;                                          // [striprec] this gesture's lanes, refilled below
+        if (mode == kSqueeze)
+        {
+            setLeds (app, squeezeLeds (pos));
+            if (first || pos != sqPos) { sqPos = pos; squeezeTo (sel & 15, (float) pos / 127.0f); }
+            squeezeRecord (sel, true);
+            return;
+        }
         if (mode == 0)
         {
             setLeds (app, pitchLeds (pos));
@@ -205,7 +296,7 @@ private:
             if (first) { for (auto& r : rep) r = {}; for (auto& x : pendAt) x = -1.0; }
             return;
         }
-        setLeds (app, userLeds (pos));
+        setLeds (app, hasMiddle (app.project, mode - 2) ? pitchLeds (pos) : userLeds (pos));
         user (app, mode - 2, sel, pos, first);
         recSubmit (app, recChanged());                                 // [striprec]
     }
@@ -222,13 +313,22 @@ private:
         if (lastBend != 0x7fffffff && lastSel >= 0) sendBend (app, lastSel, 0);
         lastBend = 0x7fffffff;
         lastCent = 0x7fffffff;
+        if (sqPos >= 0 && squeezeTo && lastSel >= 0) squeezeTo (lastSel & 15, -1.0f);   // [stripsq] loose again
+        sqPos = -1;
         for (auto& c : lastSentCc) c = -1;
+        if (noteMoved >= 0) { if (app.project != nullptr) miditrack::pushNote (app.midi, noteMoved, tracksTrack (app, noteMoved)); noteMoved = -1; }
         mod::Bus::StripState s;                                       // nothing on any track
         app.engine.modBus().postStrip (s);
-        setLeds (app, lastMode == 0 ? pitchLeds (64) : 0);
+        setLeds (app, lastMode == 0 ? pitchLeds (64) : lastMode == kSqueeze ? squeezeLeds (-1) : 0);
         if (was && ! quiet) logLine ("strip: released");
     }
 
+    int sqPos = -1;                                                    // [stripsq]
+    void squeezeRecord (int t, bool moved)
+    {
+        float top = 0; const int p = squeezeOf ? squeezeOf (t & 15, top) : -1;
+        if (p >= 0 && sqPos >= 0 && squeezeRec) squeezeRec (t & 15, p, top * (float) sqPos / 127.0f, moved);
+    }
     void postPitch (AppContext& app, int t, float cent)
     {
         mod::Bus::StripState s;
@@ -248,15 +348,53 @@ private:
 
     // USER1 / USER2: the page's 8 items, absolute, selected track. Sample / THRU tracks: through the mod bus ([integrate]
     // each row its own FX source, so all 8 rows can drive FX parameters together); MIDI tracks: the MIDI rows go out as their messages (MIDI CC1 / CC2 page numbers).
+public:
+    // a USER page whose rows all have a middle (PAN, PITCH, a DEPTH ..) with it about halfway up the strip: PITCH's lights, from the middle. Else the
+    // stock single lamp at the finger (user 2026-12-24: "only in pitch mode - or any other user mode that requires it")
+    static bool hasMiddle (ProjectInfo* p, int u)
+    {
+        int rows = 0;
+        for (int i = 0; i < 8; ++i)
+        {
+            const auto it = readItem (p, u, i);
+            if (it.row == nullptr) continue;
+            const double lo = it.row->lo, hi = it.row->hi;
+            if (lo >= 0 || hi <= 0) return false;
+            const double b = lo + (hi - lo) * it.nb, t = lo + (hi - lo) * it.nt;      // the values at the two ends
+            if (b * t >= 0 || std::fabs (-b / (t - b) - 0.5) > 0.11) return false;
+            ++rows;
+        }
+        return rows > 0;
+    }
+private:
     void user (AppContext& app, int u, int sel, int pos, bool first)
     {
         const float x = (float) pos / 127.0f;
-        if (isMidi (app, sel))
+        if (isMidi (app, sel) && app.midi != nullptr)
         {
+            mod::Bus::StripState s;                                    // [striprows] LFO / SEQUENCE rows act on MIDI tracks too
+            s.track = sel; s.on = true; s.pos = x;
             for (int i = 0; i < 8; ++i)
             {
                 const auto it = readItem (app.project, u, i);
-                if (it.row == nullptr || it.row->dest < 1000) continue;
+                if (it.row != nullptr) seqRow (app, s, it, x);
+                if (it.row != nullptr && (it.row->target == 0x84 || it.row->target == 0x86))   // [striprows] MIDI NOTE VELOCITY / LENGTH: the next notes
+                {
+                    const int nv = munits::fromNorm (it.nb + (it.nt - it.nb) * x, it.row->lo, it.row->hi);
+                    auto& o = app.midi->link.tracks[sel];
+                    if (it.row->target == 0x84) o.velocity.store ((uint8_t) juce::jlimit (1, 127, nv)); else o.lengthQ.store ((uint16_t) juce::jmax (1, nv));
+                    noteMoved = sel;
+                    recSkip (app, it.row->label, false);
+                    continue;
+                }
+                if (it.row != nullptr && (it.row->dest == mod::Volume || it.row->dest == mod::Pan || it.row->dest == mod::Send) && s.user.n < mod::kAtSlots)
+                {   // [striprows] MIXER rows: the MIDI MIXER's CC 7 / 10 / send through the bus (ModBus mixAtV), not recorded
+                    auto& sl = s.user.s[s.user.n++];
+                    sl.dest = it.row->dest; sl.nb = it.nb; sl.nt = it.nt;
+                    recSkip (app, it.row->label, false);
+                    continue;
+                }
+                if (it.row == nullptr || mod::kindOf (it.row->dest) != mod::KMidi) continue;
                 const int v = (int) std::lround (it.bottom + (it.top - it.bottom) * x);
                 int wire = 0;                                          // [striprec] the slot's wire value = its lane value
                 if (midiRowWire (app, sel, it.row->target, v, wire))
@@ -268,6 +406,7 @@ private:
                 lastSentCc[i] = v;
                 sendMidiRow (app, sel, it.row->target, v);
             }
+            app.engine.modBus().postStrip (s);
             return;
         }
         mod::Bus::StripState s;
@@ -275,16 +414,36 @@ private:
         for (int i = 0; i < 8 && s.user.n < mod::kAtSlots; ++i)
         {
             const auto it = readItem (app.project, u, i);
-            if (it.row == nullptr || it.row->dest <= 0 || it.row->dest >= 1000) continue;
-            const float span = (float) juce::jmax (1, it.row->hi - it.row->lo);
+            if (it.row == nullptr || seqRow (app, s, it, x)) continue;
+            const auto kind = mod::kindOf (it.row->dest);
+            if (kind == mod::KNone || kind == mod::KMidi) continue;
             auto& sl = s.user.s[s.user.n++];
             sl.dest = it.row->dest;
-            sl.nb = (float) (it.bottom - it.row->lo) / span;
-            sl.nt = (float) (it.top - it.row->lo) / span;
+            sl.nb = it.nb;
+            sl.nt = it.nt;
+            if (kind == mod::KGrain || kind == mod::KWave) recSkip (app, it.row->label, false);   // no motion lane
             float lv = 0;                                              // [striprec] what the mod bus applies, lane units
             if (userLaneValue (app, sel, sl.dest, sl.nb + (sl.nt - sl.nb) * x, lv)) recAdd (sl.dest, lv, false);
         }
         app.engine.modBus().postStrip (s);
+    }
+
+    // [striprows] LFO > SPEED (8) / DEPTH (9), SEQUENCE > RETRIGGER CNT (11) / SPD (12): into the strip state (Voice.h lfoParams,
+    // SeqCore.h stripRetrig); true = it was one of them
+    bool seqRow (AppContext& app, mod::Bus::StripState& s, const UserItem& it, float x)
+    {
+        const float n = it.nb + (it.nt - it.nb) * x;
+        const int v = munits::fromNorm (n, it.row->lo, it.row->hi);
+        switch (it.row->target)
+        {
+            case 8: s.lfoSpeed = vc::lfoSpeedLockOf ((int32_t) std::lround (n * vc::kLockNorm)); break;
+            case 9: s.lfoDepth = v; break;
+            case 11: s.retrigCnt = v; break;
+            case 12: s.retrigSpd = v; break;
+            default: return false;
+        }
+        recSkip (app, it.row->label, false);
+        return true;
     }
 
     // a MIDI picker row (stock ids 0x84.. = the MIDI step-lock ids) -> its message on the track's channel.
@@ -302,7 +461,7 @@ private:
     static bool midiRowWire (AppContext& app, int t, int target, int v, int& x)
     {
         const int j = stripSlot (target);
-        if (j < 0) return false;                                       // MIDI NOTE VELOCITY / LENGTH: next notes (not built)
+        if (j < 0) return false;                                       // (MIDI NOTE VELOCITY / LENGTH: user())
         const auto td = tracksTrack (app, t);
         const int page = mod::midiSlotPage (j), k = mod::midiSlotParam (j);          // [midicc34] 4 pages
         const auto b = MidiHub::binding (td, page, k);
@@ -343,11 +502,11 @@ private:
         if (j < 0) return false;
         return (int) miditrack::cc (tracksTrack (app, t), mod::midiSlotPage (j)).getProperty (miditrack::activeProp (mod::midiSlotPage (j), mod::midiSlotParam (j)), 0) != 0;
     }
-    void recSkip (AppContext& app, const char* what)
+    void recSkip (AppContext& app, const char* what, bool cc = true)
     {
-        if (recSkipLogged || app.seq == nullptr || ! app.seq->motionRecording()) return;
+        if (recSkipLogged || app.seq == nullptr || ! app.seq->motionRecording (juce::jmax (0, recT))) return;
         recSkipLogged = true;
-        logLine (juce::String ("strip: ") + what + " is not ACTIVE on the CC page: not recorded");
+        logLine (juce::String ("strip: ") + what + (cc ? " is not ACTIVE on the CC page: not recorded" : " cannot be recorded (no motion lane)"));
     }
     void recAdd (int dest, float v, bool addPitch, bool ret = true)
     {
@@ -364,7 +523,7 @@ private:
         if (recN == 0 || recT < 0 || app.seq == nullptr || ! app.seq->motionArmed()) return;
         if (! force && (++recPolls & 7) != 0) return;
         recPolls = 0;
-        const bool rec_ = app.seq->motionRecording();
+        const bool rec_ = app.seq->motionRecording (juce::jmax (0, recT));
         if (! rec_ && ! isMidi (app, recT)) return;                    // REC off, SAMPLE / THRU: the strip sums / overrides
         for (int i = 0; i < recN; ++i) app.seq->motionTouch (recT, rec[i].dest, recValue (app, rec[i]));   // REC off + MIDI: take-over
     }
@@ -372,7 +531,7 @@ private:
     // sends nothing on release, the synth keeps the last value)
     void recReturn (AppContext& app)
     {
-        if (recN == 0 || recT < 0 || app.seq == nullptr || ! app.seq->motionRecording()) return;
+        if (recN == 0 || recT < 0 || app.seq == nullptr || ! app.seq->motionRecording (juce::jmax (0, recT))) return;
         for (int i = 0; i < recN; ++i)
         {
             if (! rec[i].ret) continue;

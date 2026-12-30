@@ -1,8 +1,11 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // [pretest] The JUCE-free parts of the pre-hardware-test work (Mac test: tools/pretest_diag_test.cpp):
 // - unitdata: read-only fallback to the unit's own calibration / settings files in a boot-menu session,
 // - the crash report's /proc/self/maps filter (async-signal-safe: no allocation, the caller's buffers),
 // - SoC temperature parsing, the SHIFT + BACK quit hold, the start-up waits (stick in at power-on).
 #pragma once
+#include "../../src/plat/plat_storage.h"        // [plat] the data / internal / stick paths
 #include <cerrno>
 #include <cstdio>
 #include <cstdlib>
@@ -59,7 +62,7 @@ inline std::string resolve (const std::string& dataDir, const std::string& unitR
             const std::string c = copyDir + "/" + name;
             if (readable (c)) { if (src) *src = UnitCopy; return c; }
         }
-        const std::string u = unitRoot + "/root/data/" + name;
+        const std::string u = unitRoot + PLAT_DATA_DIR "/" + name;
         if (readable (u)) { if (src) *src = Unit; return u; }
     }
     if (src) *src = Missing;
@@ -131,15 +134,15 @@ inline int copyChild (const char* dst, char* msg, size_t cap)
     { cat (msg, cap, "make-rprivate errno "); catNum (msg, cap, errno); return 0; }        // never detach then
     struct statfs st {};
     int detached = 0;
-    while (::statfs ("/root/data", &st) == 0 && (long) st.f_type != kUbifs && detached < 4)
+    while (::statfs (PLAT_DATA_DIR, &st) == 0 && (long) st.f_type != kUbifs && detached < 4)
     {
-        if (::umount2 ("/root/data", MNT_DETACH) != 0) { cat (msg, cap, "detach errno "); catNum (msg, cap, errno); return 0; }
+        if (::umount2 (PLAT_DATA_DIR, MNT_DETACH) != 0) { cat (msg, cap, "detach errno "); catNum (msg, cap, errno); return 0; }
         ++detached;
     }
-    if (::statfs ("/root/data", &st) != 0 || (long) st.f_type != kUbifs) { cat (msg, cap, "no UBIFS under /root/data"); return 0; }
-    const bool ro = ::mount ("none", "/root/data", nullptr, MS_BIND | MS_REMOUNT | MS_RDONLY, nullptr) == 0;
+    if (::statfs (PLAT_DATA_DIR, &st) != 0 || (long) st.f_type != kUbifs) { cat (msg, cap, "no UBIFS under " PLAT_DATA_DIR); return 0; }
+    const bool ro = ::mount ("none", PLAT_DATA_DIR, nullptr, MS_BIND | MS_REMOUNT | MS_RDONLY, nullptr) == 0;
     const int e = errno;
-    const int got = copyFiles ("/root/data", dst);
+    const int got = copyFiles (PLAT_DATA_DIR, dst);
     cat (msg, cap, "ubi7:data seen under ");
     catNum (msg, cap, detached);
     cat (msg + std::strlen (msg), cap - std::strlen (msg), " mount(s) in a private namespace, ", ro ? "read-only view" : "remount ro errno ");
@@ -206,14 +209,24 @@ inline bool recopyIfNeeded()
 // the app's paths: /root/data, the NAND copy (made on the first call of a boot-menu session), unit root /proc/1/root
 inline std::string path (const char* name, Source* src = nullptr)
 {
+#if SP16_PLAT_MAINLINE
+    // [ember16-612] 6.12 has no NAND view: the data folder's own file wins, else the copy stock EMBER16 keeps in
+    // <data>/unitdata (juce/app/UnitMirror.h), else missing (defaults)
+    return resolve (PLAT_DATA_DIR, "/nonexistent-unit-root", name, true, src, PLAT_DATA_DIR "/unitdata");
+#else
     const bool s = session();
     if (s) copyUnitData();
-    return resolve ("/root/data", "/proc/1/root", name, s, src, kCopyDir);
+    return resolve (PLAT_DATA_DIR, "/proc/1/root", name, s, src, kCopyDir);
+#endif
 }
 inline const char* sourceName (Source s)
 {
-    return s == Local ? "stick folder" : s == Unit ? "unit (read only, /proc/1/root/root/data)"
+    return s == Local ? "stick folder" : s == Unit ? "unit (read only, /proc/1/root" PLAT_DATA_DIR ")"
+#if SP16_PLAT_MAINLINE
+         : s == UnitCopy ? "unit NAND (the copy stock EMBER16 keeps in " PLAT_DATA_DIR "/unitdata)" : "none";
+#else
          : s == UnitCopy ? "unit NAND (read-only copy of ubi7:data)" : "none";
+#endif
 }
 // one log line: what the copy did, and which files it brought ("" outside a boot-menu session)
 inline std::string copySummary()

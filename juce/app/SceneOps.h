@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // [scenes] SCENE MANAGER project-tree edits and stock's SCENE FILE (.scn). UI thread (the tree's thread).
 //
 // What each edit touches = stock 1.60's own saves (emulator 2026-11-26, Demo 01 edited in SCENE MANAGER, SAVE AS, the

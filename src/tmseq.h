@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+/* Copyright (C) 2026 the EMBER16 authors */
 /* TRACK MENU > SEQUENCE (the shared TRACK MENU frame with the SEQUENCE box focused, dock "SEQUENCE": OFFSET, RETRIGGER CNT,
  * RETRIGGER SPD, SHIFT, SHIFT AREA) and the BPM/QUANTIZE popup (L_250_2 over HOME). Shared C walkers. */
 #ifndef TMSEQ_H
@@ -96,10 +98,13 @@ typedef struct {
     int pressed;                  /* button held (gen_hit ids), 0 none */
     unsigned char own[GEN_MAXN];  /* MASK / ADD: the track's own steps in the cycle (outlines) */
     int quiet;                    /* a popup is open: the panel's text and buttons are not drawn */
+    int sq_on, sq_open;           /* [eucsq] the euclidean squeeze plays / its settings are on the knobs and boxes */
+    unsigned char sq[GEN_MAXN];   /* [eucsq] the level (0..100) a hit on that step takes, in the cycle playing now */
 } gen_model_t;
 void gen_walk(gen_model_t *m, emit_fn emit, void *ectx);
 void gen_walk_rings(gen_model_t *m, emit_fn emit, void *ectx);   /* the ring area only (animation repaints) */
-/* touch: 1 EUCLID, 2 RHYTHM, 3 rhythm picker, 4 REPLACE, 5 ADD, 6 MASK, 7 LIVE, 8 WRITE STEPS, 10 back icon,
+/* touch: 1 EUCLID, 2 RHYTHM, 3 rhythm picker, 4 REPLACE, 5 ADD, 6 MASK, 7 LIVE, 8 WRITE STEPS, 9 SQUEEZE, 10 back icon,
+ * 11 the squeeze's TO box (sq_open),
  * 20 + i = ring i, 0 none */
 int gen_hit(const gen_model_t *m, int x, int y);
 int gen_boxes(const gen_model_t *m, int box[][5], int max);     /* selector walk: back icon, then the buttons */

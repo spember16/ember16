@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+/* Copyright (C) 2026 the EMBER16 authors */
 /*
  * knobs, every frame, also with no movement). Our own code; the rule:
  *  - idle: the first detent passes through as it is and starts a burst;

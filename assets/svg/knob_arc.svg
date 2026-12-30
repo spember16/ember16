@@ -1,0 +1,4 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="67" height="66" viewBox="0 0 67 66">
+  <!-- centre 33.5,32.5 (= knob centre, half-pixel so the 3 px ring has whole-pixel edges on all four sides) -->
+  <circle cx="33.5" cy="32.5" r="28" fill="none" stroke="{{arc}}" stroke-width="3"/>
+</svg>

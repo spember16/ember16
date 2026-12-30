@@ -1,7 +1,10 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // [system] The pure rules behind System.h (no JUCE, Mac-testable: tools/system_test.cpp): stock's backlight table,
 // the screen saver / auto standby timers and the POWER button edge.
 #pragma once
 #include <cmath>
+#include <cstdio>
 
 namespace sys
 {
@@ -68,6 +71,26 @@ struct HoldButton
         if (since < 0.0) since = now;
         if (! fired && now - since >= holdSec) { fired = true; return true; }
         return false;
+    }
+};
+
+// [usblamp] the USB indicator as the SP-16's manual has it (p. 6, 7): lit with a drive in, flashing while the unit talks to it, and while USB STOP is
+// held until it can be pulled (then off). traffic = the drive's own count of finished reads + writes (-1 = not known). user 2026-12-30
+struct UsbLamp
+{
+    double busyFrom = -1.0, busyUntil = -1.0; long long seen = -1;
+    int feed (double now, bool mounted, bool stopped, bool holding, long long traffic)
+    {
+        if (! mounted || stopped) { seen = -1; busyUntil = -1.0; return 0; }
+        if (traffic >= 0) { if (seen >= 0 && traffic != seen) { if (now >= busyUntil) busyFrom = now; busyUntil = now + 0.5; } seen = traffic; }
+        if (holding) return (long long) (now / 0.12) % 2 == 0 ? 1 : 0;
+        if (now < busyUntil) return (long long) ((now - busyFrom) / 0.25) % 2 == 0 ? 0 : 1;      // dark first: a short write shows too
+        return 1;
+    }
+    // "reads .. writes .." of /sys/class/block/<partition>/stat -> finished transfers, -1 = no such file
+    static long long count (const char* stat)
+    {
+        unsigned long long v[5] {}; return stat != nullptr && std::sscanf (stat, "%llu %llu %llu %llu %llu", v, v + 1, v + 2, v + 3, v + 4) == 5 ? (long long) (v[0] + v[4]) : -1;
     }
 };
 

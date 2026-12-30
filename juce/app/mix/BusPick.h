@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // [busfx] MIXER > MASTER/SEND FX: every effect the bus can run (user 2026-11-27, OPTIMIZATION_NOTES item 9: "fx
 // setting in mixer should also have all the fx in track available").
 //   - picker page 1 = stock's 11 bus tiles exactly as stock (NONE + mix::busTypes(), stock's bank order);
@@ -34,9 +36,9 @@ inline bool inBank (const fx::TypeInfo* t)
 
 inline const std::vector<BusChoice>& busChoices()
 {
-    static const std::vector<BusChoice> v = []
+    static std::vector<BusChoice> v = []
     {
-        std::vector<BusChoice> l;
+        std::vector<BusChoice> l; l.reserve (fx::kMaxDefs + fx::kMaxLoaded);
         l.push_back ({ "Off", -1, nullptr, "NONE" });
         for (int i = 0; i < kBusTypes; ++i)
             l.push_back ({ busTypes()[i].type->treeName, i, busTypes()[i].type,
@@ -44,7 +46,7 @@ inline const std::vector<BusChoice>& busChoices()
         for (const char* tn : fx::insertPickerOrder())
         {
             const auto* t = fx::find (tn, fx::Kind::Insert);
-            if (t == nullptr || inBank (t)) continue;
+            if (t == nullptr || inBank (t) || fx::loaded().byTree (tn) != nullptr) continue;   // [airwindows] loaded: below
             const auto* ex = fx::extra (tn);
             // page 1 already has a DELAY and a REVERB (stock's send classes): the insert twins say what they are
             const char* cap = ! std::strcmp (tn, "FxType_InsertDelay") ? "TRACK DELAY"
@@ -54,6 +56,8 @@ inline const std::vector<BusChoice>& busChoices()
         }
         return l;
     }();
+    static int have = 0;                                          // [airwindows] effects loaded since (UI thread)
+    for (; have < fx::loaded().n; ++have) { const auto* t = fx::loaded().order[have]->type; v.push_back ({ t->treeName, -1, t, t->displayName }); }
     return v;
 }
 constexpr int kBusPage1 = 1 + kBusTypes;                 // NONE + the bank

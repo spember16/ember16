@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // [fxapps] CHANNEL EQ (ours, one-file effect, uid 1): a console channel strip EQ.
 //   knobs 1-6:  LO CUT (OFF, 20..600 Hz, 12 dB/oct) | LOW GAIN (shelf, +-15 dB) | MID FREQ (100 Hz..10 kHz) |
 //               MID GAIN (bell, +-15 dB) | HI GAIN (shelf, +-15 dB) | OUTPUT GAIN (+-15 dB)
@@ -10,7 +12,6 @@
 #include <cstdio>
 #include "../FxDef.h"
 #include "../FxDsp.h"
-#include "../IconShapes.h"
 #include "../Response.h"     // [fxvis]
 
 namespace fx { namespace ours { namespace chanEq {
@@ -106,7 +107,7 @@ private:
     bool idleTail()
     {
         float m = 0;
-        for (auto& b : band) if (b.on) m = std::fmax (m, b.stateMax());
+        for (auto& b : band) if (b.on) m = dsp::maxf (m, b.stateMax());
         if (m > 1.0e-9f) return false;
         for (auto& b : band) b.clear();
         bool moved = false;                                              // nothing sounds: settle the glides now
@@ -133,23 +134,6 @@ inline void format (char* o, int k, int val, const int*, double)
         case MidQ:   std::snprintf (o, 16, "%.2f", midQ (val)); break;
         default:     std::snprintf (o, 16, "%+.1fdB", val * 0.1); if (val == 0) std::snprintf (o, 16, "0.0dB"); break;
     }
-}
-
-// icon [uipolish]: the filled response of a channel strip (low cut, mid bump, high shelf) cut into its three bands
-// (dark gaps), inside stock's 42 x 37 icon box
-inline int icon (float x, float y)
-{
-    using namespace fx::icon;
-    auto top = [] (float a)
-    {
-        const float lc = a < 17.0f ? (17.0f - a) * 1.9f : 0.0f;          // low cut slope
-        const float bump = 17.0f * std::exp (-(a - 28.5f) * (a - 28.5f) / 36.0f);
-        const float shelf = 9.0f / (1.0f + std::exp (-(a - 42.0f) * 0.7f));
-        return std::fmax (kBoxY0 + 1.0f, 29.0f + lc - bump - shelf);
-    };
-    if (! under (x, y, 8.0f, 49.0f, 45.0f, top)) return 0;
-    if ((x > 20.5f && x < 22.5f) || (x > 34.5f && x < 36.5f)) return 2; // band edges
-    return 1;
 }
 
 // [fxvis] FX page picture: the settled response of the five stages + OUTPUT GAIN, designed as Unit::design does
@@ -191,10 +175,9 @@ inline const Def& def()
         Def x;
         x.type = &type();
         x.uid = 1;                                      // NEVER change: LFO ids 400..435 (fx/FxDef.h)
-        x.abbr = "CEq";
-        const char* pa[kParams] = { "LCt", "Lo", "MFq", "Mid", "Hi", "Out", "HCt", "LFq", "MQ", "HFq" };
+        x.abbr = "CEQ";
+        const char* pa[kParams] = { "LCT", "LO", "MFQ", "MID", "HI", "OUT", "HCT", "LFQ", "MQ", "HFQ" };
         for (int k = 0; k < kParams; ++k) x.pabbr[k] = pa[k];
-        x.icon = icon;
         x.format = format;
         x.response = response;                          // [fxvis]
         return x;

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // [fxanim] Driver of the TRACK MENU's animated FX icons + live LFO trace (our 1.63 line's gfxd layer, the user's
 // "animated per-effect FX icons driven by the effect's settings"; drawing: src/fxanim.c). UI thread only; ticked by the
 // Shell every 5 ms. Rules (1.63, the user's choices of 2026-11-22):
@@ -5,7 +7,7 @@
 //   * freeze (keep the last frame, the clock stops) while the audio load >= 70 % (the header CPU meter's value);
 //   * at most 20 frames a second; each frame repaints only the 22x22 icon boxes and the LFO thumbnail box;
 //   * zero cost when no TRACK MENU page shows the block (a page-title test + one counter compare per tick) and with
-//     UTILITY > DISPLAY > ANIMATED FX ICONS = OFF; a bypassed slot keeps its still, dimmed icon.
+//     UTILITY > SCREEN > ANIMATED FX ICONS = OFF; a bypassed slot keeps its still, dimmed icon.
 // Inputs per frame, no ValueTree: the committed type and the values the audio thread last sent to each slot
 // (fx::Host::sent: knob + step lock + LFO / ENV / aftertouch), the slot's live LFO phase (TREMOLO / AUTO PAN), its
 // gain reduction (COMPRESSOR / LIMITER, own accumulator), DUCKER triggers, the selected track's peak level
@@ -48,7 +50,7 @@ public:
         if (! seen) { if (active) stop (app, nullptr, false); mixClear (app, nullptr); return; }
         const double now = app.nowSec();
         const int t = app.model.selected & 15;
-        if (t != track) { track = t; for (auto& l : live) l = {}; nLfo = 0; if (active) app.engine.watchLfo (t); mixClear (app, repaint); }
+        if (t != track) { track = t; for (auto& l : live) l = {}; nLfo = 0; if (active) app.engine.watchLfo (t, Engine::kLfoOwnerTile); mixClear (app, repaint); }
         if (active && lfoOn) sampleLfo (app, now);
         if (now - lastFrame < 1.0 / hz) return;
         const float dt = (float) juce::jmin (0.1, now - lastFrame);
@@ -62,7 +64,7 @@ public:
         if (level > 1.0e-4f) lastSound = now;
         const bool playing = app.engine.isPlaying() || now - lastSound < 0.5;
         if (! playing) { if (active) stop (app, repaint, true); return; }
-        if (! active) { active = true; app.engine.watchLfo (t); lfoOn = false; nLfo = 0; }
+        if (! active) { active = true; app.engine.watchLfo (t, Engine::kLfoOwnerTile); lfoOn = false; nLfo = 0; }
         if (missed > 4) { seen = false; stop (app, nullptr, false); mixClear (app, nullptr); return; }  // our repaints drew no block: not shown
         ++missed;
         clock += dt;
@@ -100,7 +102,7 @@ private:
         const int k0 = trackmenu_mixer_meter_key (&m);
         auto* ml = app.engine.midiLinkNow();
         auto& mt = midimix::meters()[t & 15];
-        mt.step (ml != nullptr ? ml->out.meterWord (t) : 0u, now, app.engine.isPlaying());
+        mt.step (ml == nullptr ? 0u : ml->tracks[t & 15].routed() ? app.engine.partMeterWord (t) : ml->out.meterWord (t), now, app.engine.isPlaying());   // [multitrack] a part: the engine's
         m.mix_midi = 1; m.mix_vel = mt.level; m.mix_held = mt.held; m.mix_stuck = mt.stuck ? 1 : 0;
         m.mix_meter[0] = m.mix_meter[1] = m.mix_peak[0] = m.mix_peak[1] = 0.0f;
         if (trackmenu_mixer_meter_key (&m) != k0 && repaint) { repaint (meterRect()); ++meterFrames; }
@@ -126,7 +128,7 @@ private:
     void stop (AppContext& app, const std::function<void (juce::Rectangle<int>)>& repaint, bool shown)
     {
         active = false; lfoOn = false;
-        app.engine.watchLfo (-1);
+        app.engine.releaseLfo (Engine::kLfoOwnerTile);                 // [lfoanim] only the tile's own watch (the LFO page may hold it)
         for (int s = 0; s < TM_MAX_FX; ++s)
             if (app.tm.fx_pic[s] != nullptr) { app.tm.fx_pic[s] = nullptr; if (shown && repaint) repaint (iconRect (s)); }
         if (app.tm.lfo_trace != nullptr) { app.tm.lfo_trace = nullptr; if (shown && repaint) repaint (lfoRect()); }
@@ -173,14 +175,13 @@ private:
             if (trackmenu_fx_tiles())                                    // [fxtiles] the tall tiles: 57 px frames
             {                                                            // (6x the pixels: every other frame, ~10 fps)
                 if ((tileFrame & 1) != 0 && m.fx_pic[s] != nullptr) continue;
-                const image_t* rest57 = m.fx_src[s] != nullptr || m.fx_fn[s] != nullptr || S.kind == FXA_TAPE
+                const image_t* rest57 = m.fx_src[s] != nullptr || m.fx_fn[s] != nullptr
                                         ? fxanim_rest57 (m.fx_src[s], m.fx_fn[s], S.kind) : fxanim_stock_pic (m.fx_type[s]);
                 m.fx_pic[s] = fxanim_prepare_big (s, rest57, &S);
                 repaint (iconRect (s));
                 continue;
             }
-            const image_t* rest = S.kind == FXA_TAPE ? nullptr
-                                : m.fx_src[s] != nullptr || m.fx_fn[s] != nullptr ? fxanim_rest (m.fx_src[s], m.fx_fn[s], FXA_STILL)
+            const image_t* rest = m.fx_src[s] != nullptr || m.fx_fn[s] != nullptr ? fxanim_rest (m.fx_src[s], m.fx_fn[s], FXA_STILL)
                                 : fxanim_rest (fxanim_stock_pic (m.fx_type[s]), nullptr, FXA_STILL);
             m.fx_pic[s] = fxanim_prepare (s, rest, &S);                 // drawn by the walker inside paint (GPU sink)
             repaint (iconRect (s));

@@ -1,0 +1,4 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="40" height="32" viewBox="0 0 40 32">
+  <!-- [assetsmerge] the space mark sits under the key's SPACE word (layout 130: word box y 3-27 of this picture, baseline ~22; the mark starts 3 px under it) -->
+  <path d="M9 25 V29 H31 V25" fill="none" stroke="{{fg}}" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

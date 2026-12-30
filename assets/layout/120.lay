@@ -1,0 +1,17 @@
+# EMBER16 layout 120: the six-knob dock along the bottom
+f_1_p0501_parameterbase_1   0 13 800 76
+f_1_p0501_parameterbase_2   0 13 800 76
+f_1_p0502_headt1            0  0 156 13
+# one knob column per encoder
+ref_1_L_121   11 14 87 75
+ref_2_L_121  150 14 87 75
+ref_3_L_121  288 14 87 75
+ref_4_L_121  426 14 87 75
+ref_5_L_121  564 14 87 75
+ref_6_L_121  702 14 87 75
+# separators between columns
+ds_1_c004    100 49 48 1
+ds_2_c004    239 49 47 1
+ds_3_c004    377 49 47 1
+ds_4_c004    515 49 47 1
+ds_5_c004    653 49 47 1

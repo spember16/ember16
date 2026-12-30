@@ -1,0 +1,41 @@
+DREAMS for EMBER16 (Engines/dreams, engine org.ember16.dreams): GPL-3.0-only.
+
+This folder is a separate program loaded by EMBER16 at run time (Engines/dreams/dreams.e16). It is a derivative of
+Mutable Dreams 2.5 by Kid Bunka (https://github.com/kidbee85-beep/mutable-dreams, tag v2.5, commit 473862a), through
+its CLAP port's tree (mutable-dreams-clap 2.5.0-ember16.4, with its CPU work: md_svf_bank.h and the NEON room /
+grains / voice mixer under MD_EMBER16_OPT). The combined work is licensed under the GNU General Public License,
+version 3 only: COPYING (full text, shipped with the engine; also upstream/LICENSE-GPL-3.0.txt), upstream/LICENSING-GPL.txt (Mutable Dreams' licensing note).
+
+Parts and their own licences (all kept; each file's header says which):
+- Mutable Dreams' engine (upstream/app/dsp): "MIT OR GPL-3.0-only" per file, used here under GPL-3.0-only;
+  factory Biomes / Tones (preset_bank.inc): MIT; Grids drum map (grids.inc, grids_map.h): Emilie Gillet,
+  GPL-3.0-or-later, used under GPL-3.0. Mutable Dreams' MIT text: upstream/LICENSE-MIT.txt.
+- Plaits, Rings, Elements, stmlib (upstream/app/third_party): Copyright 2012-2021 Emilie Gillet, Mutable Instruments,
+  MIT. The MIT notice:
+
+    Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated
+    documentation files (the "Software"), to deal in the Software without restriction, including without limitation
+    the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to
+    permit persons to whom the Software is furnished to do so, subject to the following conditions:
+    The above copyright notice and this permission notice shall be included in all copies or substantial portions of
+    the Software.
+    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO
+    THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+    AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
+    TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+    SOFTWARE.
+
+- The EMBER16 port (dreams_e16.cc, dreams_e16_members.inc, dreams_cost.inc, tools/, build.sh, gen/ made by tools/):
+  Copyright (C) 2026 the EMBER16 authors, GPL-3.0-only. It compiles against EMBER16's engine interface
+  (juce/app/engines/e16_engine.h, MIT) and lib/dsp (MIT).
+- The six-window screen (screen/, dreams-screen): the CLAP port's scene engine and screen (upstream/screen/md_scene.c,
+  md_scene_table.inc, md_windows.inc: GPL-3.0-only, the CLAP port's; screen/dreams_screen.cc is md_windows.inc made per
+  instrument). Its type: fm1-base's small canvas renderer (upstream/screen/gfx.c, Copyright 2026 Charles Vestal, Leo
+  Kuroshita / Huegelton Instruments, MPL-2.0: upstream/screen/LICENSE-MPL-2.0-fm1-base.txt, CREDITS-fm1-base.md; unchanged,
+  distributed in this larger work under GPL-3.0 as MPL-2.0 section 3.3 allows) and Mutable Dreams' fonts rendered from
+  Barlow Semi Condensed (The Barlow Project Authors) and Nunito (The Nunito Project Authors), SIL Open Font License 1.1
+  (upstream/screen/Barlow-OFL.txt, Nunito-OFL.txt; upstream/screen/felucca_font.h).
+- Other notices of the CLAP port's tree: upstream/NOTICE-mutable-dreams-clap.md.
+
+Changes (GPL-3.0 section 5a): upstream/PATCHES.md. "Mutable Instruments", "Plaits", "Rings", "Elements", "M-VAVE",
+"FM-1" are names of their owners; this port is not made or endorsed by them nor by Mutable Dreams' author.

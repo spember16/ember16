@@ -1,0 +1,4 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="40" height="15" viewBox="0 0 40 15">
+  <path fill="none" d="M8 7.5 H29" stroke="{{fg}}" stroke-width="2" stroke-linecap="round"/>
+  <path d="M26 3.5 L32 7.5 L26 11.5 Z" fill="{{fg}}"/>
+</svg>

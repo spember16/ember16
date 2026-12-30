@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // [project] TRACK MENU > BROWSE: stock's sample browser for the selected track (src/browse.c draws it).
 // FOLDER tree: Samples [INTERNAL] (/mnt/emmc/PIONEER DJ SAMPLER/Samples) and Samples [USB] (the stick's), folders and
 // *.wav / *.aif / *.aiff (stock's filter) + FLAC / MP3 (ours). Big encoder turns the cursor; press on a folder opens /
@@ -7,8 +9,9 @@
 //    ModelInterface::setBrowseSimplePlayerMonitor / Volume);
 //  - ASSIGNED SAMPLE / UNLOAD never greyed (emulator: also with an empty track).
 // Ours on top (FILE MANAGEMENT): SHIFT + big-encoder press on a file or folder = RENAME / DELETE / INFO (delete = to
-// the hidden trash, restorable in UTILITY > APPS > FILES; used samples: the projects are shown and asked, option C).
+// the hidden trash, restorable in UTILITY > SYSTEM > APPS > FILES; used samples: the projects are shown and asked, option C).
 #pragma once
+#include "PushListKit.h"           // [push2flow] the Push list browser
 #include "../Page.h"
 #include "../Log.h"
 #include "../FileOps.h"
@@ -21,7 +24,7 @@ extern "C" {
 #include "../../../src/utility.h"   // [files] the small list popups (FILTER TYPE / SETTING / file actions)
 }
 
-class BrowsePage final : public Page, private juce::Thread
+class BrowsePage : public Page, private juce::Thread
 {
 public:
     bool popupOpen() const override { return pop.kind != POP_NONE || lp != LP::None; }  // [uitweaks] a popup: no header BPM box (Shell); [uipolish] + the list popups
@@ -87,6 +90,41 @@ public:
         });
     }
 
+    // [push2flow] the Push list browser: the file list (pick = the big-knob push: a folder opens / closes, a sample is
+    // assigned; BACK = the TRACK MENU), FILTER TYPE and the file actions (SETTING edits values: not a list here)
+    bool pushList (PushList& l) override
+    {
+        if (pop.kind != POP_NONE || lp == LP::Setting) return false;
+        if (lp == LP::Filter) { l.title = "FILTER TYPE"; l.n = lpN; l.cursor = lpCursor; return true; }
+        if (lp == LP::Actions) { l.title = "FILE"; l.n = lpN; l.cursor = lpCursor; return true; }
+        if (app.held ("shift")) return false;                // SHIFT + selector (folder jump / FILE actions): the panel's own
+        l.title = "BROWSE"; l.n = model.n; l.cursor = model.cursor;
+        return true;
+    }
+    void pushListRow (int i, char* out, int n, bool& ok) override
+    {
+        static const char* filt[] = { "FOLDER", "TEXT" };
+        static const char* acts[] = { "RENAME", "DELETE", "INFO", "OPEN IN CHOP" };
+        ok = false; if (n > 0) out[0] = 0;
+        if (lp != LP::None) { if (i >= 0 && i < lpN) { std::snprintf (out, (size_t) n, "%s", lp == LP::Filter ? filt[i & 1] : acts[i & 3]); ok = true; } return; }
+        if (i < 0 || i >= model.n) return;
+        if (model.filter) { if (i < (int) results.size()) std::snprintf (out, (size_t) n, "%s", results[(size_t) i].getFileName().toRawUTF8()); }
+        else if (i < (int) nodes.size())
+        {
+            const auto& nd = nodes[(size_t) i];
+            std::snprintf (out, (size_t) n, "%s%s", nd.dir ? (nd.open ? "- " : "+ ") : "", nd.name.toRawUTF8());
+        }
+        ok = true;
+    }
+    void pushListMove (int i) override
+    {
+        if (lp != LP::None) { lpCursor = juce::jlimit (0, juce::jmax (0, lpN - 1), i); repaintAll(); return; }
+        if (model.n <= 0) return;
+        model.cursor = juce::jlimit (0, model.n - 1, i);
+        moved();
+    }
+    void pushListChoose() override { if (lp != LP::None) listPick(); else activate(); }   // never SHIFT's file actions
+    void pushListCancel() override { if (lp != LP::None) closeList(); else app.go (PageId::TrackMenu); }
     bool button (const char* n, bool down) override
     {
         if (kbd_shift (&pop, n, down)) repaint ({ 0, 312, SCREEN_W, 168 });   // [ui] stock: capitals while SHIFT is held
@@ -177,6 +215,14 @@ public:
 
     void tick() override                                                   // [files] background file jobs
     {
+        if (app.model.selected != model.track)                             // [bugfix] TRACK + pad on BROWSE: follow it (assign /
+        {                                                                  // UNLOAD acted on the track BROWSE was opened on)
+            model.track = app.model.selected;
+            model.track_color = app.model.track[model.track].color;
+            stopPreview();
+            lastPreviewRow = -1;
+            repaintAll();
+        }
         if (const int g = dircount::shared().gen(); g != countGen) { countGen = g; repaint ({ 146, BR_Y0, 636, BR_VISIBLE * BR_ROW_H }); }   // [chop]
         if (job == nullptr) return;
         if (pop.kind == POP_PROGRESS && pop.progress != job->percent()) { pop.progress = job->percent(); repaintAll(); }
@@ -186,7 +232,7 @@ public:
         if (then) then (*j);
     }
 
-private:
+protected:                                                                  // [library] LibraryPage builds on it
     struct Node { juce::File file; juce::String name; int depth = 0; bool dir = false, open = false; };
     browse_model_t model;
     std::vector<Node> roots, nodes;                                        // nodes = the visible rows, in order
@@ -280,7 +326,7 @@ private:
             if ((model.filter ? results[(size_t) i] : nodes[(size_t) i].file) == af) { model.assigned = i; break; }
     }
 
-    void rebuild()
+    virtual void rebuild()
     {
         model.n = model.filter ? (int) results.size() : (int) nodes.size();
         model.flat = model.filter;
@@ -330,7 +376,7 @@ private:
         moved();
     }
 
-    juce::File cursorFile() const
+    virtual juce::File cursorFile() const
     {
         if (model.cursor < 0 || model.cursor >= model.n) return {};
         return model.filter ? results[(size_t) model.cursor] : nodes[(size_t) model.cursor].file;
@@ -340,7 +386,11 @@ private:
     {
         if (model.cursor >= model.n) return;
         if (model.filter == 0 && nodes[(size_t) model.cursor].dir) { toggle (model.cursor); return; }
-        const auto file = cursorFile();
+        assignFile (cursorFile());
+    }
+    virtual void assigned (const juce::File&) {}                             // [library] it is on the track now
+    void assignFile (const juce::File& file)
+    {
         if (app.projects == nullptr || app.project == nullptr) { logLine ("browse: no project to assign to"); return; }
         if (const double secs = app.projects->sampleLength (file); prj::overSampleLimit (secs))     // [pads] SAMPLE LIMIT
         {
@@ -350,9 +400,10 @@ private:
             return;
         }
         logLine ("browse: assign " + file.getFullPathName() + " to track " + juce::String (model.track + 1));
-        app.projects->assign (model.track, file, [this] (bool ok, const juce::String& msg)
+        app.projects->assign (model.track, file, [this, file] (bool ok, const juce::String& msg)
         {
             if (! ok) logLine ("browse: assign failed: " + msg);
+            else assigned (file);
             rebuild();
         });
     }
@@ -431,6 +482,7 @@ private:
 
     // ---------------------------------------------------------------- list popups (FILTER TYPE, SETTING, file)
     enum class LP { None, Filter, Setting, Actions } lp = LP::None;
+    int settingRows = 2;                                                    // [library] + OPENS ON
     int lpCursor = 0, lpN = 0, lpEditing = 0;
     int countGen = -1;                                                       // [chop] dircount generation shown
     juce::String lpVals[3];
@@ -438,7 +490,7 @@ private:
     void openList (LP which)
     {
         lp = which; lpEditing = 0;
-        lpN = which == LP::Actions ? (canChop() ? 4 : 3) : 2;                // [chop] + OPEN IN CHOP on a sample
+        lpN = which == LP::Actions ? (canChop() ? 4 : 3) : which == LP::Setting ? settingRows : 2;                // [chop] + OPEN IN CHOP on a sample
         lpCursor = which == LP::Filter ? model.filter : 0;
         repaintAll();
     }
@@ -452,6 +504,7 @@ private:
         if (lp == LP::Setting && lpEditing)
         {
             if (lpCursor == 0) monitor = juce::jlimit (0, 1, monitor + (d > 0 ? 1 : -1));
+            else if (lpCursor == 2) app.settings.libraryOpen = d > 0 ? 1 : 0;   // [library]
             else volume = juce::jlimit (0, 127, volume + d);
             app.engine.setPreviewPhones (monitor == 1);
             settingChanged = true;                                          // [filesroot] saved when the list closes
@@ -483,13 +536,13 @@ private:
     void listPopupWalk (emit_fn e, void* c)
     {
         static const char* filt[] = { "FOLDER", "TEXT" };                 // stock (emulator)
-        static const char* sett[] = { "PREVIEW MONITOR", "PREVIEW VOLUME" };   // stock (emulator)
+        static const char* sett[] = { "PREVIEW MONITOR", "PREVIEW VOLUME", "OPENS ON" };   // stock (emulator)
         static const char* acts[] = { "RENAME", "DELETE", "INFO", "OPEN IN CHOP" };   // [chop]
         const char* vals[4] = { "", "", "", "" };
         if (lp == LP::Setting)
         {
             lpVals[0] = monitor ? "Headphones" : "Master + Headphones"; lpVals[1] = juce::String (volume);
-            vals[0] = lpVals[0].toRawUTF8(); vals[1] = lpVals[1].toRawUTF8();
+            vals[0] = lpVals[0].toRawUTF8(); vals[1] = lpVals[1].toRawUTF8(); vals[2] = app.settings.libraryOpen ? "SOUNDS" : "FOLDERS";   // [library]
         }
         utility_popup_walk (lp == LP::Filter ? "FILTER TYPE" : lp == LP::Setting ? "SETTING" : "FILE",
                             lp == LP::Filter ? filt : lp == LP::Setting ? sett : acts, vals, lpN, lpCursor, lpEditing, e, c);
@@ -568,7 +621,7 @@ private:
         rebuild();
     }
 
-    // [chop] UTILITY > APPS > CHOP on the file under the cursor; BACK there returns to BROWSE (deferred: leaving this page)
+    // [chop] UTILITY > SYSTEM > APPS > CHOP on the file under the cursor; BACK there returns to BROWSE (deferred: leaving this page)
     bool canChop() const
     {
         const auto f = cursorFile();
@@ -653,7 +706,7 @@ private:
     {
         const auto name = target.getFileName();
         const bool files = feat::on (feat::Files);                           // [package] FILES hidden: no restore hint
-        if (users.isEmpty()) confirm (Pend::Delete, "DELETE", files ? juce::StringArray (name, "Delete? It goes to the trash", "(UTILITY > APPS > FILES).")
+        if (users.isEmpty()) confirm (Pend::Delete, "DELETE", files ? juce::StringArray (name, "Delete? It goes to the trash", "(UTILITY > SYSTEM > APPS > FILES).")
                                                                     : juce::StringArray (name, "Delete? It goes to the trash."));
         else confirm (Pend::Delete, "DELETE", userLines (name + " is used by:", files ? "Delete anyway? (restorable in FILES)" : "Delete anyway?"));
     }
@@ -666,7 +719,7 @@ private:
     }
 
     // a file / folder changed name or went: its row follows (folders close first)
-    void replaceNode (const juce::File& from, const juce::File& to)
+    virtual void replaceNode (const juce::File& from, const juce::File& to)
     {
         for (auto& f : results) if (f == from) f = to;
         results.erase (std::remove (results.begin(), results.end(), juce::File()), results.end());
@@ -717,7 +770,7 @@ public:
         if (i.software.isNotEmpty() && l.size() < 8) l.add ("Software " + i.software.substring (0, 48));
         return l;
     }
-private:
+protected:
 
     void showAssigned()
     {
@@ -728,7 +781,17 @@ private:
         {
             auto& nd = nodes[(size_t) i];
             if (nd.file == f) { model.cursor = i; rebuild(); moved(); return; }
-            if (nd.dir && f.isAChildOf (nd.file) && ! nd.open) { toggle (i); i = -1; }   // re-scan after opening
+            if (nd.dir && f.isAChildOf (nd.file) && ! nd.open)
+            {
+                const auto folder = nd.file;
+                toggle (i);                                                // nd may dangle after this
+                if (i >= (int) nodes.size() || ! nodes[(size_t) i].open)   // [bugfix] did not open (missing, > 1000): stop, no endless re-scan
+                {
+                    logLine ("ASSIGNED SAMPLE: " + folder.getFullPathName() + " does not open");
+                    return;
+                }
+                i = -1;                                                    // re-scan after opening
+            }
         }
         logLine ("ASSIGNED SAMPLE: " + f.getFullPathName() + " not under the Samples folders");
     }
@@ -753,6 +816,7 @@ private:
         startThread();
     }
 
+    virtual void previewStarted (const pcm::Buf&) {}                        // [library]
     void stopPreview()
     {
         app.engine.stopPreview();
@@ -787,6 +851,7 @@ private:
                 // [files] SETTING PREVIEW VOLUME: stock default 50 = our unity (UNVERIFIED stock's curve)
                 app.engine.startPreview (playing.get(), rate, juce::jmin (1.0f, smpui::monitorGain (volume) / smpui::monitorGain (50)));   // capped at unity (after the limiter)
                 logLine ("preview " + f.getFileName());
+                previewStarted (*b);
             });
             return;
         }

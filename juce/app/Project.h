@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // Stock project (.prj): "vltrgzip" + zlib-compressed juce::ValueTree. Reads, and saves back losslessly.  [project]
 //
 // Format facts (checked on the six stock demo projects with tools/prj_test.cpp): the payload is JUCE's binary
@@ -14,6 +16,7 @@
 // is written next to the target under a hidden temporary name, fsync'ed, read back and compared, and only then renamed
 // over the target (atomic on Linux), then the folder is fsync'ed. A failure at any point leaves the old file as it was.
 #pragma once
+#include "../../src/plat/plat_storage.h"        // [plat] the data / internal / stick paths
 #include <JuceHeader.h>
 #include <algorithm>
 #include <cstdio>
@@ -41,6 +44,7 @@ struct SampleData
     // > 0 BPM; 0 = unknown (the voice falls back to its region rule); -1 = the sidecar says none (stock: stretch Off)
     double fileBpm = 0.0;
     int fileBits = 0;                             // [pcm] the file's bits per sample (0 = a recording / unknown)
+    double recMono = 0.0;                         // [clock] a recording: monotonic seconds at its first frame (0 = not one)
     // [pcm] the real bytes held (sample + low band + hits)
     juce::int64 bytes() const { return audio.bytes() + lowBand.bytes() + (juce::int64) hits.size() * (juce::int64) sizeof (double); }
 };
@@ -108,11 +112,11 @@ struct ProjectInfo
 
 namespace prj
 {
-inline const char* internalRoot() { return "/mnt/emmc/PIONEER DJ SAMPLER"; }
-inline const char* usbRoot()      { return "/media/usb1/sda1/PIONEER DJ SAMPLER"; }
+inline const char* internalRoot() { return PLAT_EMMC_DIR "/PIONEER DJ SAMPLER"; }
+inline const char* usbRoot()      { return PLAT_STICK_DIR "/PIONEER DJ SAMPLER"; }
 inline juce::File projectsDir (bool usb) { return juce::File (usb ? usbRoot() : internalRoot()).getChildFile ("Projects"); }
 inline juce::File samplesDir (bool usb)  { return juce::File (usb ? usbRoot() : internalRoot()).getChildFile ("Samples"); }
-inline bool isOnUsb (const juce::File& f) { return f.getFullPathName().startsWith ("/media/"); }
+inline bool isOnUsb (const juce::File& f) { return f.getFullPathName().startsWith (PLAT_MEDIA_DIR); }
 
 inline juce::File resolve (const juce::String& url)
 {
@@ -500,6 +504,7 @@ inline void setLiveScene (ProjectInfo& p, int s) { if (s >= 0 && s < p.numScenes
 // thread while `p` is not shared yet. Returns false if the file is not a readable project.
 // [ondemand] onDemand: only the scene the project was saved on is decoded; the others get their settings and whatever
 // samples they share with it (SceneLoader.h brings the rest; each sample's .wav.dat is written when it loads, like stock).
+inline bool loadTree (juce::ValueTree root, const juce::MemoryBlock& trailer, ProjectInfo& p, juce::AudioFormatManager& formats, bool onDemand);
 inline bool load (const juce::File& f, ProjectInfo& p, juce::AudioFormatManager& formats, bool onDemand = false)
 {
     juce::MemoryBlock trailer;
@@ -514,6 +519,14 @@ inline bool load (const juce::File& f, ProjectInfo& p, juce::AudioFormatManager&
             logLine ("open " + f.getFileName() + ": sidecar " + (r.restored ? "restored " + juce::String (r.put) + " extras (" + r.why + ")"
                                                                         : juce::String ("not used: ") + r.why));
     }
+    return loadTree (root, trailer, p, formats, onDemand);
+}
+
+// [bugfix] a project from a tree already read (load above, or the in-memory blank one at start: BlankProject.h);
+// p.file is the caller's
+inline bool loadTree (juce::ValueTree root, const juce::MemoryBlock& trailer, ProjectInfo& p, juce::AudioFormatManager& formats, bool onDemand)
+{
+    if (! root.isValid() || root.getType().toString() != "ProjectData") return false;
     banks::fromDisk (root);                       // [songx] our bank names -> SceneData16.. / PatternData16..
     p.tree = root;
     p.trailer = trailer;
@@ -592,7 +605,7 @@ inline juce::String cleanName (const juce::String& s) { return s.removeCharacter
 
 // Our record of the last project opened or saved: one line, the full path, in our own file (not in
 // sp16app_settings.xml, so remembering a project never freezes stock's sync choices into our settings).
-inline juce::File lastProjectRecord() { return juce::File ("/root/data/sp16app_lastproject.txt"); }
+inline juce::File lastProjectRecord() { return juce::File (PLAT_DATA_DIR "/sp16app_lastproject.txt"); }
 inline juce::String lastProject() { return lastProjectRecord().loadFileAsString().trim(); }
 inline void rememberProject (const juce::File& f)
 {

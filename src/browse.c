@@ -1,9 +1,13 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+/* Copyright (C) 2026 the EMBER16 authors */
 /* TRACK MENU > BROWSE drawing (see browse.h). Geometry: skin layouts LS_L_401 (page) and LS_L_400 (tree: icon x
  * 166 + 20 * depth, text x 189 + 20 * depth, tree lines x 156 + 20 * depth), stock screen
  * private/ref/stock_pages/tm_browse.png (emulator, 2026-11-25). Our own code. */
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
+#define PM_BASE 64                                           /* [optui] partmemo.h: the numbers of this file's questions */
+#include "partmemo.h"
 #include "sp16.h"
 #include "browse.h"
 #include "project.h"
@@ -34,32 +38,32 @@ static void decide(void *ctx, const char *path, const part_t *p, choice_t *ch)
 {
     browse_model_t *b = ctx;
     const char *k = p->key;
-    if (strstr(path, "/ref_1_L_100/")) {                      /* status bar: titles drawn by title_walk */
+    if (PM_HAS(path, "/ref_1_L_100/")) {                      /* status bar: titles drawn by title_walk */
         home_decide(b->home, path, p, ch);
-        if (strstr(k, "_title") && !strstr(k, "titlebase") && !strstr(k, "titlehome")) ch->show = 0;
-        if (strstr(k, "f_1_p0051_titlejoint")) ch->show = 1;
+        if (PM_HAS(k, "_title") && !PM_HAS(k, "titlebase") && !PM_HAS(k, "titlehome")) ch->show = 0;
+        if (PM_HAS(k, "f_1_p0051_titlejoint")) ch->show = 1;
         return;
     }
-    if (strstr(path, "/ref_1_L_110_1/")) {                    /* BPM .. BAR:BEAT:STEP; the track frame covers the rest */
+    if (PM_HAS(path, "/ref_1_L_110_1/")) {                    /* BPM .. BAR:BEAT:STEP; the track frame covers the rest */
         home_decide(b->home, path, p, ch);
-        if (p->x >= 486 || strstr(k, "p0202_projecticon") || !strcmp(k, "bt_1_p0001_genbtn")) ch->show = 0;
+        if (p->x >= 486 || PM_HAS(k, "p0202_projecticon") || !strcmp(k, "bt_1_p0001_genbtn")) ch->show = 0;
         return;
     }
-    if (strstr(path, "/ref_1_L_113/")) {
+    if (PM_HAS(path, "/ref_1_L_113/")) {
         if (p->kind == P_TEXT) {                               /* [tidy3] stock: the track's sample name (S_b04_browse) */
             if (!b->home || !b->home->track[b->track & 15].name[0]) { ch->show = 0; return; }
             ch->text = b->home->track[b->track & 15].name; ch->text_size = PJ_TEXT_SIZE; ch->text_xscale = PJ_TEXT_XSCALE;
             ch->text_base = 19; ch->text_inset = 4; ch->text_color = 0xffced3deu;   /* [uipolish] B5: stock track box text */
             return;
         }
-        if (strstr(k, "p0223_padno1")) { static char n[24]; snprintf(n, sizeof n, "p%04d_padno%d", 223 + b->track, b->track + 1); ch->pic = n; return; }
-        if (strstr(k, "p0222_padindicator")) { ch->tint = b->track_color; return; }
-        if (strstr(k, "p0221_trackframe")) { ch->tint = b->track_color; return; }
+        if (PM_HAS(k, "p0223_padno1")) { static char n[24]; snprintf(n, sizeof n, "p%04d_padno%d", 223 + b->track, b->track + 1); ch->pic = n; return; }
+        if (PM_HAS(k, "p0222_padindicator")) { ch->tint = b->track_color; return; }
+        if (PM_HAS(k, "p0221_trackframe")) { ch->tint = b->track_color; return; }
         return;
     }
     if (p->kind == P_REF) return;
     if (p->kind == P_TEXT) {
-        if (strstr(k, "l_1_text_011")) {                      /* list title */
+        if (PM_HAS(k, "l_1_text_011")) {                      /* list title */
             if (b->kbd && b->filter) { ch->show = 0; return; }   /* [ui] TEXT: the search field instead */
             ch->text = b->list_title ? b->list_title : "FOLDER"; ch->text_size = PJ_TEXT_SIZE; ch->text_xscale = PJ_TEXT_XSCALE; ch->text_base = 19;
             ch->text_inset = 28; ch->text_color = 0xffffffff;
@@ -68,12 +72,12 @@ static void decide(void *ctx, const char *path, const part_t *p, choice_t *ch)
         ch->show = 0;                                         /* the sample rows: drawn below */
         return;
     }
-    if (strstr(k, "p3001_listlightcolor") || strstr(k, "p3002_listdarkcolor") || strstr(k, "p0405_scrollbar")) { ch->show = 0; return; }
-    if (strstr(k, "p3022_") || strstr(k, "p3023_") || strstr(k, "p3024_") || strstr(k, "p3025_")) { ch->show = 0; return; }
-    if (strstr(k, "p0021_indicator")) { ch->state = b->preview ? "on" : "off"; return; }
-    if (strstr(k, "p0409_sortdesc") || strstr(k, "p3021_folder")) { ch->show = 0; return; }   /* drawn after the walk */
-    if (strstr(k, "ft_1_p0401_listtitle")) { ch->show = 0; return; }
-    if (b->kbd && b->filter && strstr(k, "p0404_listoutline")) { ch->show = 0; return; }   /* [ui] drawn 6 rows tall */
+    if (PM_HAS(k, "p3001_listlightcolor") || PM_HAS(k, "p3002_listdarkcolor") || PM_HAS(k, "p0405_scrollbar")) { ch->show = 0; return; }
+    if (PM_HAS(k, "p3022_") || PM_HAS(k, "p3023_") || PM_HAS(k, "p3024_") || PM_HAS(k, "p3025_")) { ch->show = 0; return; }
+    if (PM_HAS(k, "p0021_indicator")) { ch->state = b->preview ? "on" : "off"; return; }
+    if (PM_HAS(k, "p0409_sortdesc") || PM_HAS(k, "p3021_folder")) { ch->show = 0; return; }   /* drawn after the walk */
+    if (PM_HAS(k, "ft_1_p0401_listtitle")) { ch->show = 0; return; }
+    if (b->kbd && b->filter && PM_HAS(k, "p0404_listoutline")) { ch->show = 0; return; }   /* [ui] drawn 6 rows tall */
 }
 
 int browse_visible(const browse_model_t *b) { return b->kbd && b->filter ? BR_VISIBLE_TEXT : BR_VISIBLE; }
@@ -168,3 +172,5 @@ void browse_walk(browse_model_t *b, emit_fn emit, void *ectx)
     }
     if (search) kbd_walk(b->kbd, 0, 312, emit, ectx);
 }
+PM_CHECK(PM_WORDS * 32);                                              /* [optui] */
+#include "library_draw.h"                                             /* [library] */

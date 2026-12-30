@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // [chords] CHORDS (user 2026-12-14, "a library of chord generator - kinda like the scaler device" + import of progressions
 // made elsewhere as MIDI files): the music side, JUCE-free and pure (UI thread; tools/chords_test.cpp checks it). Our own
 // theory tables and progression list (common-practice harmony; nothing taken from any product).
@@ -321,7 +323,7 @@ static const Set kProgs[] = {
     { "vi-IV-I-V  SAD POP", "PROGRESSIONS", false, 4, { { 9, Min, 4 }, { 5, Maj, 4 }, { 0, Maj, 4 }, { 7, Maj, 4 } } },
     { "i-VI-III-VII  MINOR POP", "PROGRESSIONS", true, 4, { { 0, Min, 4 }, { 8, Maj, 4 }, { 3, Maj, 4 }, { 10, Maj, 4 } } },
     { "I-vi-IV-V  50S", "PROGRESSIONS", false, 4, { { 0, Maj, 4 }, { 9, Min, 4 }, { 5, Maj, 4 }, { 7, Maj, 4 } } },
-    { "ii-V-I  JAZZ", "PROGRESSIONS", false, 4, { { 2, Min7, 4 }, { 7, Dom7, 4 }, { 0, Maj7, 8 } } },
+    { "ii-V-I  JAZZ", "PROGRESSIONS", false, 3, { { 2, Min7, 4 }, { 7, Dom7, 4 }, { 0, Maj7, 8 } } },
     { "i-VII-VI-V  ANDALUSIAN", "PROGRESSIONS", true, 4, { { 0, Min, 4 }, { 10, Maj, 4 }, { 8, Maj, 4 }, { 7, Maj, 4 } } },
     { "IV-V-iii-vi  ROYAL ROAD", "PROGRESSIONS", false, 4, { { 5, Maj7, 4 }, { 7, Dom7, 4 }, { 4, Min7, 4 }, { 9, Min7, 4 } } },
     { "i-iv-v-i  MINOR CADENCE", "PROGRESSIONS", true, 4, { { 0, Min, 4 }, { 5, Min, 4 }, { 7, Min, 4 }, { 0, Min, 4 } } },

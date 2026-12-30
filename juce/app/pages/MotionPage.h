@@ -1,7 +1,10 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // [motionrec] TRACK MENU > MOTION (ours, user-approved 2026-12-01; docs/STEP_LOCKS.md 8.9): the selected track's motion
 // lanes in the shown pattern, one row each: the parameter, a picture of the lane over the track's loop (cyan, playhead
 // while playing), ON / OFF and CLEAR. Open: SHIFT + tap the SEQUENCE tile. Big encoder = the row, its push or knob 1 =
 // ON / OFF, knob 6 or a tap on CLEAR = clear the lane (asks first), SHIFT + CLEAR = every lane of the track (asks).
+// [motionswitch] title row: MOTION REC of the track (also knob 2) and CLEAR ALL.
 // BACK = TRACK MENU. Our own drawing (no stock page to copy).
 #pragma once
 #include "../Page.h"
@@ -49,7 +52,13 @@ public:
             text (e, c, "MOTION", 32, 133, 200, 19, 0xffced3deu);
             juce::String cap = "TRACK " + juce::String (track + 1);
             if (app.seq != nullptr) cap << "     SCENE " << (app.seq->currentScene() + 1) << "     PATTERN " << (app.seq->currentPattern() + 1);
-            text (e, c, cap, 380, 132, 388, 13, 0xff8a949cu, 2);
+            text (e, c, cap, 112, 132, 360, 13, 0xff8a949cu);
+            const bool rec = recOn();                                       // [motionswitch]
+            box (e, c, kRecX, kRecW, rec ? 0xffb53839u : 0xff3a4248u, rec ? 0xff3a1416u : 0xff1c2226u);
+            text (e, c, "MOTION REC", kRecX + 10, 131, 90, 13, 0xffcfd3deu);
+            text (e, c, rec ? "ON" : "OFF", kRecX + 96, 131, kRecW - 106, 13, rec ? 0xffff5a50u : 0xffcfd3deu, 2);
+            box (e, c, kAllX, kAllW, 0xff3a4248u, 0xff1c2226u);
+            text (e, c, "CLEAR ALL", kAllX, 131, kAllW, 13, rows.empty() ? 0xff6b7378u : 0xffcfd3deu, 1);
             fill (e, c, 19, 144, 762, 1, 0xff1c282au);
             if (rows.empty()) text (e, c, "NO MOTION RECORDED", 19, 268, 762, 15, 0xff6b7378u, 1);
             for (int i = 0; i < kRows && top + i < (int) rows.size(); ++i) walkRow (e, c, i, rows[(size_t) (top + i)], top + i == sel);
@@ -59,9 +68,10 @@ public:
                 fill (e, c, 775, kY0, 3, h, 0xff2a3036u);   // [uipolish] inside the panel
                 fill (e, c, 775, kY0 + (h - bh) * top / juce::jmax (1, (int) rows.size() - kRows), 3, bh, 0xff9aa6b2u);
             }
-            const char* lb[6] = { "ON/OFF", "", "", "", "", "CLEAR" };
+            const char* lb[6] = { "ON/OFF", "MOTION REC", "", "", "", "CLEAR" };
             int red[6] {};
             knob_view_t kv[6] {};
+            std::snprintf (kv[1].value, sizeof kv[1].value, "%s", recOn() ? "ON" : "OFF");   // [motionswitch]
             if (! rows.empty())
             {
                 std::snprintf (kv[0].value, sizeof kv[0].value, "%s", rows[(size_t) sel].off ? "OFF" : "ON");
@@ -109,6 +119,7 @@ public:
             repaintAll();
         }
         if (ps.enc_delta[0] != 0) toggle();
+        if (const int d = ps.enc_delta[1]; d != 0) setRec (d > 0);              // [motionswitch]
         if (ps.enc_delta[5] != 0) askClear (app.held ("shift"));
     }
     bool touch (int x, int y) override
@@ -124,6 +135,12 @@ public:
             return true;
         }
         if (trackmenu_hit_back (x, y)) { app.go (backTo); return true; }
+        if (y >= 104 && y < kY0)                                                 // [motionswitch] the title row's buttons
+        {
+            if (x >= kRecX - 6 && x < kRecX + kRecW + 4) setRec (! recOn());
+            else if (x >= kAllX - 4 && x < kAllX + kAllW + 14) askClear (true);
+            return true;
+        }
         if (y >= kY0 && y < kY0 + kRows * kRowH)
         {
             const int r = top + (y - kY0) / kRowH;
@@ -163,7 +180,8 @@ public:
 private:
     uint32_t graphGen = 0;                                                   // [uipolish]
     static constexpr int kRows = 5, kRowH = 46, kY0 = 148,   // [uipolish] inside the panel, under its title row
-                          kGx = 268, kGw = 360, kOnX = 640, kClrX = 700;
+                          kGx = 268, kGw = 360, kOnX = 640, kClrX = 700,
+                          kRecX = 516, kRecW = 138, kAllX = 664, kAllW = 106;   // [motionswitch]
     struct Row { int dest; bool off; juce::String name; };
     std::vector<Row> rows;
     int track = 0, sel = 0, top = 0, ticks = 0;
@@ -175,6 +193,10 @@ private:
     std::function<void()> onOk;
     juce::String popLine;
 
+    bool recOn() const { return app.seq != nullptr && app.seq->motionTrack (app.model.selected); }   // [motionswitch]
+    void setRec (bool on) { if (app.seq != nullptr && on != recOn()) { app.seq->setMotionTrack (app.model.selected, on); repaintAll(); } }
+    static void box (emit_fn e, void* c, int x, int w, uint32_t line, uint32_t ground)
+    { fill (e, c, x, 113, w, 27, line); fill (e, c, x + 1, 114, w - 2, 25, ground); }
     static void fill (emit_fn e, void* c, int x, int y, int w, int h, uint32_t argb)
     {
         draw_op_t o {}; o.kind = OP_FILL; o.x = x; o.y = y; o.w = w; o.h = h; o.argb = argb; e (c, &o);

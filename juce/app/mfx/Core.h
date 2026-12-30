@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // [midifx] MIDI FX: real-time, non-destructive note effects per track (RS7000 / RM1x "play effects", Elektron /
 // Ableton MIDI effects). Design + effect list + how to add one: docs/MIDI_FX.md. JUCE-free (Mac tests compile it bare).
 //
@@ -38,7 +40,7 @@ constexpr int kMaxUid = 32;
 constexpr int kScenes = 64;               // banks A-D: every scene keeps its own MIDI FX (scene recall)
 
 enum : uint8_t { On = 0, Off = 1 };
-enum : uint8_t { FromSeq = 1, FromLive = 2 };      // Ev::src
+enum : uint8_t { FromSeq = 1, FromLive = 2, Keyed = 0x80 };   // Ev::src ([globalkey] Keyed: already in the playing key)
 
 struct Ev
 {
@@ -168,8 +170,9 @@ struct Def
     void (*init) (void* st) = nullptr;                                     // placement-construct the state
     void (*process) (void* st, const int32_t* p, const Ctx& c, Rng& rng, const Ev* in, int nin, Emit& em) = nullptr;
     void (*stop) (void* st) = nullptr;                                     // transport STOP (optional)
+    void (*mute) (void* st) = nullptr;                                     // [ringout] the track was muted, MUTE = RING OUT (optional): no more notes from the sequencer's than their own lengths give
     void (*format) (char* out, int k, int v, const int32_t* all) = nullptr;   // value text (nullptr = numbers / names)
-    int (*icon) (float x, float y) = nullptr;                              // 57x57 picker icon (fx/FxIcon.h rules)
+    int (*icon) (float x, float y) = nullptr;                              // stand-in while there is none in src/fxicons.h for the uid (docs/ADDING_FX.md, Icon)
     // knob k shown on the page? (e.g. ECHO TIME vs MS by SYNC) - nullptr = every named param
     bool (*shown) (int k, const int32_t* all) = nullptr;
     void (*summary) (char* out, const int32_t* all) = nullptr;            // TRACK MENU row text after the name ("UP", "x4")
@@ -299,6 +302,9 @@ public:
     void setSlot (int t, int s, const Def* d, const int32_t* v) { setSlot (0, t, s, d, v); }   // tests: scene 1
     void setUiScene (int sc) { shared.uiScene.store (sc >= 0 && sc < kScenes ? sc : 0); }
     void setKey (int root, bool minor) { shared.keyMinor.store (minor); shared.keyRoot.store (root); shared.gen.fetch_add (1); }
+    // [globalkey] audio thread, after beginBlock: GLOBAL KEY on = the chains run in its WRITTEN IN key (the stage after them
+    // moves their notes to the playing key)
+    void ctxKey (int root, bool minor) { ctx.keyRoot = root; ctx.keyMinor = minor; }
     bool active (int t) const { return t >= 0 && t < 16 && (activeMask.load (std::memory_order_relaxed) >> t & 1u) != 0; }
     // UI side: does track t route its notes through the chain (decided from what the UI wrote, no audio round trip)
     bool wanted (int t) const
@@ -321,7 +327,9 @@ public:
         ctx.n = n; ctx.sps = sps > 1.0 ? sps : 1.0; ctx.pos = pos; ctx.pass = playing && passPos >= 0.0 ? passPos : pos; ctx.t0 = t0; ctx.playing = playing; ctx.started = started;
         ctx.keyRoot = shared.keyRoot.load (std::memory_order_relaxed); ctx.keyMinor = shared.keyMinor.load (std::memory_order_relaxed);
         ctx.nextId = &nextId;
+        if (started || stopped) hot = 0xffffu;
         for (int t = 0; t < 16; ++t)
+            if (hot >> t & 1u)                                    // [optaudio] the others: no type, nothing queued
             for (auto& sl : chain[t].slot)
             {
                 sl.queue.elapse (prevN, prevSteps);
@@ -333,8 +341,9 @@ public:
         if (g == loadedGen && scene == loadedScene && noteTracks == loadedTracks)
         {   // nothing new from the UI: keep the types / values (no per-block reload of ~600 atomics); queues may empty
             uint32_t run = 0;
-            for (int t = 0; t < 16; ++t) if ((chain[t].any() || chain[t].pending()) && (noteTracks >> t & 1u)) run |= 1u << t;
-            return run;
+            for (int t = 0; t < 16; ++t) if ((hot >> t & 1u) && (chain[t].any() || chain[t].pending())) run |= 1u << t;
+            hot = run;                                            // [optaudio] only a reload / flushTrack brings one back
+            return run & noteTracks;
         }
         loadedGen = g; loadedTracks = noteTracks;
         return loadScene (scene, noteTracks);
@@ -347,7 +356,7 @@ public:
     uint32_t loadScene (int scene, uint32_t noteTracks)
     {
         const int sc = scene >= 0 && scene < kScenes ? scene : 0;
-        loadedScene = scene;
+        loadedScene = scene; hot = 0xffffu;
         uint32_t run = 0, act = 0;
         auto& reg = Registry::get();
         for (int t = 0; t < 16; ++t)
@@ -418,8 +427,11 @@ public:
     void flushTrack (int t)
     {
         if (t < 0 || t >= 16) return;
+        hot |= 1u << t;
         for (auto& sl : chain[t].slot) { sl.queue.clear(); sl.setType (sl.def); }
     }
+    // [ringout] track t was muted with MUTE = RING OUT: no step notes come in any more, what the chain has queued rings on
+    void muteTrack (int t) { for (auto& sl : chain[t & 15].slot) if (sl.def != nullptr && sl.def->mute != nullptr) sl.def->mute (sl.st); }
     int inputCount() const { return nIn; }
     const Ev* merged_() const { return merged; }
     int mergedCount() const { return nMerged; }
@@ -428,6 +440,7 @@ public:
     // negative SHIFT of the sequencer's notes (steps, <= 0): the clock plays the track's steps this much early
     double seqShiftSteps (int t) const;
     Chain chain[16];
+    uint32_t hot = 0xffffu;                               // [optaudio] tracks with a type or queued notes (beginBlock)
 
 private:
     Ctx ctx;

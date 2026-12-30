@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // [pads] The pad modes and everything the pads show, UI thread. Shell hands it the pad-mode buttons (TRACK, MUTE,
 // SLICE, SCALE, MODE, HOLD) and every pad hit / release; it owns the pad lamps, the pad-mode button lamps and the
 // mute display (HOME tile header dimmed). Rules and sources: PadCore.h.
@@ -10,6 +12,7 @@
 //  SCALE pad k plays the selected track pitched (ScaleSetting scaleType / windowOffset / keyShift); a held step or
 //        REC gets the pitch lock (id 0). MIDI track: pad k sends note (ScaleSettingMidi scalePosition + scale step);
 //        several held pads = a chord (1.62): a held step or REC stores root + 3 intervals; every held pad stays lit.
+//        SCALE held + selector = the pads' OCTAVE ([padoct], PadOctave.h).
 //  MODE  cycles the touch-strip mode lamps PITCH / REPEAT / USER1 / USER2 (state only: AppContext::stripMode, the
 //        strip itself is the modulation agent's). HOLD toggles AppContext::stripHold.
 #pragma once
@@ -24,6 +27,7 @@
 #include "Features.h"
 #include "MasterKey.h"
 #include "chords/ChordBank.h"                       // [chords] SCALE pads play chords (SET SCALE > PADS = CHORDS)
+#include "PadOctave.h"                              // [padoct] SCALE held + selector = the pads' octave
 
 class PadModes : private juce::ValueTree::Listener
 {
@@ -34,9 +38,35 @@ public:
     std::function<void (int)> selectTrack;            // Shell: select a track (HOME dock follows)
     std::function<void()> repaintTiles;               // Shell: the HOME tiles changed (mute display)
     std::function<void()> liveSampling;               // [sampling] SHIFT + TRACK: open LIVE SAMPLING
+    std::function<void()> pickEnd;                    // [restracks] the shown page's padsPickEnd()
     std::function<bool()> leaveLiveSampling;          // [sampling] TRACK on LIVE SAMPLING: HOME (true = handled)
 
+    std::function<void (const juce::String&)> message;   // [padoct] Shell: a short centre message
+
     pads::Mode mode() const { return mode_; }
+
+    // [padoct] the selector turned while SCALE is held (Shell, before the focus walk and the page): the octave of what the
+    // SCALE pads play. True = ours. The press that began the hold may have switched SCALE off (or OVER 1sec. is about to):
+    // used this way it does not, SCALE mode is on after it (as TRACK held + pad does). OVER 1sec. from another mode:
+    // nothing until the hold has switched to SCALE, but the page does not get the turn either.
+    bool scaleTurn (int d)
+    {
+        if (! scaleDown || d == 0) return false;
+        if (mode_ != pads::Scale && modeBeforeScale != pads::Scale) return true;
+        if (holdBtn == pads::BtnScale) holdBtn = -1;
+        const int t = app.model.selected & 15;
+        if (mode_ != pads::Scale)
+        {
+            mode_ = pads::Scale;
+            if (idxTrack == t) lastScaleIdx[t] = idxBeforeScale;       // (applyModeButton put it on the root)
+            modeChanged();
+        }
+        if (padoct::blocked (app, t).isEmpty())
+            if (const int was = padoct::get (app, t), now = juce::jlimit (-padoct::kMax, padoct::kMax, was + d); now != was) padoct::set (app, t, now);
+        lampsDirty = true;
+        if (message) message (padoct::message (app, t));
+        return true;
+    }
 
     // TRACK / MUTE / SLICE / SCALE / MODE / HOLD. Returns true when handled.
     bool button (const char* n, bool down, bool shift)
@@ -48,6 +78,7 @@ public:
         else if (! std::strcmp (n, "scale")) b = pads::BtnScale;
         if (b >= 0)
         {
+            if (down && pickEnd) pickEnd();                               // [restracks] a pad-mode button ends a pad picker
             if (shift && b == pads::BtnTrack) { if (down && liveSampling) liveSampling(); return true; }   // [sampling]
             if (b == pads::BtnTrack && down && leaveLiveSampling && leaveLiveSampling()) return true;      // [sampling] TRACK leaves it
             if (b == pads::BtnTrack)
@@ -65,6 +96,12 @@ public:
                     }
                 }
             }
+            if (b == pads::BtnScale && down)                             // [padoct]
+            {
+                scaleDown = true; modeBeforeScale = mode_;
+                idxTrack = app.model.selected & 15; idxBeforeScale = lastScaleIdx[idxTrack];
+            }
+            else if (b == pads::BtnScale || down) scaleDown = false;     // let go, or another mode button in between
             if (app.settings.padModeOver1s)
             {   // [pads audit] PAD MODE SELECT RESPONSE = OVER 1sec.: stock starts a 500 ms timer on press and stops it on
                 if (down) { holdBtn = b; holdSince = app.nowSec(); }
@@ -98,7 +135,8 @@ public:
         auto& st = started[i];
         st = {};
         const int sel = app.model.selected;
-        // [silenttrack] TRACK held + pad (any mode, any page), or TRACK mode with UTILITY > TRACK PAD = SILENT on a page
+        if (page != nullptr && app.pickLamps.on) { if (! noQuant) page->pad (i, v); return; }   // [restracks] any pad mode; a REPEAT tap is no toggle
+        // [silenttrack] TRACK held + pad (any mode, any page), or TRACK mode with UTILITY > PLAYING > TRACK PAD = SILENT on a page
         // that does not take the pads itself (MIXER / CHORDS keep theirs): select, no sound
         if (trackDown || (mode_ == pads::Track && app.settings.trackPadSilent && ! (page != nullptr && page->wantsPads())))
         {
@@ -172,6 +210,7 @@ public:
     // page takes the pads), SLICE / SCALE = the selected track (the strongest held pad drives it), MUTE = none.
     int padTrack (int i, const Page* page) const
     {
+        if (page != nullptr && app.pickLamps.on) return -1;               // [restracks]
         switch (mode_)
         {
             case pads::Play: return trackDown ? -1 : page != nullptr && page->wantsPads() ? -1 : i;   // [silenttrack]
@@ -180,6 +219,18 @@ public:
             case pads::Mute: return -1;
         }
         return -1;
+    }
+
+    // [atpoly] the MIDI keys the pads hold now, for AT MODE = POLY (mod/AtUi.h): template = mod::PadKeys (no include here)
+    template <typename Keys> void padKeys (Keys& o) const
+    {
+        for (int i = 0; i < 16; ++i)
+        {
+            const auto& st = started[i];
+            o.track[i] = st.track; o.n[i] = 0;
+            if (st.kind == MidiNote) { o.k[i][0] = (uint8_t) st.note; o.n[i] = 1; }
+            else if (st.kind == MidiChord) for (int j = 0; j < chordNotes[i].n && o.n[i] < 12; ++j) o.k[i][o.n[i]++] = (uint8_t) chordNotes[i].k[j];
+        }
     }
 
     // A pad went up: release what that pad started, whatever the mode is now.
@@ -212,6 +263,8 @@ public:
     }
 
     // the project / scene changed: mutes and the selected track's pad data are re-read on the next tick
+    // [optui] counts every change of the open project's tree (and another project): what only reads the tree looks again when it moved
+    uint32_t treeChanges() { watchTree(); return treeGen.load(); }
     void projectChanged() { lastMutes = 0xffffffffu; lampsDirty = true; watchTree(); waits.clear(); }
 
     // [quantfx3] MIDI IN notes routed through the UI thread (MidiHub: while playing with QUANTIZE on, or REC armed): the
@@ -285,9 +338,10 @@ private:
     void quantTick()
     {
         if (app.midi != nullptr)
-        {   // MIDI IN notes come through here while live quantize or REC can act on them (not plug-in tracks: their key)
+        {   // MIDI IN notes come through here while live quantize or REC can act on them ([plugnotes] PLUGIN tracks too:
+            // they record note steps as MIDI tracks do)
             auto& cfg = app.midi->link.cfg;
-            cfg.uiNoteMask.store (~app.engine.pluginTracks() & 0xffffu);
+            cfg.uiNoteMask.store (0xffffu);
             cfg.liveRoute.store (app.engine.isPlaying() && (seq.quantPerBeat() > 0 || seq.isRecording()));
         }
         double pos = 0.0, mono = 0.0;
@@ -313,7 +367,7 @@ private:
         const bool rec = seq.isRecording() && ! (e.flags & midi::InEvent::kOwnEcho);
         if (isMidi (t))
         {   // the note the MIDI-in thread path plays (MidiHub::event): NOTE 1 (+ note - 48 for keys 24..72)
-            const int n = (int) app.midi->link.tracks[t].note1.load() + (e.note >= 24 ? e.note - 48 : 0);
+            const int n = inNote (t, e.note);
             if (n < 0 || n > 127) return;
             sendNote (t, (uint8_t) n, (int) e.velocity, true);
             const int rs = rec ? seq.recordStepOf (t) : -1;
@@ -325,11 +379,11 @@ private:
             uint8_t all[20]; int na = 0;
             for (int k = 0; k < rc.n; ++k) all[na++] = rc.notes[k];
             if (drumOn (t) && rc.n == 1)                                       // DRUM MAP: keep the drums already there
-                if (const int32_t r = seq.stepParam (t, rs, 0); r != seq::kNoLock && r >= 0 && r <= 127 && r != n)
+                if (const int32_t r = seq.noteParam (t, rs, 0); r != seq::kNoLock && r >= 0 && r <= 127 && r != n)
                 {
                     all[na++] = (uint8_t) r;
                     for (int k = 1; k <= 3; ++k)
-                        if (const int32_t dd = seq.stepParam (t, rs, k); dd != seq::kNoLock && dd != 0 && r + dd >= 0 && r + dd <= 127) all[na++] = (uint8_t) (r + dd);
+                        if (const int32_t dd = seq.noteParam (t, rs, k); dd != seq::kNoLock && dd != 0 && r + dd >= 0 && r + dd <= 127) all[na++] = (uint8_t) (r + dd);
                 }
             uint8_t root; int8_t iv[3];
             if (pads::buildChord (all, na, root, iv) > 0) seq.setStepChord (t, rs, root, iv, (int) e.velocity);
@@ -350,7 +404,7 @@ private:
         const int t = e.track & 15;
         if (isMidi (t))
         {
-            const int n = (int) app.midi->link.tracks[t].note1.load() + (e.note >= 24 ? e.note - 48 : 0);
+            const int n = inNote (t, e.note);
             if (n >= 0 && n <= 127) sendNote (t, (uint8_t) n, 0, true);
             return;
         }
@@ -368,6 +422,9 @@ private:
     int holdBtn = -1; double holdSince = 0.0;               // [pads audit] OVER 1sec. hold in progress
     bool trackDown = false, trackPadUsed = false;           // [silenttrack] TRACK held, a pad used during the hold
     pads::Mode modeBeforeTrack = pads::Play;
+    bool scaleDown = false;                                 // [padoct] SCALE held
+    pads::Mode modeBeforeScale = pads::Play;
+    int idxTrack = -1, idxBeforeScale = 0;
     int lastScalePad = -1;                                  // [pads audit] SCALE / SLICE: only the last pressed pad releases
     Started started[16];
     double flashStart[16] { -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1 };
@@ -389,7 +446,7 @@ private:
     struct Sig                                        // compared with memcmp: memset before filling, no padding
     {
         const void* project;
-        int mode, sel, nHeld, isMidiSel, scene, spare;
+        int mode, sel, nHeld, isMidiSel, scene, spare, slot, pick;   // [restracks] pick; [padoct] slot: a voice picked on a screen is no tree change
         uint32_t mutes, treeGen;
         uint32_t color[16];
         uint8_t held[16];
@@ -468,8 +525,9 @@ private:
             else if (isSample (t))
             {
                 const auto s = scaleOf (t);
-                const int semis = pads::scaleSemitone (s.scale, lastScaleIdx[t], 0, s.key);
-                seq.setStepParam (t, step, 0, s.cents + semis * 100);   // stock: (table + key) * 100 + PITCH
+                const int semis = pads::scaleSemitone (s.scale, lastScaleIdx[t], 0, s.key) + 12 * s.oct;   // [padoct]
+                if (s.oct == 0 || pads::scaleInRange (s.stretch, semis, s.cents))
+                    seq.setStepParam (t, step, 0, s.cents + semis * 100);   // stock: (table + key) * 100 + PITCH
             }
             logLine ("pads: new step " + juce::String (step + 1) + " from the scale position " + juce::String (lastScaleIdx[t]));
         }
@@ -510,7 +568,13 @@ private:
                 if (const auto g = slices::read (sd, fr); k + 1 < (int) g.size()) { a = g[(size_t) k]; b = g[(size_t) k + 1]; }
     }
     bool isSample (int t) const { return tracks::track (app, t).getProperty ("trackMode", "Sample").toString() == "Sample"; }
-    bool isMidi (int t) const { return app.midi != nullptr && app.midi->link.tracks[t].isMidi.load(); }
+    // [plugnotes] a track that plays notes: MIDI / AS-1, and PLUGIN tracks (the same pads / SCALE / chords / MIDI IN path;
+    // their notes go to the plug-in)
+    bool isMidi (int t) const { return app.midi != nullptr && app.midi->link.tracks[t].playsNotes(); }
+    bool isPlug (int t) const { return app.midi != nullptr && app.midi->link.tracks[t].plug.load(); }
+    // MIDI IN keys 24..72 on a note track: MIDI / AS-1 = NOTE 1 + key - 48 (stock's rule); [plugnotes] PLUGIN = NOTE 1 +
+    // key - 60 (the key as it came at NOTE 1 = 60, what PLUGIN tracks always played)
+    int inNote (int t, int key) const { return (int) app.midi->link.tracks[t].note1.load() + (key >= 24 ? key - (isPlug (t) ? 60 : 48) : 0); }
     bool drumOn (int t) const { return (int) trackNode (t, "ScaleSettingMidi").getProperty ("sp16DrumOn", 0) == 1; }   // [midiimport]
     int sliceCount (int t) const { return juce::jlimit (1, 64, (int) trackNode (t, "SliceData").getProperty ("nGrids", 1)); }
     int sliceWindow (int t) const { return juce::jmax (0, (int) trackNode (t, "SliceData").getProperty ("windowOffset", 0)); }
@@ -545,7 +609,7 @@ private:
     }
 
     // ---- SCALE ----
-    struct ScaleSet { int scale = 0, window = 0, key = 0, stretch = 0, cents = 0; };
+    struct ScaleSet { int scale = 0, window = 0, key = 0, stretch = 0, cents = 0, oct = 0; };   // [padoct] oct
     ScaleSet scaleOf (int t) const
     {
         ScaleSet s;
@@ -557,13 +621,14 @@ private:
         const auto m = pb.getProperty ("stretchMode", "Off").toString();
         s.stretch = m == "Resample" ? 1 : m == "MT" ? 2 : 0;
         s.cents = (int) pb.getProperty ("pitchCent", 0);
+        s.oct = padoct::get (app, t);
         return s;
     }
     // the selected track's tree reads the lamps need, cached per (tree generation, track, project, scene)
     struct SelData
     {
         bool valid = false; uint32_t gen = 0; int track = -1, scene = -1; const void* project = nullptr;
-        bool isSample = false, drum = false; ScaleSet ss {}; int nSl = 0, win = 0; int midiNote[16] {};   // [midiimport] drum
+        int slot = -1; bool isSample = false, drum = false; ScaleSet ss {}; int nSl = 0, win = 0; int midiNote[16] {}, midiRoot = 0;   // [midiimport] drum
     };
     SelData selData;
 
@@ -576,7 +641,16 @@ private:
             return m[i & 15];
         }
         const int sc = pads::scaleIndex (ss.getProperty ("scaleTypeMidi", "Chromatic").toString().toRawUTF8());
-        return pads::midiScaleNote (sc, i, (int) ss.getProperty ("scalePosition", 60), (int) ss.getProperty ("rootNote", 60));
+        return pads::midiPadNote (sc, i, (int) ss.getProperty ("scalePosition", 60), (int) ss.getProperty ("rootNote", 60), padoct::get (app, t));   // [padoct] -1 = out of range
+    }
+
+    // [padoct] pad i's note at octave 0 before the range check: only its place in the octave counts (root lamps)
+    int midiPadRaw (int t, int i) const
+    {
+        const auto ss = trackNode (t, "ScaleSettingMidi");
+        const int sc = pads::scaleIndex (ss.getProperty ("scaleTypeMidi", "Chromatic").toString().toRawUTF8());
+        const int pos = (int) ss.getProperty ("scalePosition", 60), root = (int) ss.getProperty ("rootNote", 60);
+        return padoct::get (app, t) == 0 ? pads::midiScaleNote (sc, i, pos, root) : pads::midiScaleRaw (sc, i, pos, root);
     }
 
     // [chords] SET SCALE > PADS = CHORDS (chords::Bank): a SCALE pad plays its chord; one chord at a time (a new pad ends
@@ -587,7 +661,7 @@ private:
     chords::Bank& chordBank (int t)
     {
         auto& b = chords::bank (t);
-        b.refresh (tracks::track (app, t), app.project != nullptr ? mkey::read (app.project->tree) : mkey::Key {});
+        b.refresh (tracks::track (app, t), app.project != nullptr ? mkey::noteKey (app.project->tree) : mkey::Key {});   // [globalkey] WRITTEN IN
         return b;
     }
     void endChord (int i)
@@ -600,8 +674,10 @@ private:
     {
         auto& b = chordBank (t);
         if (b.pads[i].empty()) return;
+        const int oct = padoct::get (app, t);                               // [padoct]
+        if (oct != 0 && chords::Bank::shifted (b.peek (i), oct).n == 0) return;   // all of it out of range: a dark pad
         for (int k = 0; k < 16; ++k) if (chordNotes[k].n > 0) endChord (k);
-        const auto n = b.notesFor (i);
+        const auto n = chords::Bank::shifted (b.notesFor (i), oct);
         const int vel = b.velocity (v);
         for (int k = 0; k < n.n; ++k) sendNote (t, n.k[k], vel);
         chordNotes[i] = n; chordTrack[i] = t; b.playing = i;
@@ -626,7 +702,7 @@ private:
         if (isMidi (t))
         {
             const int pn = midiPadNote (t, i);
-            if (pn < 0) return;                                            // [midiimport] a DRUM MAP pad set to OFF
+            if (pn < 0) return;                                            // [midiimport] a DRUM MAP pad set to OFF, [padoct] out of range
             const uint8_t note = (uint8_t) pn;
             lastScaleIdx[t] = i;                                           // [pads audit] stock +0x10b4 slot
             if (heldTrack != t) { nHeld = 0; heldTrack = t; }
@@ -641,21 +717,22 @@ private:
                 // buildChord: the lowest + the 3 highest); other SCALE maps replace the step's chord (1.62)
                 uint8_t all[20]; int na = 0;
                 for (int k = 0; k < nHeld && na < 16; ++k) all[na++] = held[k];
-                if (const int32_t r = seq.stepParam (t, step, 0); r != seq::kNoLock && r >= 0 && r <= 127)
+                if (const int32_t r = seq.noteParam (t, step, 0); r != seq::kNoLock && r >= 0 && r <= 127)
                 {
                     all[na++] = (uint8_t) r;
                     for (int k = 1; k <= 3; ++k)
-                        if (const int32_t d = seq.stepParam (t, step, k); d != seq::kNoLock && d != 0 && r + d >= 0 && r + d <= 127) all[na++] = (uint8_t) (r + d);
+                        if (const int32_t d = seq.noteParam (t, step, k); d != seq::kNoLock && d != 0 && r + d >= 0 && r + d <= 127) all[na++] = (uint8_t) (r + d);
                 }
                 n = pads::buildChord (all, na, root, iv);
             }
+            if (isPlug (t)) for (auto& x : iv) if (x > 63) x = 0;             // [padoct] keys held over an octave change: a PLUGIN step holds +-63
             if (n > 0 && step >= 0) { seq.setStepChord (t, step, root, iv, seq.heldStep() >= 0 ? 0 : vel); if (seq.heldStep() >= 0) seq.stepKnobTurned(); }
             lampsDirty = true;
             return;
         }
         if (! isSample (t)) return;
         const auto s = scaleOf (t);
-        const int semis = pads::scaleSemitone (s.scale, i, s.window, s.key);
+        const int semis = pads::scaleSemitone (s.scale, i, s.window, s.key) + 12 * s.oct;   // [padoct]
         if (! pads::scaleInRange (s.stretch, semis, s.cents)) return;
         lastScaleIdx[t] = i + s.window;                                    // [pads audit] stock +0x1028 slot
         app.engine.triggerPitched (t, semis * 100, v);
@@ -766,6 +843,8 @@ private:
         sg.mode = (int) mode_; sg.sel = app.model.selected; sg.nHeld = nHeld; sg.mutes = lastMutes;
         sg.isMidiSel = isMidi (sg.sel) ? 1 : 0; sg.treeGen = treeGen.load();
         sg.project = app.project; sg.scene = app.project != nullptr ? app.project->scene : -1;
+        sg.slot = mode_ == pads::Scale ? app.engine.playSlot (sg.sel) : 0;     // [padoct] (the octaves themselves: treeGen)
+        sg.pick = app.pickLamps.on ? 0x10000 | (int) (app.pickLamps.in & 0xffffu) : 0;   // [restracks]
         for (int i = 0; i < 16; ++i) sg.color[i] = app.model.track[i].color;
         for (int k = 0; k < nHeld && k < 16; ++k) sg.held[k] = held[k];
         bool flashLive = false;
@@ -800,8 +879,10 @@ private:
         const bool midiScale = mode_ == pads::Scale && isMidi (sel);
         const bool chordLamps = midiScale && chordsOn (sel);                 // [chords]
         chords::Bank* chordBankLamps = chordLamps ? &chordBank (sel) : nullptr;
+        const int chordOct = chordLamps ? padoct::get (app, sel) : 0;        // [padoct]
         ScaleSet ss; bool sampleSel = false; int nSl = 0, win = 0;
         const SelData* sd = cached && (mode_ == pads::Scale || mode_ == pads::Slice) ? &selReads (sel) : nullptr;
+        const int midiRoot = midiScale && ! chordLamps ? (sd ? sd->midiRoot : midiPadRaw (sel, 0)) : 0;
         // [pads audit] stock (emu): a THRU track lights SCALE like a sample track and SLICE by its slice count; a MIDI
         // track's SLICE and an empty sample track's SLICE are dark
         const bool thruSel = app.model.track[sel].type == 1 && ! isMidi (sel);
@@ -825,6 +906,7 @@ private:
                         padNote[i] = 255;
                         const auto& ch = chordBankLamps->pads[i];
                         c = ch.empty() ? 0 : chords::role (ch, chordBankLamps->key) == chords::Home ? bright (sel) : normal (sel);
+                        if (c != 0 && chordOct != 0 && chords::Bank::shifted (chordBankLamps->peek (i), chordOct).n == 0) c = 0;   // [padoct]
                         if (chordNotes[i].n > 0) c = 0x4a4a4a;
                     }
                     else if (midiScale)
@@ -834,16 +916,17 @@ private:
                         if (sd ? sd->drum : drumOn (sel)) c = pn < 0 ? 0 : normal (sel);   // [midiimport] DRUM MAP: mapped pads lit, OFF dark
                         else
                         {
-                            const int rel = padNote[i] - (sd ? sd->midiNote[0] : midiPadNote (sel, 0));
-                            c = rel % 12 == 0 ? bright (sel) : normal (sel);
+                            const int rel = pn - midiRoot;                  // [padoct] pad 1 may be out of range itself
+                            c = pn < 0 ? 0 : rel % 12 == 0 ? bright (sel) : normal (sel);
                         }
                         // 1.62 (user, 2026-11-25): every held pad stays lit white while held, a single one too
                         // (stock instead flashes the pad once on press)
                         for (int k = 0; k < nHeld; ++k) if (held[k] == padNote[i]) c = 0x4a4a4a;
+                        if (started[i].kind == MidiNote && started[i].track == sel) c = 0x4a4a4a;   // [padoct] its own note may be an octave away now
                     }
                     else if (sampleSel)
                     {
-                        const int semis = pads::scaleSemitone (ss.scale, i, ss.window, ss.key);
+                        const int semis = pads::scaleSemitone (ss.scale, i, ss.window, ss.key) + 12 * ss.oct;   // [padoct]
                         c = ! pads::scaleInRange (ss.stretch, semis, ss.cents) ? 0 : (semis - ss.key) % 12 == 0 ? bright (sel) : normal (sel);
                     }
                     break;
@@ -859,6 +942,7 @@ private:
                     if (i == lv.rec) c = std::fmod (now - lv.recAt, 0.48) < 0.24 ? normal (i) : 0;
                 }
             }
+            if (app.pickLamps.on) { want[i] = app.pickLamps.in >> i & 1u ? bright (i) : 0; continue; }   // [restracks]
             if (flashStart[i] >= 0) c = pads::flashOver (c, pads::flashLevel (now - flashStart[i], flashMutedRow[i], flashFrom[i]));
             want[i] = c;
         }
@@ -868,12 +952,14 @@ private:
         auto& d = selData;
         const uint32_t g = treeGen.load();
         const int sc = app.project != nullptr ? app.project->scene : -1;
-        if (d.valid && d.gen == g && d.track == t && d.scene == sc && d.project == app.project) return d;
-        d.valid = true; d.gen = g; d.track = t; d.scene = sc; d.project = app.project;
+        const int slot = app.engine.playSlot (t);                            // [padoct]
+        if (d.valid && d.gen == g && d.track == t && d.scene == sc && d.project == app.project && d.slot == slot) return d;
+        d.valid = true; d.slot = slot; d.gen = g; d.track = t; d.scene = sc; d.project = app.project;
         d.isSample = isSample (t);
         d.ss = scaleOf (t);
         d.nSl = sliceCount (t); d.win = sliceWindow (t);
         for (int i = 0; i < 16; ++i) d.midiNote[i] = midiPadNote (t, i);
+        d.midiRoot = midiPadRaw (t, 0);
         d.drum = drumOn (t);                                             // [midiimport]
         return d;
     }

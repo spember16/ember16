@@ -1,4 +1,6 @@
-// [tracktypes] TRACK TYPE and MIDI / TORAIZ AS-1 track pages, and UTILITY > TOUCH STRIP SETTING (USER1 / USER2).
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
+// [tracktypes] TRACK TYPE and MIDI / TORAIZ AS-1 track pages, and UTILITY > PROJECT > TOUCH STRIP SETTING (USER1 / USER2).
 //
 //   * TRACK TYPE box (hub header) -> list popup "TRACK TYPE": SAMPLE / THRU / MIDI / TORAIZ AS-1, cursor on the current
 //     will be lost.) when a MIDI / AS-1 track with step locks becomes SAMPLE / THRU (TrackPopPage::needsConfirm).
@@ -6,16 +8,24 @@
 //     MidiSettingData > Output channelNo); BANK SELECT -> number popup MSB / LSB (selector edits the framed box, touch
 //     picks a box, CANCEL / OK); PROG CHANGE -> number popup; AS-1 shows banks U1..U5 / F1..F5 and programs P01..P99
 //     popups (BANK SELECT U1..F5 -> banksellsb; PROGRAM CHANGE "F2 P01 LD JustifiedAncient" -> programchange; stock
+//     [pcscroll] ours (a tester's request): PROGRAM CHANGE (number box and AS-1 list, Push list moves too) stores and
+//     sends the program on every selector step, rate-limited (midi/PcScroll.h); OK / a row tap sends only what has not
+//     gone out yet; BACK / a tap outside keep the program scrolled to (it is already playing on the synth), so the
+//     popup reopens on it. CANCEL (user 2026-12-21: the number popup's CANCEL button; Push's list Cancel on both)
+//     restores the program stored when the popup opened, dropping a waiting send, and sends it again if scrolling
+//     sent another one; with no program stored at the open (no programchange property) it removes the property again
+//     and sends nothing (there is no known program to go back to). The AS-1 list has no CANCEL button on the SP-16.
 //   * NOTE / CC1 / CC2 tiles: first tap = the dock (NOTE: NOTE VELOCITY LENGTH NOTE2 NOTE3 NOTE4; CC1: PITCH BEND AFTER
 //     TOUCH CC #a..; CC2: CC #a..), second tap on CC1 / CC2 = the full page "HOME > TRACK MENU > MIDI CC1" (LS_L_650):
 //     PARAMETER boxes (tap = CC list popup "MIDI CC"), ACTIVE buttons. AS-1 tracks name their default CCs (SHAPE, PULSE
 //     WIDTH, LP AMOUNT, ...).
 //     [ccrows] ours: the CC1 / CC2 tiles are four rows CC1..CC4 (src/trackmenu.c walk_cc_rows, midi/CcRows.h summaries);
 //     a row tap = that page's dock, a tap on the framed row = its full page.
-//   * UTILITY > PROJECT SETTING (COMMON) > TOUCH STRIP SETTING (USER1) / (USER2): "PARAMETER" list of 8 rows ("-" =
+//   * UTILITY > PROJECT > TOUCH STRIP SETTING (USER1) / (USER2): "PARAMETER" list of 8 rows ("-" =
 //     empty), DELETE button, selector press = SELECT PARAMETER popup (stock picker groups, strip/StripTargets.h), knob 2
 //     BOTTOM VALUE, knob 4 TOP VALUE (a fresh pick = the range ends: PITCH -24.0 / +24.0).
 #pragma once
+#include "PushListKit.h"           // [push2flow] the Push list browser
 #include "../Page.h"
 #include "../Log.h"
 #include "TrackShared.h"
@@ -25,6 +35,7 @@
 #include "../midi/GuideLib.h"                // [midiguides]
 #include "../midi/SynthPick.h"               // [synthpick]
 #include "../midi/DeviceDetect.h"            // [mididetect]
+#include "../midi/PcScroll.h"                 // [pcscroll] PROGRAM CHANGE sent while scrolling
 #include <algorithm>
 #include "../strip/TouchStrip.h"
 #include "../motion/MotionRec.h"             // [motionrec]
@@ -79,6 +90,7 @@ struct BigList
     std::vector<unsigned char> hdr;                   // [tidy2] header rows drawn lighter (stock tt_user1_pick.png)
     void clear() { rows.clear(); tag.clear(); }
     void add (const std::string& r, int t) { rows.push_back (r); tag.push_back (t); }
+    int count() const { return (int) rows.size(); }
     void open (const std::string& ttl, int value)
     {
         m = {}; title = ttl;
@@ -126,9 +138,11 @@ struct PluginPicker
     void show (AppContext& app, int t, bool isFx)
     {
         track = t; fx = isFx;
+        const bool instTrack = ! fx && ttype::of (tracks::track (app, t)) == ttype::Instrument;   // [instruments]
         list.clear(); rows.clear(); right.clear(); flag.clear();
         const auto dot = juce::String::fromUTF8 (" \xc2\xb7 ");
-        const auto curId = tracks::track (app, t).getProperty (fx ? "sp16xPluginFx" : "sp16xPlugin").toString();
+        const auto curTd = tracks::track (app, t);
+        const auto curId = curTd.getProperty (fx ? "sp16xPluginFx" : ttype::of (curTd) == ttype::Instrument ? ttype::kEngineProp : "sp16xPlugin").toString();   // [instruments]
         auto add = [&] (const juce::String& name, const juce::String& r, int tg, unsigned char fl)
         {
             list.add (name.toStdString(), tg); right.push_back (r.toStdString()); flag.push_back (fl);
@@ -142,19 +156,20 @@ struct PluginPicker
             scanWait = app.plugins->rescan() || app.plugins->scanning();
             for (auto& e : app.plugins->catalog())
             {
-                if (fx && ! e.effect) continue;
+                if (fx && (! e.effect || e.engine)) continue;                // [instruments] engines are instruments
+                if (! fx && e.engine != instTrack) continue;                  // [plugsplit] SELECT INSTRUMENT = our instruments, SELECT PLUGIN = the stick's plug-ins
                 rows.push_back (e);
                 if (e.id == curId && curId.isNotEmpty()) cur = (int) list.rows.size();
-                const juce::String kind = e.instrument ? juce::String ("INSTRUMENT") : fx ? juce::String ("EFFECT") : "EFFECT" + dot + "LINE IN";
+                const juce::String kind = e.engine ? juce::String ("INSTRUMENT") : e.instrument ? juce::String ("PLUGIN") : fx ? juce::String ("EFFECT") : "EFFECT" + dot + "LINE IN";   // [instruments]
                 if (! e.ok) add (e.name, "NOT USABLE", BigList::kDisabled, 1);
                 else if (app.plugins->isBlocked (e)) add (e.name, "BLOCKED" + dot + "TAP TO RETRY", (int) rows.size() - 1, 2);
-                else add (e.name, kind, (int) rows.size() - 1, 0);
+                else add (e.name, app.plugins->heavy (e) ? "HEAVY" + dot + kind : kind, (int) rows.size() - 1, 0);
                 ++usable;
             }
         }
         if (scanWait) add ("SCANNING THE STICK", {}, BigList::kDisabled, 1);
-        else if (usable == 0) add ("NO PLUG-INS ON THE STICK", "STICK: /PLUGINS/*.CLAP", BigList::kDisabled, 1);
-        list.open (fx ? "SELECT PLUGIN FX" : "SELECT PLUGIN", cur);
+        else if (usable == 0) add (instTrack ? "NO INSTRUMENTS INSTALLED" : "NO PLUG-INS ON THE STICK", "STICK: /PLUGINS/*.CLAP", BigList::kDisabled, 1);
+        list.open (fx ? "SELECT PLUGIN FX" : instTrack ? "SELECT INSTRUMENT" : "SELECT PLUGIN", cur);
         rightPtr.clear(); for (auto& r : right) rightPtr.push_back (r.c_str());
         list.m.pop_right = rightPtr.data(); list.m.pop_flag = flag.data();
     }
@@ -175,6 +190,65 @@ struct PluginPicker
         close();
         plugui::choose (app, track, fx, e.id.isEmpty() ? nullptr : &e);
         logLine (juce::String ("SELECT PLUGIN") + (fx ? " FX" : "") + " track " + juce::String (track + 1) + ": " + (e.id.isEmpty() ? juce::String ("NONE") : e.name));
+        return true;
+    }
+    void walk (emit_fn e, void* c) { list.walk (e, c); }
+};
+
+// [multitrack] NOTES TO on a MIDI track's hub (docs/PLUGIN_MULTITRACK_DESIGN.md 1): the list popup (UI_STYLE: a button
+// + a drop-down). Rows: MIDI OUT (stock), then every PLUGIN track of this scene as "T<n> PLUGIN" with its plug-in's
+// name right-aligned. Disabled (UI_STYLE 4: dim, the cursor skips them): a PLUGIN track without a plug-in (NO PLUG-IN)
+// and a choice that would close a loop with NOTE THRU ((LOOP)). "(ALSO T3)": another track plays that part already. The
+// part's channel: the route's channel, else the track's MIDI OUT channel (SELECT CH then changes it).
+struct NotesToPicker
+{
+    BigList list;
+    std::vector<std::string> right;
+    std::vector<const char*> rightPtr;
+    std::vector<unsigned char> flag;
+    int track = 0, ch = 0;
+    void show (AppContext& app, int t)
+    {
+        track = t;
+        list.clear(); right.clear(); flag.clear();
+        const auto g = plugnotes::graph (app);
+        const auto cur = plugnotes::routeOf (app, t);
+        ch = cur.valid() ? cur.ch : juce::jlimit (0, 15, app.midi != nullptr ? app.midi->outChannel (t) : t);
+        auto add = [&] (const std::string& name, const std::string& r, int tg, unsigned char fl) { list.add (name, tg); right.push_back (r); flag.push_back (fl); };
+        add ("MIDI OUT", "DIN / USB", 100, 0);
+        int at = 0;
+        for (int a = 0; a < 16; ++a)
+        {
+            if (a == t || ! g.plugin[a]) continue;
+            const auto td = tracks::track (app, a);
+            const bool eng = ttype::of (td) == ttype::Instrument;          // [instruments]
+            const auto id = td.getProperty (eng ? ttype::kEngineProp : "sp16xPlugin").toString();
+            auto name = td.getProperty (eng ? "sp16xEngineName" : "sp16xPluginName").toString();
+            if (name.isEmpty()) name = id.fromLastOccurrenceOf (".", false, false);
+            const std::string row = "T" + std::to_string (a + 1) + (eng ? " INSTRUMENT" : " PLUGIN");
+            if (cur.valid() && cur.track == a) at = (int) list.rows.size();
+            if (id.isEmpty()) { add (row, "NO PLUG-IN", BigList::kDisabled, 1); continue; }
+            bool effect = false;                                            // an effect plug-in (LINE IN): no parts to play
+            if (app.plugins != nullptr) for (const auto& e : app.plugins->catalog()) if (e.id == id) effect = ! e.instrument;
+            if (effect) { add (row, (name.toUpperCase() + " (EFFECT)").toStdString(), BigList::kDisabled, 1); continue; }
+            if (g.routeLoops (t, a)) { add (row, (name.toUpperCase() + " (LOOP)").toStdString(), BigList::kDisabled, 1); continue; }
+            juce::String also;
+            for (int o = 0; o < 16; ++o) if (o != t && g.live (o) && g.route[o].track == a && g.route[o].ch == ch) { also = " (ALSO T" + juce::String (o + 1) + ")"; break; }
+            add (row, (name.toUpperCase() + also).toStdString(), a, 0);
+        }
+        if (list.rows.size() == 1) add ("NO PLUGIN TRACK IN THIS SCENE", "", BigList::kDisabled, 1);
+        list.open ("NOTES TO", at);
+        rightPtr.clear(); for (auto& r : right) rightPtr.push_back (r.c_str());
+        list.m.pop_right = rightPtr.data(); list.m.pop_flag = flag.data();
+    }
+    // row -> the route; false = not a pickable row
+    bool pick (AppContext& app, int row)
+    {
+        if (row < 0 || row >= list.m.pop_n || BigList::skips (list.tag[(size_t) row])) return false;
+        const int tg = list.tag[(size_t) row];
+        list.m.pop_open = 0;
+        plugnotes::setRoute (app, track, tg == 100 ? noteroute::Route {} : noteroute::Route { tg, ch });
+        tracks::refreshTile (app, track);
         return true;
     }
     void walk (emit_fn e, void* c) { list.walk (e, c); }
@@ -335,7 +409,7 @@ struct SynthPicker
     {
         static juce::Typeface::Ptr tf = [] {
             juce::MemoryBlock mb;
-            return juce::File ("/root/gui/pdj/fontdata/decker.ttf").loadFileAsData (mb)
+            return juce::File (skin_font_path()).loadFileAsData (mb)
                        ? juce::Typeface::createSystemTypefaceFor (mb.getData(), mb.getSize()) : juce::Typeface::Ptr();
         }();
         if (tf == nullptr) return (int) std::strlen (s) * size / 2;
@@ -468,10 +542,54 @@ class TrackPopPage final : public Page
 public:
     using Page::Page;
     const char* title() const override { return "TRACK MENU > popup"; }
+    // [push2flow] the Push list browser: TRACK TYPE, SELECT CH, AS-1 BANK / PROGRAM, SELECT PLUGIN, SYNTH, NOTES TO
+    // (choose / cancel = this page's own selector push / BACK; the number boxes and the TRACK TYPE confirm are not lists)
+    tt::BigList* bigList()
+    {
+        if (req.mode == tracks::PopRequest::PluginSelect) return plug.open() ? &plug.list : nullptr;
+        if (req.mode == tracks::PopRequest::SynthSelect) return synth.typing() || ! synth.list.m.pop_open ? nullptr : &synth.list;
+        if (req.mode == tracks::PopRequest::NotesTo) return notesTo.list.m.pop_open ? &notesTo.list : nullptr;
+        return nullptr;
+    }
+    bool popList() const { return pop.kind == POP_NONE && isList() && list.m.pop_open; }
+    // the TRACK TYPE confirm (CANCEL / OK, touch only on the SP-16) as a two-row Push list: Push can answer it
+    bool confirmShown() const { return pop.kind == POP_CONFIRM; }
+    int confirmRow = 0;
+    bool pushList (PushList& l) override
+    {
+        if (confirmShown()) { l.title = "PARAMETERS WILL BE LOST"; l.n = 2; l.cursor = confirmRow; return true; }
+        if (auto* b = bigList()) return pushlist::fromPop (b->m, l);
+        return popList() && pushlist::fromPop (list.m, l);
+    }
+    void pushListRow (int i, char* out, int n, bool& ok) override
+    {
+        if (confirmShown()) { ok = i == 0 || i == 1; std::snprintf (out, (size_t) n, "%s", i == 0 ? "CANCEL" : i == 1 ? "OK" : ""); return; }
+        if (auto* b = bigList()) pushlist::popRow (b->m, i, out, n, ok); else pushlist::popRow (list.m, i, out, n, ok);
+    }
+    void pushListChoose() override
+    {
+        if (confirmShown()) { const int r = confirmRow; confirmRow = 0; if (r == 1) confirmOk(); else confirmCancel(); return; }
+        Page::pushListChoose();
+    }
+    void pushListCancel() override { if (confirmShown()) { confirmRow = 0; confirmCancel(); return; } if (programPop()) { pcCancel(); return; } Page::pushListCancel(); }   // [pcscroll] Cancel = back to the old program
+    void pushListMove (int i) override
+    {
+        if (confirmShown()) { confirmRow = juce::jlimit (0, 1, i); return; }
+        if (auto* b = bigList()) { b->m.pop_cursor = juce::jlimit (0, juce::jmax (0, b->m.pop_n - 1), i); b->scroll(); }
+        else if (popList()) { list.m.pop_cursor = juce::jlimit (0, juce::jmax (0, list.m.pop_n - 1), i); list.scroll(); if (programPop()) pcMove (list.m.pop_cursor); }   // [pcscroll]
+        repaintAll();
+    }
 
+    void leave() override { pcFlush(); }                                  // [pcscroll] a waiting program goes out
     void enter() override
     {
+        pc.reset(); pcTrack = app.model.selected;                          // [pcscroll]
         req = tracks::popRequest();
+        {   // [pcscroll] the program stored now (CANCEL goes back to it); -1 = none stored
+            const auto o0 = tracks::track (app, pcTrack).getChildWithName ("MidiTrackData").getChildWithName ("MidiOtherData");
+            pcOrig = o0.hasProperty ("programchange") ? (int) o0.getProperty ("programchange") : -1;
+            pcHadNode = o0.isValid();
+        }
         withDock = tt::midiDockArmed && req.mode == tracks::PopRequest::TrackType;   // [tidy2]
         as1 = false;
         pop = {};
@@ -482,18 +600,22 @@ public:
         synth.close();
         if (req.mode == tracks::PopRequest::PluginSelect) { plug.show (app, app.model.selected, false); return; }   // [plugintype]
         if (req.mode == tracks::PopRequest::SynthSelect) { synth.showMakers (app, app.model.selected); return; }   // [synthpick]
+        if (req.mode == tracks::PopRequest::NotesTo) { notesTo.show (app, app.model.selected); return; }   // [multitrack]
         if (req.mode == tracks::PopRequest::TrackType)
         {
             // [package] PLUGIN tracks hidden: the list ends at TORAIZ AS-1 (PLUGIN is last, rows stay types); a track
             // that already is PLUGIN keeps its row so the list can show it
-            const int types = feat::on (feat::PluginTracks) || ttype::of (td) == ttype::Plugin ? ttype::kCount : ttype::kCount - 1;
-            for (int i = 0; i < types; ++i) list.items.add (ttype::listName (i));
-            list.open ("TRACK TYPE", (int) ttype::of (td));
+            // [instruments] rows -> types (typeRows): INSTRUMENT always, after PLUGIN
+            const bool plugRow = feat::on (feat::PluginTracks) || ttype::of (td) == ttype::Plugin;
+            typeRows.clear();
+            for (int i = 0; i < ttype::kCount; ++i) if (i != ttype::Plugin || plugRow) { typeRows.push_back (i); list.items.add (ttype::listName (i)); }
+            list.open ("TRACK TYPE", rowOfType (ttype::of (td)));
         }
         else if (req.mode == tracks::PopRequest::SelectCh)
         {
             for (int i = 1; i <= 16; ++i) list.items.add ("CH." + juce::String (i));
-            list.open ("SELECT CH", juce::jmax (0, app.tm.midi_ch - 1));
+            const auto r = plugnotes::routeOf (app, app.model.selected);      // [multitrack] a part: the plug-in's channel
+            list.open ("SELECT CH", r.valid() ? r.ch : juce::jmax (0, app.tm.midi_ch - 1));
         }
         else if ((as1 = app.tm.kind == 3))   // [miditracks] stock AS-1: list popups (s_as1_bank / s_as1_prog, 2026-11-26)
         {
@@ -530,9 +652,10 @@ public:
         r.run (g, [this] (emit_fn e, void* c)
         {
             trackmenu_walk (&app.tm, e, c);
-            if (withDock && app.tm.kind >= 2 && tt::midiDock) tt::midiDock (e, c);   // [tidy2]
+            if (withDock && ! sp16_offscreen && app.tm.kind >= 2 && tt::midiDock) tt::midiDock (e, c);   // [tidy2]
             if (req.mode == tracks::PopRequest::PluginSelect) { plug.walk (e, c); return; }   // [plugintype]
             if (req.mode == tracks::PopRequest::SynthSelect) { synth.walk (e, c); return; }   // [synthpick]
+            if (req.mode == tracks::PopRequest::NotesTo) { notesTo.walk (e, c); return; }   // [multitrack]
             if (pop.kind != POP_NONE) popup_walk (&pop, e, c);
             else if (isList()) list.walk (e, c); else numpop_walk (&num, e, c);
         });
@@ -549,6 +672,12 @@ public:
             return false;
         }
         if (! down) return false;
+        if (req.mode == tracks::PopRequest::NotesTo)                       // [multitrack]
+        {
+            if (! std::strcmp (n, "selector")) { if (notesTo.pick (app, notesTo.list.m.pop_cursor)) { tracks::refreshTrackMenu (app); close(); } return true; }
+            if (! std::strcmp (n, "back")) { close(); return true; }
+            return false;
+        }
         if (req.mode == tracks::PopRequest::PluginSelect)                  // [plugintype]
         {
             if (! std::strcmp (n, "selector")) { if (plug.pick (app, plug.list.m.pop_cursor)) close(); return true; }
@@ -568,10 +697,12 @@ public:
     {
         const int d = ps.enc_delta[6];
         if (d != 0 && req.mode == tracks::PopRequest::PluginSelect) { plug.list.turn (d); repaintAll(); return; }   // [plugintype]
+        if (req.mode == tracks::PopRequest::NotesTo) { if (d != 0) { notesTo.list.turn (d); repaintAll(); } return; }   // [multitrack]
         if (req.mode == tracks::PopRequest::SynthSelect) { if (d != 0 && ! synth.typing()) { synth.list.turn (d); repaintAll(); } return; }   // [synthpick]
         if (d == 0 || pop.kind != POP_NONE) return;
-        if (isList()) { list.turn (d); repaintAll(); return; }
+        if (isList()) { list.turn (d); if (programPop()) pcMove (list.m.pop_cursor); repaintAll(); return; }   // [pcscroll]
         numV[num.focus] = juce::jlimit (0, 127, numV[num.focus] + d);
+        if (programPop()) pcMove (numV[0]);                                // [pcscroll]
         showNum();
     }
     bool touch (int x, int y) override
@@ -583,6 +714,13 @@ public:
             if (r >= 0) { if (synth.pick (app, r, app.held ("shift"))) { close(); return true; } }
             else if (r == -2) { close(); return true; }
             repaintAll();
+            return true;
+        }
+        if (req.mode == tracks::PopRequest::NotesTo)                       // [multitrack]
+        {
+            const int r = notesTo.list.rowAt (x, y);
+            if (r >= 0) { if (notesTo.pick (app, r)) { tracks::refreshTrackMenu (app); close(); } }
+            else if (r == -2) close();
             return true;
         }
         if (req.mode == tracks::PopRequest::PluginSelect)                  // [plugintype]
@@ -609,7 +747,8 @@ public:
             return true;
         }
         const int h = numpop_hit (&num, x, y);
-        if (h == 10 || h == -2) close();
+        if (h == 10 && programPop()) pcCancel();                           // [pcscroll] CANCEL: back to the old program
+        else if (h == 10 || h == -2) close();
         else if (h == 11) ok();
         else if (h == 0 || h == 1) { num.focus = h; repaintAll(); }
         return true;
@@ -617,16 +756,19 @@ public:
     void listScroll (int dy) override
     {
         if (req.mode == tracks::PopRequest::PluginSelect && dragRows (listAcc, dy, plug.list.m.pop_top, plug.list.m.pop_n, 14)) repaintAll();   // [plugintype]
+        if (req.mode == tracks::PopRequest::NotesTo && dragRows (listAcc, dy, notesTo.list.m.pop_top, notesTo.list.m.pop_n, 14)) repaintAll();   // [multitrack]
         if (req.mode == tracks::PopRequest::SynthSelect && ! synth.typing() && dragRows (listAcc, dy, synth.list.m.pop_top, synth.list.m.pop_n, 14)) repaintAll();   // [synthpick]
+        if (pop.kind == POP_NONE && isList() && dragRows (listAcc, dy, list.m.pop_top, list.m.pop_n, 14)) repaintAll();   // [bugfix] TRACK TYPE, SELECT CH, AS-1 PROGRAM
     }
     void tick() override
     {
         if (req.mode == tracks::PopRequest::PluginSelect && plug.rescanned (app)) repaintAll();   // [plugintype] a scan came back
         if (req.mode == tracks::PopRequest::SynthSelect && synth.tickDetect (app, app.nowSec())) repaintAll();   // [mididetect]
+        if (programPop() && pc.due (app.nowSec())) pcSend();              // [pcscroll] the newest scrolled program
     }
     TouchTarget touchTarget (int x, int y) override
     {
-        if (req.mode == tracks::PopRequest::PluginSelect) return TouchTarget::list();   // [plugintype]
+        if (req.mode == tracks::PopRequest::PluginSelect || req.mode == tracks::PopRequest::NotesTo) return TouchTarget::list();   // [plugintype] [multitrack]
         if (req.mode == tracks::PopRequest::SynthSelect && ! synth.typing()) return TouchTarget::list();   // [synthpick]
         if (pop.kind != POP_NONE)
         {
@@ -643,6 +785,7 @@ private:
     bool withDock = false;                                                 // [tidy2]
     tt::PluginPicker plug;                                                 // [plugintype] SELECT PLUGIN over the hub
     SynthPicker synth;                                                     // [synthpick] SYNTH over the MIDI hub
+    tt::NotesToPicker notesTo;                                             // [multitrack] NOTES TO over the MIDI hub
     int listAcc = 0;
     tracks::PopRequest req;
     tt::ListPop list;
@@ -652,42 +795,93 @@ private:
     char buf[2][8] {};
     popup_t pop {};                               // [miditracks] the TRACK TYPE confirm
     ttype::Type pending = ttype::Sample;
+    std::vector<int> typeRows;                                             // [instruments] TRACK TYPE row -> type
+    int rowOfType (int ty) const { for (size_t i = 0; i < typeRows.size(); ++i) if (typeRows[i] == ty) return (int) i; return 0; }
 
     // [miditracks] stock (emulator 2026-11-26, private/ref/stock_pages/mt_tt_*.png): a MIDI / TORAIZ AS-1 track whose
     // steps hold MIDI-only locks (anything but NOTE / VELOCITY) asks before it becomes SAMPLE / THRU ("TRACK TYPE /
     // those locks (NOTE / VELOCITY stay, as on stock). Patterns looked at: every pattern of the scene (stock: UNVERIFIED).
-    bool needsConfirm (ttype::Type nt)
+    bool locksLost (ttype::Type nt)
     {
         const auto cur = ttype::of (tt::selTrack (app));
         return nt != cur && ttype::isMidiFamily (cur) && ! ttype::isMidiFamily (nt)
             && app.seq != nullptr && app.seq->trackLocks (app.model.selected, false) > 0;
     }
+    // [multitrack] a NOTES TO track that becomes another type (AS-1 included) loses its route: asked too
+    bool routeLost (ttype::Type nt) { return nt != ttype::Midi && plugnotes::routeOf (app, app.model.selected).valid(); }
+    bool needsConfirm (ttype::Type nt) { return locksLost (nt) || routeLost (nt); }
     void confirmOpen (ttype::Type nt)
     {
-        pending = nt;
+        pending = nt; confirmRow = 0;                                   // [push2flow] Push's cursor starts on CANCEL
         pop = {}; pop.kind = POP_CONFIRM; pop.title = "TRACK TYPE";
         pop.lines[0] = "Parameters will be lost."; pop.lines[1] = "Are you sure you want to change?";
         pop.buttons[0] = "CANCEL"; pop.buttons[1] = "OK"; pop.focus = -1;
-        logLine ("TRACK TYPE confirm (MIDI locks)");
+        logLine (juce::String ("TRACK TYPE confirm (") + (routeLost (nt) ? "NOTES TO route" : "MIDI locks") + ")");
         repaintAll();
     }
     void confirmCancel()
     {
         pop = {};
-        list.open ("TRACK TYPE", (int) ttype::of (tt::selTrack (app)));
+        list.open ("TRACK TYPE", rowOfType (ttype::of (tt::selTrack (app))));
         repaintAll();
     }
     void confirmOk()
     {
         pop = {};
-        if (app.seq != nullptr) app.seq->trackLocks (app.model.selected, true);
+        if (app.seq != nullptr && locksLost (pending)) app.seq->trackLocks (app.model.selected, true);
         tracks::setTrackType (app, pending);
         tracks::refreshTrackMenu (app);
         close();
     }
 
     bool isList() const { return req.mode == tracks::PopRequest::TrackType || req.mode == tracks::PopRequest::SelectCh || as1; }
-    void close() { app.go (req.back); }
+    void close() { pcFlush(); app.go (req.back); }
+    // ---- [pcscroll] PROGRAM CHANGE on every step (midi/PcScroll.h)
+    pcscroll::Throttle pc;
+    int pcTrack = 0;                                                       // the track the popup opened on
+    bool programPop() const { return req.mode == tracks::PopRequest::Program; }
+    juce::ValueTree pcOther() { return tracks::track (app, pcTrack).getOrCreateChildWithName ("MidiTrackData", nullptr).getOrCreateChildWithName ("MidiOtherData", nullptr); }
+    void pcMove (int v)
+    {
+        auto o = pcOther();
+        if ((int) o.getProperty ("programchange", -1) != v) { o.setProperty ("programchange", v, nullptr); tracks::refreshTrackMenu (app); }
+        if (pc.move (app.nowSec(), v)) pcSend();
+    }
+    void pcSend()
+    {
+        miditrack::sendBankProgram (app.midi, pcTrack, tracks::track (app, pcTrack));
+        logLine ("PROGRAM CHANGE " + juce::String (pc.sent) + " sent while scrolling (track " + juce::String (pcTrack + 1) + ")");
+    }
+    void pcFlush() { if (programPop() && pc.flush (app.nowSec())) pcSend(); }
+    int pcOrig = -1;                                                       // the program stored at the open (-1 none)
+    bool pcHadNode = true;                                                 // MidiOtherData was there at the open
+    void pcCancel()
+    {
+        auto o = pcOther();
+        const bool sentOther = pc.sent >= 0 && pc.sent != pcOrig;            // scrolling sent a different program
+        pc.reset();                                                          // a waiting send is dropped
+        if (pcOrig < 0)
+        {
+            o.removeProperty ("programchange", nullptr);                     // unset again; nothing known to send
+            if (! pcHadNode && o.getNumProperties() == 0 && o.getNumChildren() == 0) o.getParent().removeChild (o, nullptr);
+            logLine ("PROGRAM CHANGE cancelled: no program was stored, none sent (track " + juce::String (pcTrack + 1) + ")");
+        }
+        else
+        {
+            o.setProperty ("programchange", pcOrig, nullptr);
+            if (sentOther) { pc.sent = pc.want = pcOrig; pcSend(); }
+            logLine ("PROGRAM CHANGE cancelled: back to " + juce::String (pcOrig) + (sentOther ? " (sent again)" : ""));
+        }
+        tracks::refreshTrackMenu (app);
+        app.go (req.back);                                                   // (close() would flush: nothing waits now)
+    }
+    // OK / a row picked: the program is stored; it goes out unless the scroll already sent it (no second patch load).
+    // Not scrolled at all: sent as stock's OK does (a way to send the program again).
+    void pcCommit (int v)
+    {
+        pcMove (v);                                                         // stores; sends now if nothing went out yet
+        if (pc.flush (app.nowSec())) pcSend();                              // a waiting one: now
+    }
     void showNum()
     {
         for (int i = 0; i < 2; ++i)
@@ -701,10 +895,10 @@ private:
         const int t = app.model.selected;
         if (req.mode == tracks::PopRequest::TrackType)
         {
-            const auto nt = (ttype::Type) juce::jlimit (0, ttype::kCount - 1, row);
+            const auto nt = (ttype::Type) (row >= 0 && row < (int) typeRows.size() ? typeRows[(size_t) row] : 0);   // [instruments]
             if (needsConfirm (nt)) { confirmOpen (nt); return; }
             tracks::setTrackType (app, nt);
-            if (nt == ttype::Plugin)                                        // [plugintrack] then SELECT PLUGIN
+            if (ttype::isPluginLike (nt))                                   // [plugintrack] then SELECT PLUGIN ([instruments] engines first)
             {                                                               // [plugintype] over the PLUGIN hub
                 req = { tracks::PopRequest::PluginSelect, PageId::TrackMenu };
                 tracks::refreshTrackMenu (app);
@@ -713,6 +907,11 @@ private:
                 return;
             }
         }
+        else if (as1 && programPop())                    // [pcscroll] AS-1 PROGRAM CHANGE row picked
+        {
+            pcCommit (row);
+            logLine ("PROGRAM CHANGE " + list.items[row]);
+        }
         else if (as1)                                    // [miditracks] AS-1 bank = banksellsb, program = programchange
         {
             auto td = tt::selTrack (app);
@@ -720,6 +919,12 @@ private:
             o.setProperty (req.mode == tracks::PopRequest::Bank ? "banksellsb" : "programchange", row, nullptr);
             miditrack::sendBankProgram (app.midi, t, td);
             logLine (juce::String (req.mode == tracks::PopRequest::Bank ? "BANK SELECT " : "PROGRAM CHANGE ") + list.items[row]);
+        }
+        else if (const auto r = plugnotes::routeOf (app, t); r.valid())   // [multitrack] a part: the plug-in's channel (the
+        {                                                                  // stock MIDI OUT channel stays as it is)
+            plugnotes::setRoute (app, t, { r.track, row });
+            tracks::refreshTile (app, t);
+            logLine ("track " + juce::String (t + 1) + " SELECT CH " + juce::String (row + 1) + " (NOTES TO T" + juce::String (r.track + 1) + ")");
         }
         else
         {
@@ -735,8 +940,8 @@ private:
         auto td = tt::selTrack (app);
         auto o = td.getOrCreateChildWithName ("MidiTrackData", nullptr).getOrCreateChildWithName ("MidiOtherData", nullptr);
         if (req.mode == tracks::PopRequest::Bank) { o.setProperty ("bankselmsb", numV[0], nullptr); o.setProperty ("banksellsb", numV[1], nullptr); }
-        else o.setProperty ("programchange", numV[0], nullptr);
-        miditrack::sendBankProgram (app.midi, app.model.selected, td);
+        if (programPop()) pcCommit (numV[0]);                              // [pcscroll] not sent twice
+        else miditrack::sendBankProgram (app.midi, app.model.selected, td);
         logLine (juce::String (num.title) + " " + juce::String (num.value[0]) + (num.nbox == 2 ? " " + juce::String (num.value[1]) : juce::String()));
         tracks::refreshTrackMenu (app);
         close();
@@ -763,10 +968,11 @@ public:
         lastTrack = app.model.selected;
         list.m.pop_open = 0;
         kbInit = false;                                   // [tidy2] the keyboard window follows NOTE on every entry (stock S12)
-        tt::midiDock = [this] (emit_fn e, void* c) { walkDock (e, c); };      // [tidy2]
+        if (! sp16_offscreen) tt::midiDock = [this] (emit_fn e, void* c) { walkDock (e, c); };      // [tidy2]
         if (app.tm.kind < 2) { app.go (PageId::TrackMenu); return; }
         fillView();
     }
+    void treeEdited() override { tracks::refreshTrackMenu (app); if (app.tm.kind >= 2) fillView(); repaintAll(); }   // [pushpage]
 
     void paint (JuceRenderer& r, juce::Graphics& g) override
     {
@@ -861,6 +1067,7 @@ public:
         return true;
     }
     void touchUp() override { barDrag = false; }
+    void listScroll (int dy) override { if (list.m.pop_open && dragRows (listAcc, dy, list.m.pop_top, list.m.pop_n, 14)) repaintAll(); }   // [bugfix] MIDI CC / INSTRUMENT lists
     TouchTarget touchTarget (int x, int y) override
     {
         if (list.m.pop_open) return TouchTarget::list();
@@ -911,7 +1118,7 @@ private:
     {
         if (const int hs = lockStep(); hs >= 0)
         {
-            app.seq->setStepMidiParam (app.model.selected, hs, kNoteLockId[0], n);
+            app.seq->setNoteParam (app.model.selected, hs, kNoteLockId[0], n);
             app.seq->stepKnobTurned();
         }
         else
@@ -944,7 +1151,7 @@ private:
             auto val = [&] (int k, const char* prop, int dflt)
             {
                 if (hs >= 0)
-                    if (const int32_t l = app.seq->stepParam (app.model.selected, hs, kNoteLockId[k]); l != seq::kNoLock) { red[k] = 2; return (int) l; }
+                    if (const int32_t l = app.seq->noteParam (app.model.selected, hs, kNoteLockId[k]); l != seq::kNoLock) { red[k] = 2; return (int) l; }
                 return (int) n.getProperty (prop, dflt);
             };
             const int vel = val (1, "velocity", 100);
@@ -1028,6 +1235,7 @@ private:
         if (page == 0) md.clear();                                                 // [motionrec] NOTE dock: no lanes
         // the full page
         cc.home = &app.model; cc.page = page; cc.midi_ch = app.tm.midi_ch;
+        std::snprintf (cc.route, sizeof cc.route, "%s", app.tm.route);   // [multitrack]
         if (page > 0)
         {
             auto c = miditrack::cc (t, page);
@@ -1039,21 +1247,21 @@ private:
                 juce::String name;
                 if (! miditrack::hasCcNo (page, k))       // [tidy2] stock tt_cc1_full.png: two lines "Pitch / Bend"
                 {
-                    guide::copyUtf8 (cc.name[k][0], 24, k == 0 ? "Pitch" : "After");
-                    guide::copyUtf8 (cc.name[k][1], 24, k == 0 ? "Bend" : "Touch");
+                    guide::copyUtf8 (cc.name[k][0], 24, k == 0 ? "PITCH" : "AFTER");   // [uxleft] CAPS (UI_STYLE 3)
+                    guide::copyUtf8 (cc.name[k][1], 24, k == 0 ? "BEND" : "TOUCH");
                     continue;
                 }
                 else if (MidiHub::bound (t, page, k))         // [midiguides] "CC #28/60" / "NRPN 1:3" + the guide name
                 {
                     guide::copyUtf8 (cc.top[k], sizeof cc.top[k], guide::msgText (MidiHub::binding (t, page, k)));
-                    name = juce::String::fromUTF8 (paramName (t, k).c_str());
+                    name = juce::String::fromUTF8 (guide::upper (paramName (t, k)).c_str());   // [uxleft] CAPS
                 }
                 else
                 {
                     const int no = miditrack::ccNo (t, page, k);                   // [midicc34]
                     std::snprintf (cc.top[k], sizeof cc.top[k], "CC #%d", no);
                     for (int l = 0; l < 3; ++l)                                  // [tidy3] stock's own lines (CcLines.h)
-                        guide::copyUtf8 (cc.name[k][l], 24, cclines::line (a, no, l));
+                        guide::copyUtf8 (cc.name[k][l], 24, guide::upper (cclines::line (a, no, l)));   // [uxleft] CAPS
                     continue;
                 }
                 wrap (name, cc.name[k]);
@@ -1089,9 +1297,9 @@ private:
             static const int def[6] = { 60, 100, 4, 0, 0, 0 }, lo[6] = { 0, 1, 1, -127, -127, -127 }, hi[6] = { 127, 127, 256, 127, 127, 127 };
             if (const int hs = lockStep(); hs >= 0)
             {
-                const int32_t l = app.seq->stepParam (tr, hs, kNoteLockId[k]);
+                const int32_t l = app.seq->noteParam (tr, hs, kNoteLockId[k]);
                 const int v = juce::jlimit (lo[k], hi[k], (l == seq::kNoLock ? (int) n.getProperty (prop[k], def[k]) : (int) l) + (k != 0 ? tracks::accel (d) : d));
-                app.seq->setStepMidiParam (tr, hs, kNoteLockId[k], v);
+                app.seq->setNoteParam (tr, hs, kNoteLockId[k], v);
                 app.seq->stepKnobTurned();
                 logLine (juce::String ("NOTE ") + prop[k] + " lock step " + juce::String (hs + 1) + " = " + juce::String (v));
                 fillView();
@@ -1141,8 +1349,9 @@ private:
         auto c = miditrack::ccMake (t, page);                                    // [midicc34]
         const auto prop = miditrack::activeProp (page, k);
         const int on = (int) c.getProperty (prop, 0) ? 0 : 1;
-        c.setProperty (prop, on, nullptr);               // [miditracks] stock sends nothing here (MidiTrack.h header)
-        miditrack::pushSlots (app.midi, app.model.selected, t);   // [midiguides] the step locks follow ACTIVE
+        c.setProperty (prop, on, nullptr);
+        if (on) miditrack::sendParam (app.midi, app.model.selected, t, page, k);   // [mod163] switched on: its value goes out, as on stock
+        else miditrack::pushSlots (app.midi, app.model.selected, t);   // [midiguides] the step locks follow ACTIVE
         logLine ("MIDI CC" + juce::String (page) + " PARAMETER" + juce::String (k + 1) + (on ? " ACTIVE" : " not active"));
         fillView();
     }
@@ -1190,7 +1399,7 @@ private:
         {
             juce::String head = "INSTRUMENT: ";
             if (g != nullptr) head << juce::String::fromUTF8 ((g->manufacturer + " " + g->device).c_str());
-            else head << (rel.isNotEmpty() ? rel.upToLastOccurrenceOf (".", false, false).replace ("/", " ") + " (missing)" : juce::String ("NONE"));
+            else head << (rel.isNotEmpty() ? rel.upToLastOccurrenceOf (".", false, false).replace ("/", " ") + " (MISSING)" : juce::String ("NONE"));
             list.add (head.toStdString(), -2);
         }
         const auto curKey = miditrack::cc (t, page).getProperty (slotProp (k, "Guide")).toString().toStdString();
@@ -1207,7 +1416,7 @@ private:
                     const auto& p = g->params[i];
                     if (p.section != sec) continue;
                     if (isBound && p.key() == curKey) value = (int) list.rows.size();
-                    list.add ("    " + p.name + " (" + guide::msgText (p.bind) + ")", 1000 + (int) i);
+                    list.add ("    " + guide::upper (p.name) + " (" + guide::msgText (p.bind) + ")", 1000 + (int) i);   // [uxleft] CAPS
                 }
             }
             list.add ("MIDI CC", -1);
@@ -1220,7 +1429,7 @@ private:
         {
             char b[96]; midinames::label (a, ccs[i], b, sizeof b);
             if (! isBound && ccs[i] == cur) value = (int) list.rows.size();
-            list.add ((g != nullptr ? "    " : "") + std::string (b), ccs[i]);
+            list.add ((g != nullptr ? "    " : "") + guide::upper (b), ccs[i]);                  // [uxleft] CAPS (UI_STYLE 3)
         }
         list.open ("MIDI CC", juce::jmax (0, value));
         if (value < 0) list.m.pop_value = -1;
@@ -1329,15 +1538,66 @@ private:
     }
 };
 
-// ---- UTILITY > TOUCH STRIP SETTING (USER1) / (USER2) ------------------------------------------------------------------
+// [striprows] SELECT PARAMETER of the TOUCH STRIP SETTING and AFTERTOUCH SETTING pages: the strip's grouped rows (stock's order,
+// ours after them); pad = the aftertouch list: without the MIDI, LFO and SEQUENCE groups, + the selected INSTRUMENT track's
+// parameters. What a package hides (mod::listHide) is not offered. tag = index into strip::allRows, or kInst + destination id.
+struct ParamPicker
+{
+    static constexpr int kInst = 100000;
+    tt::BigList list;
+    bool open() const { return list.m.pop_open != 0; }
+    void close() { list.m.pop_open = 0; }
+    static int destOf (int tag)
+    {
+        if (tag >= kInst) return tag - kInst;
+        int n = 0;
+        const strip::PickRow* k = strip::allRows (n);
+        return tag >= 0 && tag < n && ! k[tag].header ? k[tag].dest : 0;
+    }
+    template <typename Name, typename Cur> void show (bool pad, Name&& name, Cur&& isCurrent)
+    {
+        std::vector<int> shown ((size_t) mod::kMaxDests * 2);
+        shown.resize ((size_t) mod::destList (2, shown.data(), (int) shown.size()));
+        int n = 0, value = -1, header = -1;
+        const strip::PickRow* k = strip::allRows (n);
+        list.clear();
+        for (int i = 0; i < n; ++i)
+        {
+            if (k[i].header) { header = i; continue; }
+            const auto kind = mod::kindOf (k[i].dest);
+            if (pad && (kind == mod::KNone || kind == mod::KMidi)) continue;
+            if (k[i].target >= strip::kOwnDest && std::find (shown.begin(), shown.end(), (int) k[i].dest) == shown.end()) continue;
+            if (header >= 0) { list.add (k[header].label, -1); header = -1; }
+            if (isCurrent (k[i])) value = (int) list.rows.size();
+            list.add (("    " + name (k[i]).fromFirstOccurrenceOf (" > ", false, false)).toStdString(), i);
+        }
+        if (pad)
+        {
+            bool first = true;
+            for (const int id : shown)
+            {
+                if (mod::kindOf (id) != mod::KInst) continue;
+                const auto l = munits::name (id);
+                if (first) { list.add (l.upToFirstOccurrenceOf (" > ", false, false).toStdString(), -1); first = false; }
+                if (isCurrent (strip::PickRow { 0, "", 0, (int16_t) id, 0, 0 })) value = (int) list.rows.size();
+                list.add (("    " + l.fromFirstOccurrenceOf (" > ", false, false)).toStdString(), kInst + id);
+            }
+        }
+        list.open ("SELECT PARAMETER", juce::jmax (0, value));
+        if (value < 0) list.m.pop_value = -1;
+    }
+    void move (int i) { list.m.pop_cursor = juce::jlimit (0, juce::jmax (0, list.m.pop_n - 1), i); list.skip (1); list.scroll(); }
+};
+
+// ---- UTILITY > PROJECT > TOUCH STRIP SETTING (USER1) / (USER2) ------------------------------------------------------------------
 class StripUserPage final : public Page
 {
 public:
-    bool popupOpen() const override { return picker.m.pop_open != 0; }  // [uitweaks] a popup: no header BPM box (Shell)
+    bool popupOpen() const override { return picker.open(); }  // [uitweaks] a popup: no header BPM box (Shell)
     StripUserPage (AppContext& c, int u) : Page (c), user (u) {}
-    const char* title() const override { return user == 0 ? "UTILITY > TOUCH STRIP SETTING (USER1)" : "UTILITY > TOUCH STRIP SETTING (USER2)"; }
+    const char* title() const override { return user == 0 ? "UTILITY > PROJECT > TOUCH STRIP SETTING (USER1)" : "UTILITY > PROJECT > TOUCH STRIP SETTING (USER2)"; }
 
-    void enter() override { cursor = 0; picker.m.pop_open = 0; repaintAll(); }
+    void enter() override { cursor = 0; picker.close(); repaintAll(); }
 
     void paint (JuceRenderer& r, juce::Graphics& g) override
     {
@@ -1347,12 +1607,8 @@ public:
             u.home = &app.model; u.n = 0;
             utility_walk (&u, e, c);                                        // black, status bar, header (gear lit)
             fillRect (e, c, 18, 108, 764, 344, 0xff000000u);
-            // [tidy2] stock tt_user1.png: "HOME > UTILITY > TOUCH STRIP SETTING (USER1)" = UTILITY _off, joint, title picture
-            // p0083 / p0084 (text x 149..358, y 10..21)
-            statusbar_restore (70, 330, e, c);                              // [uipolish] A6: the status bar's own base, not #000
-            for (const auto& [nm, x, y] : { std::tuple<const char*, int, int> { "p0061_titleutility_off", 74, 10 }, { "p0051_titlejoint", 133, 13 },
-                                            { user == 0 ? "p0083_titletstripsetting1_on" : "p0084_titletstripsetting2_on", 144, 10 } })
-                if (image_t* im = skin_picture (nm)) { draw_op_t o {}; o.kind = OP_IMAGE; o.im = im; o.x = x; o.y = y; o.w = im->w; o.h = im->h; o.opacity = 100; e (c, &o); }
+            // [utilmenu] the category in the path (stock: "HOME > UTILITY > TOUCH STRIP SETTING (USER1)", title pictures)
+            utility_walk_crumb (user == 0 ? "PROJECT > TOUCH STRIP SETTING (USER1)" : "PROJECT > TOUCH STRIP SETTING (USER2)", e, c);
             skin_sliced ("p0001_genbtn", "1nrm", 18, 108, 112, 64, e, c);
             text (e, c, "DELETE", 18, 144, 112, 12, 0xffffffffu, 1, 132);     // [tidy3] stock: 44 px wide, top 135
             skin_sliced ("p0401_listtitle", nullptr, 146, 108, 636, 28, e, c);
@@ -1386,45 +1642,50 @@ public:
             else { std::snprintf (k[1].value, sizeof k[1].value, "0"); std::snprintf (k[3].value, sizeof k[3].value, "0"); k[1].dim = k[3].dim = 1;
                    k[1].gauge = k[3].gauge = 1; }                                // [tidy3] stock draws the empty gauges too
             midi_walk_dock (lb, red, k, nullptr, e, c);
-            if (picker.m.pop_open) picker.walk (e, c);
+            if (picker.open()) picker.list.walk (e, c);
         });
     }
 
     bool button (const char* n, bool down) override
     {
         if (! down) return false;
-        if (! std::strcmp (n, "selector")) { if (picker.m.pop_open) choose (picker.m.pop_cursor); else openPicker(); return true; }
-        if (! std::strcmp (n, "back")) { if (picker.m.pop_open) { picker.m.pop_open = 0; repaintAll(); } else app.go (PageId::Utility); return true; }
+        if (! std::strcmp (n, "selector")) { if (picker.open()) choose (picker.list.m.pop_cursor); else openPicker(); return true; }
+        if (! std::strcmp (n, "back")) { if (picker.open()) { picker.close(); repaintAll(); } else app.go (PageId::Utility); return true; }
         return false;
     }
     void encoders (const panel_state_t& ps) override
     {
         if (const int d = ps.enc_delta[6])
         {
-            if (picker.m.pop_open) { picker.turn (d); skipHeader (d); }
+            if (picker.open()) picker.list.turn (d);
             else cursor = juce::jlimit (0, 7, cursor + (d > 0 ? 1 : -1));
             repaintAll();
         }
-        if (picker.m.pop_open) return;
+        if (picker.open()) return;
         for (int k : { 1, 3 }) if (const int d = ps.enc_delta[k]) edge (k == 1, d);
     }
     bool touch (int x, int y) override
     {
-        if (picker.m.pop_open)
+        if (picker.open())
         {
-            const int r = picker.rowAt (x, y);
-            if (r >= 0) choose (r); else if (r == -2) { picker.m.pop_open = 0; repaintAll(); }
+            const int r = picker.list.rowAt (x, y);
+            if (r >= 0) choose (r); else if (r == -2) { picker.close(); repaintAll(); }
             return true;
         }
         if (x >= 18 && x < 130 && y >= 108 && y < 172) { remove(); return true; }
         if (x >= 146 && x < 767 && y >= 143 && y < 143 + 8 * 28) { const int r = (y - 143) / 28; if (r == cursor) openPicker(); else { cursor = r; repaintAll(); } return true; }
         return false;
     }
+    // [striprows] the picker is long now: a finger scrolls it, Push shows it as its list
+    TouchTarget touchTarget (int, int) override { return picker.open() ? TouchTarget::list() : TouchTarget {}; }
+    void listScroll (int dy) override { if (picker.open() && dragRows (listAcc, dy, picker.list.m.pop_top, picker.list.m.pop_n, 14)) repaintAll(); }
+    bool pushList (PushList& l) override { return picker.open() && pushlist::fromPop (picker.list.m, l); }
+    void pushListRow (int i, char* out, int n, bool& ok) override { if (picker.open()) pushlist::popRow (picker.list.m, i, out, n, ok); else { ok = false; if (n > 0) out[0] = 0; } }
+    void pushListMove (int i) override { if (picker.open()) { picker.move (i); repaintAll(); } }
 
 private:
     int user, cursor = 0;
-    tt::ListPop picker;
-    std::vector<int> rowIdx;
+    ParamPicker picker;
 
     static void fillRect (emit_fn e, void* c, int x, int y, int w, int h, uint32_t argb)
     { draw_op_t o; std::memset (&o, 0, sizeof o); o.kind = OP_FILL; o.x = x; o.y = y; o.w = w; o.h = h; o.argb = argb; e (c, &o); }
@@ -1434,10 +1695,16 @@ private:
         o.kind = OP_TEXT; o.text = s; o.x = x; o.y = base; o.w = w; o.h = size + 6; o.size = size; o.xscale = xscale ? xscale : UTIL_TEXT_XSCALE;
         o.argb = argb; o.align = align; e (c, &o);
     }
-    // stock display units: PITCH in tenths of a semitone shown "-24.0" / "+24.0"; others as numbers (UNVERIFIED units)
-    static juce::String fmt (const strip::PickRow* r, int v)
+    // stock display units: PITCH in tenths of a semitone shown "-24.0" / "+24.0"; effect parameters as on their page; others as numbers
+    juce::String fmt (const strip::PickRow* r, int v)
     {
+        if (r->target >= strip::kOwnDest) return munits::text (app, r->dest, v);        // [striprows] ours: the effect page's text
         if (r->target == 0) return (v > 0 ? "+" : "") + juce::String (v / 10.0, 1);
+        if (r->target >= 0x10000 && r->target < strip::kOwnTarget)                      // [striprows] stock's effect rows: the effect's
+        {                                                                              // own units too ("20000", "1.0"), as on stock
+            int lo, hi; munits::ownRange (r->dest, lo, hi);
+            return munits::text (app, r->dest, munits::fromNorm ((double) (v - r->lo) / juce::jmax (1, r->hi - r->lo), lo, hi));
+        }
         return juce::String (v);
     }
     // [midiguides] a MIDI CC row names the selected track's guide parameter: "MIDI CC1 > PARAMETER3 (Filter cutoff)"
@@ -1452,7 +1719,7 @@ private:
         const auto td = tt::selTrack (app);
         if (! ttype::isMidiFamily (ttype::of (td)) || ! MidiHub::bound (td, page, k)) return s;
         auto key = miditrack::cc (td, page).getProperty ("sp16Param" + juce::String (k + 1) + "Guide").toString();   // (page 1..4)
-        return s + " (" + key.fromFirstOccurrenceOf ("\t", false, false) + ")";
+        return s + " (" + key.fromFirstOccurrenceOf ("\t", false, false).toUpperCase() + ")";   // [uxleft] CAPS
     }
     juce::ValueTree item (int i)
     {
@@ -1462,44 +1729,19 @@ private:
     void openPicker()
     {
         if (app.project == nullptr) return;
-        int n = 0;
-        const strip::PickRow* k = strip::allRows (n);
-        picker.items.clear(); rowIdx.clear();
         const int cur = strip::itemTarget (item (cursor));                  // [midicc34]
-        int value = 1;
-        for (int i = 0; i < n; ++i)
-        {
-            juce::String s (k[i].label);
-            if (! k[i].header) s = "    " + named (&k[i]).fromFirstOccurrenceOf (" > ", false, false);
-            picker.items.add (s); rowIdx.push_back (i);
-            if (! k[i].header && k[i].target == cur) value = i;
-        }
-        picker.open ("SELECT PARAMETER", value);
+        picker.show (false, [this] (const strip::PickRow& r) { return named (&r); }, [cur] (const strip::PickRow& r) { return r.target == cur; });
         repaintAll();
-    }
-    void skipHeader (int d)
-    {
-        int n = 0;
-        const strip::PickRow* k = strip::allRows (n);
-        int c = picker.m.pop_cursor;
-        while (c >= 0 && c < n && k[c].header) c += d > 0 ? 1 : -1;
-        if (c < 0 || c >= n) c = picker.m.pop_cursor - (d > 0 ? 1 : -1);
-        picker.m.pop_cursor = juce::jlimit (0, n - 1, c); picker.scroll();
     }
     void choose (int row)
     {
+        const int tag = row >= 0 && row < (int) picker.list.tag.size() ? picker.list.tag[(size_t) row] : -1;
         int n = 0;
         const strip::PickRow* k = strip::allRows (n);
-        picker.m.pop_open = 0;
-        if (row < 0 || row >= n || k[row].header) { repaintAll(); return; }
-        auto it = item (cursor);
-        // [midicc34] our CC3 / CC4 rows: stock's target stays 255 (none), ours in sp16Target
-        const bool own = k[row].target >= strip::kOwnTarget;
-        it.setProperty ("target", own ? 255 : k[row].target, nullptr);
-        if (own) it.setProperty ("sp16Target", k[row].target, nullptr); else it.removeProperty ("sp16Target", nullptr);
-        it.setProperty ("bottomValue", k[row].lo, nullptr);           // stock: a fresh pick = the range ends
-        it.setProperty ("topValue", k[row].hi, nullptr);
-        logLine (juce::String ("TOUCH STRIP USER") + juce::String (user + 1) + " item " + juce::String (cursor + 1) + " = " + k[row].label);
+        picker.close();
+        if (tag < 0 || tag >= n || k[tag].header) { repaintAll(); return; }
+        strip::writeItem (item (cursor), k[tag], k[tag].lo, k[tag].hi);        // stock: a fresh pick = the range ends
+        logLine (juce::String ("TOUCH STRIP USER") + juce::String (user + 1) + " item " + juce::String (cursor + 1) + " = " + k[tag].label);
         repaintAll();
     }
     void remove()
@@ -1518,7 +1760,7 @@ private:
         const auto cur = strip::readItem (app.project, user, cursor);
         if (cur.row == nullptr) return;
         const int v = juce::jlimit (cur.row->lo, cur.row->hi, (bottom ? cur.bottom : cur.top) + tracks::accel (d));
-        item (cursor).setProperty (bottom ? "bottomValue" : "topValue", v, nullptr);
+        strip::writeItem (item (cursor), *cur.row, bottom ? v : cur.bottom, bottom ? cur.top : v);   // [striprows] as stock keeps them
         repaintAll();
     }
 };

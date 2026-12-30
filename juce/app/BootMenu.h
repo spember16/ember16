@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // [bootmenu] Running as an app of the community boot menu (github.com/freesp16/bootmenu v1.1.0, a separate GPL program
 // we are only started by; none of its code is used here). Plain POSIX C++, no JUCE (Mac test: tools/bootmenu_test.sh).
 //
@@ -16,6 +18,7 @@
 // - Pulling the stick: SIGTERM, 3 s, SIGKILL, then the official app is started again.
 // This file: the session facts, our own capped log on the stick (a tee of fd 2), and the USB MASS STORAGE rule.
 #pragma once
+#include "../../src/plat/plat_storage.h"        // [plat] the data / internal / stick paths
 #include <atomic>
 #include <cerrno>
 #include <cstdio>
@@ -47,8 +50,8 @@ inline std::string appId() { const char* v = env ("BOOTMENU_APP_ID"); return v !
 // [sp16boot] The boot menu may also run from the unit's own eMMC (a folder such as /mnt/emmc/sp16boot, started at power-on
 // by the internal launcher's start-up hook): its "stick" is then that folder, not a USB stick. A real stick plugged in
 // later is still /media/usb1/sda1 (projects, samples), and pulling it does not end the session.
-inline bool sessionOnStick (const char* stick) { return stick != nullptr && std::strncmp (stick, "/media/", 7) == 0; }
-inline bool sessionOnEmmc (const char* stick) { return stick != nullptr && std::strncmp (stick, "/mnt/emmc/", 10) == 0; }
+inline bool sessionOnStick (const char* stick) { return stick != nullptr && std::strncmp (stick, PLAT_MEDIA_DIR, sizeof PLAT_MEDIA_DIR - 1) == 0; }
+inline bool sessionOnEmmc (const char* stick) { return stick != nullptr && std::strncmp (stick, PLAT_EMMC_DIR "/", sizeof (PLAT_EMMC_DIR "/") - 1) == 0; }
 inline bool onStick() { return sessionOnStick (env ("BOOTMENU_STICK")); }
 
 // [usbstop] Ember16 boot's runner and its stick watcher keep the session log (<stick>/bootmenu.log) open for writing,
@@ -85,15 +88,28 @@ inline bool onEmmc() { return sessionOnEmmc (env ("BOOTMENU_STICK")); }
 inline std::string stickNote (const char* stick)
 {
     if (stick == nullptr) return "";
-    if (std::strcmp (stick, "/media/usb1/sda1") == 0) return "";
+    if (std::strcmp (stick, PLAT_STICK_DIR) == 0) return "";
     if (sessionOnEmmc (stick))
-        return std::string ("boot menu: running from the internal eMMC (") + stick + "); USB projects ($Ext0) stay on /media/usb1/sda1 when a stick is in";
-    return std::string ("boot menu: WARNING the stick is not /media/usb1/sda1: USB projects ($Ext0) are looked for there");
+        return std::string ("boot menu: running from the internal eMMC (") + stick + "); USB projects ($Ext0) stay on " PLAT_STICK_DIR " when a stick is in";
+    return std::string ("boot menu: WARNING the stick is not " PLAT_STICK_DIR ": USB projects ($Ext0) are looked for there");
 }
 
 // Our log on the stick: <stick>/<id>-data/sp16app.log (the app's own data folder, beside our settings; the menu's
 // bootmenu.log keeps getting everything too).
 inline std::string logPath (const char* stick, const std::string& id) { return std::string (stick) + "/" + id + "-data/sp16app.log"; }
+#if ! SP16_PLAT_STOCK
+// [log-612] The 6.12 init (newkernel sp16-app-init.sh) starts us with BOOTMENU_APP_ID = the app folder's name
+// (sp16app612) and HOME = the data folder from app.ini (data=sp16app-data), so <stick>/<id>-data is NOT our data
+// folder there: the log went to a folder of its own (<session>/sp16app612-data/sp16app.log). On 6.12 the log is
+// $HOME/sp16app.log, the same file the stock runs append to (HOME is rebased to the stock path by plat_storage_prepare).
+inline std::string logPath612 (const char* stick, const std::string& id)
+{
+    const char* home = env ("HOME");
+    struct stat st {};
+    if (home != nullptr && home[0] == '/' && ::stat (home, &st) == 0 && S_ISDIR (st.st_mode)) return std::string (home) + "/sp16app.log";
+    return logPath (stick, id);
+}
+#endif
 
 // "is it mounted" over one mounts table (/proc/mounts, /proc/1/mounts)
 inline bool listed (const char* table, const char* mountPoint)
@@ -154,7 +170,7 @@ inline const char* massStorageWhy (MassStorage m)
     {
         case MassStorage::allowed:        return "allowed";
         case MassStorage::refusedShared:  return "boot menu session (mounts shared with the unit): not safe yet, use stock's";
-        case MassStorage::refusedOwn:     return "boot menu session (own mount namespace: the unit keeps /mnt/emmc mounted)";
+        case MassStorage::refusedOwn:     return "boot menu session (own mount namespace: the unit keeps " PLAT_EMMC_DIR " mounted)";
         case MassStorage::refusedUnknown: return "boot menu session (mount tables unreadable)";
         case MassStorage::refusedUnit:    return "on the unit (not a boot menu session): not safe yet, use stock's";
     }
@@ -170,19 +186,27 @@ inline bool autoCalibration (bool oursExists, bool stockUserExists, bool hardwar
 }
 
 // A tee of fd 2: everything written to stderr (our "[sp16-mod]" lines from C and C++, JUCE's own) goes on to the old
-// fd 2 (bootmenu.log) and into our file, capped at `cap` bytes with one rotation (<file>.1). The writes happen on this
-// thread only (never the audio thread, never the message thread); a write to fd 2 is a pipe write. Synced to the
-// stick every 2 s while lines arrive, so pulling the stick loses at most that much. A failing file is closed for good.
+// fd 2 (bootmenu.log) and into our file, capped at `cap` bytes with `keep` rotations (<file>.1 newest .. <file>.<keep>;
+// [xrunlog] was one: a long session's start, where the 2026-12-21 xruns were, had rotated away. The app keeps 3 x 1 MB
+// = at most 4 MB with the live file: the unit's eMMC had 494 MB free). The writes happen on this
+// thread only (never the audio thread, never the message thread); a write to fd 2 is a pipe write.
+// [drivesafety] The lines are gathered in RAM and written + synced in one go every kFlushSec (it was every 2 s, all day
+// long, song or not: 43,000 writes of a stick a day, each a moment where a pull or a power cut can hurt its file table).
+// At once when kBuf is full, at stop() and in a crash (crashWrite writes what is gathered first). So a pulled stick or a
+// freeze loses the last kFlushSec of the log at most. A failing file is closed for good.
 class StickLog
 {
 public:
     static StickLog& get() { static StickLog l; return l; }
+    static constexpr int kFlushSec = 20;
+    static constexpr size_t kBuf = 64 * 1024;
+    std::atomic<int> flushSec { kFlushSec };                             // tests: shorter
 
-    bool start (const std::string& path, size_t capBytes)
+    bool start (const std::string& path, size_t capBytes, int keepFiles = 1)
     {
         if (running.load()) return true;
         stopping = false; pumpDone = false;                             // [powerdown] a restart after stop()
-        file = path; cap = capBytes;
+        file = path; cap = capBytes; keep = keepFiles < 1 ? 1 : keepFiles > 9 ? 9 : keepFiles;
         const auto slash = file.rfind ('/');
         if (slash != std::string::npos) ::mkdir (file.substr (0, slash).c_str(), 0777);   // usually made by the menu
         if (! openFile()) return false;
@@ -205,7 +229,12 @@ public:
         const int a = get().crashOut.load(), b = get().crashFd.load();
         if (a < 0) { (void) ::write (2, s, n); return; }
         (void) ::write (a, s, n);
-        if (b >= 0) { (void) ::write (b, s, n); syncFd (b); }
+        if (b >= 0)
+        {
+            const size_t g = get().held.exchange (0);                    // what the pump had not written yet comes first
+            if (g > 0 && g <= kBuf) (void) ::write (b, get().hold, g);
+            (void) ::write (b, s, n); syncFd (b);
+        }
     }
     size_t written() const { return size; }
     bool isRunning() const { return running.load(); }
@@ -231,10 +260,13 @@ public:
 private:
     std::string file;
     size_t cap = 1 << 20, size = 0;
+    int keep = 1;                                                 // [xrunlog] rotated files kept
     int fd = -1, in = -1, out = -1;
     std::atomic<int> crashFd { -1 }, crashOut { -1 };
     std::atomic<bool> running { false };
     std::atomic<bool> stopping { false }, pumpDone { false };     // [grainpower] stop()
+    char hold[kBuf];                                               // [drivesafety] lines not written yet: hold[0 .. held)
+    std::atomic<size_t> held { 0 };
 
     bool openFile()
     {
@@ -247,9 +279,20 @@ private:
     void rotate()
     {
         syncFd (fd); ::close (fd); fd = -1; crashFd.store (-1);
+        for (int i = keep - 1; i >= 1; --i)                             // [xrunlog] .1 -> .2 .. (the oldest is replaced)
+            ::rename ((file + "." + std::to_string (i)).c_str(), (file + "." + std::to_string (i + 1)).c_str());
         ::rename (file.c_str(), (file + ".1").c_str());
         if (openFile()) crashFd.store (fd);
     }
+    void gather (const char* s, size_t n)                          // pump thread
+    {
+        if (fd < 0) return;
+        size_t h = held.load();
+        if (h + n > kBuf) { flush(); h = 0; }
+        std::memcpy (hold + h, s, n);
+        held.store (h + n);
+    }
+    void flush() { const size_t h = held.exchange (0); if (h > 0) toFile (hold, h); }
     void toFile (const char* s, size_t n)
     {
         if (fd < 0) return;
@@ -273,12 +316,13 @@ private:
                 const ssize_t n = ::read (in, buf, sizeof buf);
                 if (n <= 0) { if (n < 0 && errno == EINTR) continue; break; }
                 (void) ::write (out, buf, (size_t) n);
-                toFile (buf, (size_t) n);
+                gather (buf, (size_t) n);
                 dirty = true;
             }
             timespec now {}; ::clock_gettime (CLOCK_MONOTONIC, &now);
-            if (dirty && fd >= 0 && now.tv_sec - last.tv_sec >= 2) { syncFd (fd); dirty = false; last = now; }
+            if (dirty && fd >= 0 && now.tv_sec - last.tv_sec >= flushSec.load()) { flush(); if (fd >= 0) syncFd (fd); dirty = false; last = now; }
         }
+        flush();
         if (fd >= 0) { syncFd (fd); if (stopping.load()) { ::close (fd); fd = -1; } }   // [grainpower] closed on stop
         if (stopping.load()) { ::close (in); in = -1; }
         pumpDone = true;

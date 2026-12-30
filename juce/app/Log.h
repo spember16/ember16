@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // One log line on stderr. The emulator bridge only exports lines starting "[sp16-mod]".
 #pragma once
 #include <JuceHeader.h>

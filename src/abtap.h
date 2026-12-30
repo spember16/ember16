@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+/* Copyright (C) 2026 the EMBER16 authors */
 /* [abcapture] A/B capture: record the exact digital audio an app sends to the SP-16's outputs, to compare our app with
  * the stock one objectively (tools/ab_compare.py on a Mac). One core, three users:
  *   - our app (src/audio.c feeds it the bytes it hands to snd_pcm_writei / gets from snd_pcm_readi),

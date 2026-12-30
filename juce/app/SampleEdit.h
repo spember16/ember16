@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // [sampleedit] SAMPLING/EDIT + PLAYBACK + FILES sample tools (ours; stock 1.60 has none of them). UI-free core, tested
 // on the Mac by tools/sampleedit_test.cpp (chained from tools/files_test.sh).
 //  - ZERO SNAP: START / END / LOOP START (PLAYBACK) and SELECTION START / END (SAMPLING/EDIT) land on the nearest zero
@@ -7,7 +9,8 @@
 //  - TRIM: a new WAV with only frames [a, b) of the file, same rate / bit depth / channels (integers copied: bit
 //    exact, chop::writeSlice); the track is pointed at it with START 0, END = its length, LOOP START shifted, the
 //    SET SLICE grid shifted (points outside dropped; an equal grid becomes a hand grid at the same places).
-//  - NORMALIZE: CHOP's rule (chop::normalizeGain: peak -> -0.1 dBFS), two passes over the file in chunks (any length:
+//  - NORMALIZE: CHOP's rule (chop::normalizeGain: peak -> -0.1 dBFS; [normalize] SAMPLING/EDIT's SAMPLE TOOLS pass the
+//    NORMALIZE button's target instead, default -1 dBFS), two passes over the file in chunks (any length:
 //    FILES may hand a 10-minute file), into a new file of the same length / format. A part [a, b) only: the gain
 //    applies inside it, ramped over 5 ms at an inner edge (no step at the edges, nothing outside changes or clips).
 //  Files: <name>_trim.wav / <name>_norm.wav (then _trim_2 ...) next to the original when that is inside a Samples
@@ -23,6 +26,7 @@
 #include "FileOps.h"
 #include "Pcm.h"
 #include "SliceGrid.h"
+#include "NetTime.h"     // [clock] NORMALIZE keeps the recording stamp
 
 namespace sedit
 {
@@ -50,16 +54,31 @@ __attribute__ ((noinline)) inline juce::int64 snapNearest (const pcm::View& v, d
 }
 // a knob moved the value from cur to target: the nearest crossing of target if it lies past cur that way, else the
 // first crossing past cur that way (within reach of cur), else target unchanged
-__attribute__ ((noinline)) inline juce::int64 snapMove (const pcm::View& v, double rate, juce::int64 cur, juce::int64 target)
+template <class Read>
+inline juce::int64 snapMoveIn (Read&& rd, juce::int64 n, double rate, juce::int64 cur, juce::int64 target)   // [zeroall] over any source (CHOP: the file)
 {
-    if (v.empty() || target == cur) return target;
-    const juce::int64 n = v.getNumSamples();
+    if (n <= 0 || target == cur) return target;
     const int dir = target > cur ? 1 : -1, rad = radiusFor (rate);
-    const auto rd = viewReader (v);
     const juce::int64 z = chop::zeroCrossScan (rd, target, n, rad);
     if ((dir > 0 && z > cur) || (dir < 0 && z < cur)) return z;
     const juce::int64 nx = chop::zeroCrossScan (rd, cur, n, rad, dir);
     return nx >= 0 ? nx : target;
+}
+__attribute__ ((noinline)) inline juce::int64 snapMove (const pcm::View& v, double rate, juce::int64 cur, juce::int64 target)
+{
+    return v.empty() ? target : snapMoveIn (viewReader (v), (juce::int64) v.getNumSamples(), rate, cur, target);
+}
+// [zeroall] a new cut at t inside [lo, hi] (SET SLICE and CHOP, ADD SLICE): the nearest crossing in there, else the first
+// one after lo (t = lo right behind a slice's start: the nearest is often that start itself), else t
+template <class Read>
+inline juce::int64 snapCutIn (Read&& rd, juce::int64 n, double rate, juce::int64 t, juce::int64 lo, juce::int64 hi)
+{
+    if (n <= 0 || hi < lo) return t;
+    const int rad = radiusFor (rate);
+    juce::int64 z = chop::zeroCrossScan (rd, t, n, rad);
+    if (z >= lo && z <= hi) return z;
+    z = chop::zeroCrossScan (rd, t, n, rad, z < lo ? 1 : -1);
+    return z >= lo && z <= hi ? z : t;
 }
 
 // a knob's new value with ZERO SNAP: snapMove, except SHIFT (fine) = exactly the knob's own step (one sample), no snap
@@ -144,7 +163,8 @@ inline double partGain (juce::int64 i, juce::int64 a, juce::int64 b, juce::int64
 // the whole of src -> dst at the same format, the part [a, b) normalized (a = 0, b = length: the whole file).
 // job: progress (total = 2 passes) + cancel. "" or the error; res: the peak found and the gain applied.
 __attribute__ ((noinline)) inline juce::String normalizeFile (juce::AudioFormatManager& fm, const juce::File& src, juce::int64 a, juce::int64 b,
-                                   const juce::File& dst, double sidecarBpm, fops::Job* job = nullptr, NormResult* res = nullptr)
+                                   const juce::File& dst, double sidecarBpm, fops::Job* job = nullptr, NormResult* res = nullptr,
+                                   double targetDb = 1.0)   // [normalize] <= 0: peak -> that dBFS (SAMPLING/EDIT's target); else CHOP's rule
 {
     chop::Source s; std::unique_ptr<juce::AudioFormatReader> r;
     if (! openSource (fm, src, s, r)) return "Cannot read " + src.getFileName() + ".";
@@ -174,13 +194,14 @@ __attribute__ ((noinline)) inline juce::String normalizeFile (juce::AudioFormatM
         if (job != nullptr) job->done.fetch_add (k);
     }
     if (pk <= 0.0) return "The sample is silent.";
-    const double g = chop::normalizeGain ((float) pk);
+    const double g = targetDb <= 0.0 ? std::pow (10.0, targetDb / 20.0) / pk : (double) chop::normalizeGain ((float) pk);   // [normalize]
     if (res != nullptr) { res->peakDb = (float) juce::Decibels::gainToDecibels (pk); res->gainDb = (float) juce::Decibels::gainToDecibels (g); }
     // pass 2: everything, the part with the gain; integers quantised to the file's own step (exact peak, no clip)
     const auto tmp = dst.getSiblingFile ("." + dst.getFileName() + ".part");
     tmp.deleteFile();
     const int bits = s.outBits();
-    auto opts = juce::AudioFormatWriterOptions().withSampleRate (s.rate).withNumChannels (nch).withBitsPerSample (bits);
+    auto opts = juce::AudioFormatWriterOptions().withSampleRate (s.rate).withNumChannels (nch).withBitsPerSample (bits)
+                    .withMetadataValues (nettime::Clock::carry (r->metadataValues));   // [clock] the recording stamp stays
     if (bits == 32) opts = opts.withSampleFormat (s.isFloat ? juce::AudioFormatWriterOptions::SampleFormat::floatingPoint
                                                             : juce::AudioFormatWriterOptions::SampleFormat::integral);
     std::unique_ptr<juce::OutputStream> os (tmp.createOutputStream().release());

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // [mixout] The MIXER's bus effect (FX SETTING: one effect, on the SEND bus or on the MASTER bus) - stock's bank.
 //
 // so they reuse our insert Units (fx/stock/*). The delay and the reverb are send-only classes: SendDelayUnit and
@@ -32,6 +34,12 @@ class SendDelayUnit : public StockUnit
 public:
     explicit SendDelayUnit (const TypeInfo& t) : StockUnit (t) {}
     void prepare (double sampleRate, int mb) override { sr = sampleRate; maxBlock = mb; line.allocate ((int) (sr * 4.02) + 8); reset(); }
+    bool resetStep (int step) override                                     // [stopkill] the 2 MB line in 32 steps
+    {
+        if (! line.clearStep (step)) return false;
+        hiL = hiR = 0; loL = loR = 0; first = true; dirty = true; quiet = false; sinceLoud = 0; snap = true;
+        return true;
+    }
     void reset() override
     {
         line.clear(); hiL = hiR = 0; loL = loR = 0; first = true; dirty = true; quiet = false; sinceLoud = 0; snap = true;
@@ -51,6 +59,38 @@ public:
             const float dstep = (cur - from) / (float) m;
             float d = from;
             fbR.set (fb); fbR.begin (m); dry.set (dryT); dry.begin (m); wet.set (wetT); wet.begin (m);
+#if SP16_SIMD
+            if (line.runFits (m) && std::min (from, cur) > (float) (m + 2))
+            {   // [optdsp] as the insert DELAY: read, filter, write, mix
+                float yl[kCtl], yr[kCtl], f[kCtl], gd[kCtl], gw[kCtl];
+                line.readGlide (from, dstep, m, yl, yr);
+                {
+                    float32x2_t h = simd::pair (hiL, hiR), o = simd::pair (loL, loR); const float32x2_t A = vdup_n_f32 (hiA), B = vdup_n_f32 (loA), K = vdup_n_f32 (kAntiDenormal);
+                    simd::pairs (yl, yr, m, [&] (float32x2_t x)
+                    {
+                        h = vadd_f32 (h, vadd_f32 (vmul_f32 (A, vsub_f32 (x, h)), K)); o = vadd_f32 (o, vadd_f32 (vmul_f32 (B, vsub_f32 (h, o)), K));
+                        return vsub_f32 (h, o);
+                    });
+                    simd::unpair (h, hiL, hiR); simd::unpair (o, loL, loR);
+                }
+                if (z) loud = std::max (loud, simd::peak (yl, yr, m));
+                fbR.run (f, m); dry.run (gd, m); wet.run (gw, m);
+                float* wl = line.bufL + line.w; float* wr = line.bufR + line.w; const float* xl = l + s; const float* xr = r + s;
+                const float a = 1.0f - spread, b = spread;
+                int i = 0;
+                for (; i + 4 <= m; i += 4)
+                {
+                    const float32x4_t g = vld1q_f32 (f + i), p = vld1q_f32 (yl + i), q = vld1q_f32 (yr + i);
+                    vst1q_f32 (wl + i, simd::mla (vld1q_f32 (xl + i), g, vaddq_f32 (vmulq_n_f32 (p, a), vmulq_n_f32 (q, b))));
+                    vst1q_f32 (wr + i, simd::mla (vld1q_f32 (xr + i), g, vaddq_f32 (vmulq_n_f32 (q, a), vmulq_n_f32 (p, b))));
+                }
+                for (; i < m; ++i) { wl[i] = xl[i] + f[i] * (a * yl[i] + b * yr[i]); wr[i] = xr[i] + f[i] * (a * yr[i] + b * yl[i]); }
+                line.moved (m);
+                mixRun (l + s, gd, gw, yl, m); mixRun (r + s, gd, gw, yr, m);
+                fbR.end(); dry.end(); wet.end();
+                continue;
+            }
+#endif
             for (int i = 0; i < m; ++i)
             {
                 d += dstep;
@@ -92,8 +132,7 @@ private:
         float ms;
         if (raw[6] != 0)
         {
-            const int i = std::clamp ((int) std::floor (norm[0] * 7.0f + 0.5f), 0, 7);
-            ms = kSendDelaySync[i] * 60000.0f / (float) bpm;
+            ms = echoBeats (info.params[0], raw[0]) * 60000.0f / (float) bpm;      // [echotimes] stock's 8 + ours
             ms = ms < 10.0f ? 10.0f : std::min (ms, 4000.0f);
         }
         else ms = (float) stepIndex (norm[0], 10, 4001);
@@ -123,7 +162,7 @@ inline Unit* createSendDelay();
 inline const TypeInfo kSendDelayType {
     "Delay", "DELAY", 7,
     // defaults: stock's fresh pick (emulator, MASTER/SEND FX page): 500, 70, 100, 0, 0, MIX 50
-    { { "TIME", 10, 4000, 500, "" },          // ms (SYNC: 8 note values)
+    { { "TIME", 10, 4000, 500, "", &fx::kSendDelayTimes },   // ms (SYNC: stock's 8 note values + ours)
       { "FEEDBACK", 0, 100, 70, "" },
       { "HI CUT", 0, 100, 100, "" },
       { "LO CUT", 0, 100, 0, "" },
@@ -175,7 +214,13 @@ public:
         {
             const int m = std::min (kCtl, n - s);
             dry.set (dryT); dry.begin (m); wet.set (wetT); wet.begin (m);
-            for (int i = 0; i < m; ++i)
+#if SP16_SIMD
+            const int whole = m >= 4 && blockFits() ? m & ~3 : 0;         // [optaudio] a piece cut at a step: its fours too, then the rest
+            if (whole != 0) block (l + s, r + s, whole, z, loud);
+#else
+            const int whole = 0;
+#endif
+            for (int i = whole; i < m; ++i)
             {
                 const float xl = l[s + i], xr = r[s + i];
                 const float pl = pre.readL (preD), pr = pre.readR (preD);
@@ -207,12 +252,111 @@ public:
         }
         // silent input: done once the output stayed under -120 dBFS for the longest decay we allow (RT capped 100 s
         // would be too long to wait for: the comb energy, not time, decides)
-        if (z && loud < kQuiet) { sinceLoud += n; if (sinceLoud > (int) sr / 2) { quiet = true; reset(); dirty = true; } }
+        if (z && loud < kQuiet) { sinceLoud += n; if (sinceLoud > (int) sr / 2) { reset(); quiet = true; } } // [bugfix] reset() first (it clears quiet), then sleep
         else sinceLoud = 0;
     }
     float rtSeconds() const { return rt; }        // tests
     float combMs (int c) const { return dL[c] / (float) sr * 1000.0f; }
 private:
+#if SP16_SIMD
+    // [optdsp] ---- up to 32 samples at once, the same products and sums as the sample loop ----
+    // every delay is longer than the 32 samples (combs >= 7 ms, all-passes 5 / 1.7 ms), PRE DELAY 0 = one sample
+    bool blockFits() const
+    {
+        if (! (preD == 1.0f || preD > kCtl + 2.0f) || ! pre.runFits (kCtl) || ! ap[0].runFits (kCtl) || ! ap[1].runFits (kCtl) || ! comb[0].runFits (kCtl)) return false;
+        for (int c = 0; c < kCombs; ++c) if (comb[c].w != comb[0].w || dL[c] <= kCtl + 2.0f || dR[c] <= kCtl + 2.0f) return false;
+        return apD[0] > kCtl + 2.0f && apD[1] > kCtl + 2.0f;
+    }
+    void preRead (const float* b, const float* x, int m, float* o) const
+    {
+        if (preD != 1.0f) { pre.readRun (b, preD, m, o); return; }
+        float t[kCtl + 1]; t[0] = b[(pre.w - 1) & pre.mask]; std::memcpy (t + 1, x, sizeof (float) * (size_t) m);        // the sample before each
+        const float32x4_t f = vdupq_n_f32 (0.0f);
+        for (int i = 0; i < m; i += 4) { const float32x4_t a = vld1q_f32 (t + i); vst1q_f32 (o + i, simd::mla (a, vsubq_f32 (vld1q_f32 (b + pre.w + i), a), f)); }
+    }
+    void block (float* l, float* r, const int m, bool z, float& loud)       // m = a multiple of 4, at most kCtl
+    {
+        alignas (16) float in[2][kCtl], c[2 * kCombs][kCtl], t[kCtl][2 * kCombs + 2], ol[2][kCtl], v[kCtl];
+        preRead (pre.bufL, l, m, in[0]); preRead (pre.bufR, r, m, in[1]);
+        std::memcpy (pre.bufL + pre.w, l, sizeof (float) * (size_t) m); std::memcpy (pre.bufR + pre.w, r, sizeof (float) * (size_t) m); pre.moved (m);
+        simd::scale (in[0], inGain, m); simd::scale (in[1], inGain, m);
+        for (int k = 0; k < kCombs; ++k) { comb[k].readRun (comb[k].bufL, dL[k], m, c[2 * k]); comb[k].readRun (comb[k].bufR, dR[k], m, c[2 * k + 1]); }
+        // out: ol = 0 + (wS cl + wX cr), comb after comb; a comb without a weight adds nothing
+        std::memset (ol, 0, sizeof ol);
+        for (int k = 0; k < kCombs; ++k)
+            for (int ch = 0; ch < 2; ++ch)
+            {
+                const float* a = c[2 * k + ch]; const float* x = c[2 * k + 1 - ch]; float* o = ol[ch];
+                if (wX[k] == 0.0f) { if (wS[k] == 1.0f) simd::add (o, a, m); else if (wS[k] != 0.0f) simd::addScaled (o, a, wS[k], m); }
+                else for (int i = 0; i < m; i += 4) vst1q_f32 (o + i, vaddq_f32 (vld1q_f32 (o + i), vaddq_f32 (vmulq_n_f32 (vld1q_f32 (a + i), wS[k]), vmulq_n_f32 (vld1q_f32 (x + i), wX[k]))));
+            }
+        // damping: ten one-pole filters side by side
+        for (int i = 0; i < m; i += 4)
+        {
+            for (int g = 0; g < 8; g += 4)
+            {
+                float32x4_t a = vld1q_f32 (c[g] + i), b = vld1q_f32 (c[g + 1] + i), d = vld1q_f32 (c[g + 2] + i), e = vld1q_f32 (c[g + 3] + i);
+                simd::turn (a, b, d, e); vst1q_f32 (t[i] + g, a); vst1q_f32 (t[i + 1] + g, b); vst1q_f32 (t[i + 2] + g, d); vst1q_f32 (t[i + 3] + g, e);
+            }
+            const float32x4x2_t p = vzipq_f32 (vld1q_f32 (c[8] + i), vld1q_f32 (c[9] + i));
+            vst1_f32 (t[i] + 8, vget_low_f32 (p.val[0])); vst1_f32 (t[i + 1] + 8, vget_high_f32 (p.val[0])); vst1_f32 (t[i + 2] + 8, vget_low_f32 (p.val[1])); vst1_f32 (t[i + 3] + 8, vget_high_f32 (p.val[1]));
+        }
+        {
+            float32x4_t z0 = vcombine_f32 (simd::pair (dampL[0], dampR[0]), simd::pair (dampL[1], dampR[1])), z1 = vcombine_f32 (simd::pair (dampL[2], dampR[2]), simd::pair (dampL[3], dampR[3]));
+            float32x2_t z2 = simd::pair (dampL[4], dampR[4]);
+            const float32x2_t A = vdup_n_f32 (dampA); const float32x4_t K = vdupq_n_f32 (kAntiDenormal);
+            for (int i = 0; i < m; ++i)
+            {
+                float* q = t[i];
+                const float32x4_t e0 = vsubq_f32 (vld1q_f32 (q), z0), e1 = vsubq_f32 (vld1q_f32 (q + 4), z1); const float32x2_t e2 = vsub_f32 (vld1_f32 (q + 8), z2);
+                z0 = vaddq_f32 (z0, simd::mlaL<0> (K, e0, A)); z1 = vaddq_f32 (z1, simd::mlaL<0> (K, e1, A)); z2 = vadd_f32 (z2, simd::mlaL<0> (vget_low_f32 (K), e2, A));
+                vst1q_f32 (q, z0); vst1q_f32 (q + 4, z1); vst1_f32 (q + 8, z2);
+            }
+            simd::unpair (vget_low_f32 (z0), dampL[0], dampR[0]); simd::unpair (vget_high_f32 (z0), dampL[1], dampR[1]);
+            simd::unpair (vget_low_f32 (z1), dampL[2], dampR[2]); simd::unpair (vget_high_f32 (z1), dampL[3], dampR[3]); simd::unpair (z2, dampL[4], dampR[4]);
+        }
+        const int w = comb[0].w;
+        for (int i = 0; i < m; i += 4)
+        {
+            const float32x4_t il = vld1q_f32 (in[0] + i), ir = vld1q_f32 (in[1] + i);
+            for (int k = 0; k < 4; k += 2)
+            {
+                const int g = 2 * k;
+                float32x4_t a = vld1q_f32 (t[i] + g), b = vld1q_f32 (t[i + 1] + g), d = vld1q_f32 (t[i + 2] + g), e = vld1q_f32 (t[i + 3] + g);
+                simd::turn (a, b, d, e);
+                vst1q_f32 (comb[k].bufL + w + i, vaddq_f32 (il, vmulq_n_f32 (a, gL[k]))); vst1q_f32 (comb[k].bufR + w + i, vaddq_f32 (ir, vmulq_n_f32 (b, gR[k])));
+                vst1q_f32 (comb[k + 1].bufL + w + i, vaddq_f32 (il, vmulq_n_f32 (d, gL[k + 1]))); vst1q_f32 (comb[k + 1].bufR + w + i, vaddq_f32 (ir, vmulq_n_f32 (e, gR[k + 1])));
+            }
+            const float32x4x2_t p = vuzpq_f32 (vcombine_f32 (vld1_f32 (t[i] + 8), vld1_f32 (t[i + 1] + 8)), vcombine_f32 (vld1_f32 (t[i + 2] + 8), vld1_f32 (t[i + 3] + 8)));
+            vst1q_f32 (comb[4].bufL + w + i, vaddq_f32 (il, vmulq_n_f32 (p.val[0], gL[4]))); vst1q_f32 (comb[4].bufR + w + i, vaddq_f32 (ir, vmulq_n_f32 (p.val[1], gR[4])));
+        }
+        for (auto& k : comb) k.moved (m);
+        const float32x2_t H = vdup_n_f32 (0.5f);
+        for (int a = 0; a < 2; ++a)
+        {
+            for (int ch = 0; ch < 2; ++ch)
+            {
+                float* b = ch ? ap[a].bufR : ap[a].bufL; float* o = ol[ch];
+                ap[a].readRun (b, apD[a], m, v); b += ap[a].w;
+                for (int i = 0; i < m; i += 4)
+                {
+                    const float32x4_t x = vld1q_f32 (v + i), u = simd::mlaL<0> (vld1q_f32 (o + i), x, H);
+                    vst1q_f32 (b + i, u); vst1q_f32 (o + i, vsubq_f32 (x, vmulq_lane_f32 (u, H, 0)));
+                }
+            }
+            ap[a].moved (m);
+        }
+        simd::scale (ol[0], kOutScale, m); simd::scale (ol[1], kOutScale, m);
+        if (z) loud = std::max (loud, simd::peak (ol[0], ol[1], m));
+        float gd[kCtl], gw[kCtl]; dry.run (gd, m); wet.run (gw, m);
+        for (int i = 0; i < m; i += 4)
+        {
+            const float32x4_t d = vld1q_f32 (gd + i), w4 = vld1q_f32 (gw + i);
+            vst1q_f32 (l + i, simd::mla (vmulq_f32 (d, vld1q_f32 (l + i)), w4, vld1q_f32 (ol[0] + i)));
+            vst1q_f32 (r + i, simd::mla (vmulq_f32 (d, vld1q_f32 (r + i)), w4, vld1q_f32 (ol[1] + i)));
+        }
+    }
+#endif
     static constexpr float kOutScale = 0.6f;      // ours: keeps a full-scale burst under full scale at max size / time
     void update()
     {

@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+/* Copyright (C) 2026 the EMBER16 authors */
 /* [dsffix] Fill control of the non-blocking second playback streams (hw:ak4452audio,0 PHONES and hw:ak4452audio,1 the
  * analog filter send), run by the audio thread before each write (src/audio.c aux_write). Pure C, no ALSA:
  * tools/auxfill_test.c drives it with a period-granular device model.

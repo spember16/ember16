@@ -1,0 +1,4 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="67" height="66" viewBox="0 0 67 66">
+  <!-- the 300-degree travel (-150 .. +150, 0 = up), centre 33.5,32.5: the value arc (knob_arc.svg, pie-masked) lies exactly on it -->
+  <path d="M19.5 56.749 A28 28 0 1 1 47.5 56.749" fill="none" stroke="{{track}}" stroke-width="3"/>
+</svg>

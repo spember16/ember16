@@ -1,0 +1,12 @@
+ELEMENTS (EMBER16 instrument org.ember16.elements)
+
+The synthesis is by Emilie Gillet, Mutable Instruments, MIT licence: the Elements module (2014-2015).
+  https://pichenettes.github.io/mutable-instruments-documentation/modules/elements/
+  https://github.com/pichenettes/eurorack   (commit f4cfa7697095a28d292bff758beb51deb49b5a86, elements/ and stmlib/)
+
+The bow, the breath, the mallets (with the module's own mallet recordings), the tube, the envelope and the room are the original code,
+unchanged but for where the random numbers are kept (upstream/PATCHES.md). The resonators (modal bank, string, strings) are rewritten
+for the SP-16's processor by the EMBER16 authors (2026) and tested against the original; what differs is listed at the top of
+el_dsp.h and in docs/ELEMENTS.md. The 22 presets and the five pictures (the spider's web, the hedgehog's stumps, the icicle cave,
+the temple bell, the rabbit's drum) are EMBER16's. Not made or endorsed by Mutable Instruments: please report problems to
+EMBER16. Mutable Instruments is a trademark of its owner; it is named here for credit only.

@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="{{w}}" height="7" viewBox="0 0 {{w}} 7">
+  <defs><linearGradient id="g" x1="0" y1="{{y0}}" x2="0" y2="{{y1}}" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="{{fg}}" stop-opacity="0.55"/><stop offset="1" stop-color="{{fg}}" stop-opacity="0"/></linearGradient></defs>
+  <rect x="0" y="{{gy}}" width="{{w}}" height="6" fill="url(#g)"/>
+  <rect x="0" y="{{ly}}" width="{{w}}" height="1" fill="{{fg}}"/>
+</svg>

@@ -1,41 +1,28 @@
-/* Front panel over /dev/subucom_spi0.1: one 128-byte RX frame per 3 ms tick, TX frames by ioctl.
- * epoll_wait(-1) on the panel fd, the touch-strip fd and a socketpair (EPOLLIN) and reads one frame per wake. On the
- * unit our plain read() did NOT block (run 2026-11-27: sp16-panel_rx and sp16-strip state R, ~100 % CPU each, the
- * FIFO 72 one starved panel_tx / strip / MIDI on core 2). Now both readers wait in poll() (100 ms timeout) and a
- * read that returns sooner than 1.5 ms after the previous one is paced to the 3 ms frame clock (clock_nanosleep), so
- * even a driver whose poll is always ready cannot make a reader spin. Counters: panel_stats_line().
+/* SPDX-License-Identifier: AGPL-3.0-only */
+/* Copyright (C) 2026 the EMBER16 authors */
+/* Front panel: one 128-byte RX frame per 3 ms tick, TX frames on change. [plat] The device side (stock: open +
+ * configure /dev/subucom_spi0.1 and /dev/cdc_spi2.0, the [unitfix] poll + 3 ms paced reads, the TX ioctl, timers off)
+ * is src/plat/plat_panel.h; this file builds, checks and decodes the frames. Counters: panel_stats_line().
  * Field map = the emulator's measured 1.60 profile (sp16-emulator/emulator/profiles/sp16-1.60.json, panel_map.py).
  * Hardware notes still to confirm on the unit: button polarity and whether encoder words are counters or deltas. */
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE                                      /* [panelstab] PTHREAD_PRIO_INHERIT (eglibc 2.13 sysroot) */
+#endif
 #include <errno.h>
-#include <fcntl.h>
-#include <poll.h>
-#include <time.h>
 #include <pthread.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
-#include <sys/ioctl.h>
+#include <time.h>
 #include <unistd.h>
 #include "sp16.h"
 #include "encaccel.h"                           /* [tidy3] */
 #include "padsense.h"
+#include "crc16x25.h"
 #include "panelprobe.h"                                  /* [dsfprobe] opt-in RX byte probe */
 #include "potfilt.h"                                     /* [phonesknob] output-volume pot, stock input filter */
 #include "threads.h"                                     /* [pretest] thread roles */
-
-#ifndef PANEL_DEV                                       /* [unitfix] tools/panel_pace_test points these at /dev/zero */
-#define PANEL_DEV "/dev/subucom_spi0.1"
-#endif
-#ifndef STRIP_DEV
-#define STRIP_DEV "/dev/cdc_spi2.0"
-#endif
-#define IOC_MESSAGE_1  0x40107000UL
-#define IOC_WR_TIMER   0x40017001UL
-#define IOC_WR_INTERVAL 0x40047002UL
-#define IOC_WR_BPW     0x40027003UL
-#define IOC_WR_RXBYTES 0x40047004UL
-#define IOC_WR_ENDIAN  0x40017009UL
-
-struct spi_msg { uint8_t multi_id, reserved, part_id, part_num; uint32_t bytes; uint64_t tx_buf; };
+#include "plat/plat_panel.h"                             /* [plat] the device side: open / read / send / stop */
 
 /* button id -> (byte, bit); ids are ours, names below */
 static const struct { const char *name; uint8_t byte, bit; } BTN[] = {
@@ -123,62 +110,33 @@ int panel_probe_take(void *out, int reset)
 
 const char *panel_button_name(int id) { return id >= 0 && id < NBTN ? BTN[id].name : "?"; }
 
-static uint16_t crc16_x25(const uint8_t *b, size_t n)
-{
-    uint16_t c = 0xffff;
-    size_t i;
-    int k;
-    for (i = 0; i < n; i++) {
-        c ^= b[i];
-        for (k = 0; k < 8; k++) c = (c & 1) ? (uint16_t)((c >> 1) ^ 0x8408) : (uint16_t)(c >> 1);
-    }
-    return (uint16_t)~c;
-}
+static uint16_t crc16_x25(const uint8_t *b, size_t n) { return crc16x25(b, n); }   /* [netopt] by table (src/crc16x25.h) */
 
 static int be16(const uint8_t *p) { return p[0] << 8 | p[1]; }
 
-/* [unitfix] reader pacing (both readers) */
-typedef struct { volatile long reads, frames, bad, timeouts, paced, errors; double last; } rd_stats_t;
+/* [unitfix] reader counters (both readers; the pacing itself is the backend's read, src/plat/) */
+typedef plat_rd_stats_t rd_stats_t;
 static rd_stats_t g_rxs, g_cdcs;
 static double mono_s(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (double)t.tv_sec + t.tv_nsec / 1e9; }
-static void sleep_until_s(double at)
+
+static int g_wake_fd = -1, g_wake_on;                   /* [optui] see sp16.h */
+void panel_set_wake_fd(int fd) { __atomic_store_n(&g_wake_fd, fd, __ATOMIC_RELEASE); }
+void panel_wake_enable(int on) { __atomic_store_n(&g_wake_on, on, __ATOMIC_RELEASE); }
+static void wake_ui(void)
 {
-    struct timespec t;
-    t.tv_sec = (time_t)at; t.tv_nsec = (long)((at - (double)t.tv_sec) * 1e9);
-    if (t.tv_nsec >= 1000000000L) { t.tv_sec++; t.tv_nsec -= 1000000000L; }
-#ifdef __APPLE__                                                     /* Mac tests: no clock_nanosleep */
-    { const double d = at - mono_s(); if (d > 0) usleep((useconds_t)(d * 1e6)); (void)t; }
-#else
-    while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &t, NULL) == EINTR) {}
-#endif
-}
-/* wait for one read on fd: poll (100 ms), read, then pace. Returns the read's result (-1 + errno, or bytes). */
-static ssize_t paced_read(int fd, void *buf, size_t len, rd_stats_t *st)
-{
-    struct pollfd pf;
-    ssize_t n;
-    int r;
-    double now;
-    pf.fd = fd; pf.events = POLLIN; pf.revents = 0;
-    r = poll(&pf, 1, 100);
-    if (r == 0) { st->timeouts++; return 0; }
-    if (r < 0) { if (errno != EINTR) { st->errors++; usleep(3000); } return -1; }
-    n = read(fd, buf, len);
-    st->reads++;
-    now = mono_s();
-    if (n <= 0) { st->errors++; usleep(3000); now = mono_s(); }          /* error / nothing: never spin */
-    else if (now - st->last < 0.0015) { st->paced++; sleep_until_s(st->last + 0.003); now = mono_s(); }
-    st->last = now;
-    return n;
+    static const uint64_t one = 1;
+    const int fd = __atomic_load_n(&g_wake_fd, __ATOMIC_ACQUIRE);
+    if (fd >= 0 && __atomic_exchange_n(&g_wake_on, 0, __ATOMIC_ACQ_REL)) (void)!write(fd, &one, sizeof one);   /* once per quiet spell */
 }
 
 static void *rx_loop(void *arg)
 {
-    uint8_t f[128];
+    uint8_t f[128], held[PANEL_BUTTONS] = {0};
+    int touched = 0;
     (void)arg;
     thread_role("panel_rx");                             /* [pretest] */
     while (g_run) {
-        ssize_t n = paced_read(g_fd, f, sizeof f, &g_rxs);   /* [unitfix] poll + pace (was: a blind read()) */
+        ssize_t n = plat_panel_read(g_fd, f, sizeof f, &g_rxs);   /* [unitfix] poll + pace (was: a blind read()) */
         int i;
         if (n != 128) { if (n > 0) g_rxs.bad++; continue; }
         if (f[0] != 0x01 || crc16_x25(f, 124) != (uint16_t)(f[124] | f[125] << 8)) { g_rxs.bad++; continue; }
@@ -230,23 +188,49 @@ static void *rx_loop(void *arg)
             g_enc_last[i] = v;
         }
         g_enc_have = 1;
-        pthread_mutex_unlock(&g_mx);
+        {
+            /* a finger on the touch panel: an idle one reads a few counts on both axes, not 0 (unit: 3..6) */
+            const int t = be16(f + 0x2c) > PANEL_TOUCH_IDLE && be16(f + 0x2e) > PANEL_TOUCH_IDLE;
+            int any = g_st.n_pad_events > 0 || t || t != touched || memcmp(held, g_st.buttons, sizeof held) != 0;
+            for (i = 0; i < 7; i++) any |= g_st.enc_delta[i];
+            memcpy(held, g_st.buttons, sizeof held);
+            touched = t;
+            pthread_mutex_unlock(&g_mx);
+            if (any) wake_ui();
+        }
     }
     return NULL;
 }
 
 static volatile unsigned g_tx_sent;                     /* [grainpower] frames sent (standby waits for the mute frame) */
 static volatile int g_standby;                           /* [grainpower] standby asked: a frame every tick until power-off */
+static uint8_t g_sv_rgb[96], g_sv_keep[32];             /* [saver] under g_mx */
+static int g_sv_on, g_sv_buttons;
+static void saver_mix(uint8_t *f)                        /* a frame as the saver shows it; everything that is not a lamp stays */
+{
+    int ch, k;
+    for (ch = 0; ch < 32; ch++) {
+        uint8_t *o = &f[ch >= 16 ? 1 + 3 * (ch - 16) : 0x31 + 3 * ch];
+        for (k = 0; k < 3; k++) {
+            const int v = (o[k] * g_sv_keep[ch] + 127) / 255 + g_sv_rgb[3 * ch + k];
+            o[k] = (uint8_t)(v > 74 ? 74 : v);
+        }
+    }
+    if (!g_sv_buttons)
+        for (ch = 0; ch < 35; ch++)
+            if (ch != 23 && ch != 24 && ch != 25 && ch != 34)   /* the filter / USB / overload status lamps stay */
+                f[MONO[ch][0]] &= (uint8_t)~(1 << MONO[ch][1]);
+}
+
 static void tx_send_locked(void)
 {
-    struct spi_msg m;
     uint16_t c;
+    uint8_t mixed[128], *f = g_tx;
     g_tx[0] = 0x02; g_tx[0x6e] = g_level; g_tx[0x77] = 0xaa;   /* [system] 0x6e = brightness */
-    c = crc16_x25(g_tx, 124);
-    g_tx[124] = (uint8_t)c; g_tx[125] = (uint8_t)(c >> 8);
-    memset(&m, 0, sizeof m);
-    m.part_num = 1; m.bytes = 128; m.tx_buf = (uint64_t)(uintptr_t)g_tx;
-    if (ioctl(g_fd, IOC_MESSAGE_1, &m) < 0) perror("[sp16-mod] app: panel tx");
+    if (g_sv_on) { memcpy(mixed, g_tx, sizeof mixed); saver_mix(mixed); f = mixed; }   /* [saver] */
+    c = crc16_x25(f, 124);
+    f[124] = (uint8_t)c; f[125] = (uint8_t)(c >> 8);
+    if (plat_panel_send(g_fd, f) < 0) perror("[sp16-mod] app: panel tx");
     else g_tx_sent++;                                    /* [grainpower] */
     g_tx_dirty = 0;
 }
@@ -271,42 +255,25 @@ static void *cdc_loop(void *arg)
     (void)arg;
     thread_role("strip");                                /* [pretest] */
     while (g_run) {
-        ssize_t n = paced_read(g_cdc, b, sizeof b, &g_cdcs); /* [unitfix] poll + pace (stock: epoll on the same fd) */
+        ssize_t n = plat_strip_read(g_cdc, b, sizeof b, &g_cdcs); /* [unitfix] poll + pace (stock: epoll on the same fd) */
         if (n < 2) { if (n > 0) g_cdcs.bad++; continue; }
         g_strip_value = ((0x7f - b[0]) & 0x7f) | b[1] << 8;
         g_strip_frames++;
         g_cdcs.frames++;
+        if (b[1] & 0x80) wake_ui();                          /* [optui] a finger on the strip */
     }
     return NULL;
 }
 
-/*
- * read each setting (_IOR twin of the _IOW code) and write it only when it differs - the driver refuses writes with
- * EBUSY while its timer runs (the unit logged "strip bpw / rx bytes: Device or resource busy": the timer was still on
- * from the previous app). Returns 0 = as wanted. */
-static int cfg_get_set(int fd, unsigned long wr, uint32_t want, int size, const char *what)
-{
-    const unsigned long rd = (wr & ~0xc0000000UL) | 0x80000000UL;
-    uint32_t cur = 0;
-    union { uint8_t b; uint16_t h; uint32_t w; } v;
-    if (ioctl(fd, rd, &cur) == 0) {
-        const uint32_t c = size == 1 ? (cur & 0xff) : size == 2 ? (cur & 0xffff) : cur;
-        if (c == want) return 0;
-    }
-    memset(&v, 0, sizeof v);
-    if (size == 1) v.b = (uint8_t)want; else if (size == 2) v.h = (uint16_t)want; else v.w = want;
-    if (ioctl(fd, wr, &v) < 0) { fprintf(stderr, "[sp16-mod] app: %s: %s\n", what, strerror(errno)); return -1; }
-    return 0;
-}
-
 static void cdc_open(void)
 {
-    g_cdc = open(STRIP_DEV, O_RDWR);
-    if (g_cdc < 0) { perror("[sp16-mod] app: open touch strip"); return; }
-    cfg_get_set(g_cdc, IOC_WR_BPW, 32, 2, "strip bpw");
-    cfg_get_set(g_cdc, IOC_WR_RXBYTES, 4, 4, "strip rx bytes");
-    cfg_get_set(g_cdc, IOC_WR_INTERVAL, 3, 4, "strip interval");
-    if (cfg_get_set(g_cdc, IOC_WR_TIMER, 1, 1, "strip timer") < 0) { close(g_cdc); g_cdc = -1; return; }
+    {   /* [menu612] SP16_PANEL_STRIP=off: panel only, the touch strip is left alone (the 6.12 boot menu needs no strip
+         * and must not run its chip init or health checks; the app after it opens the strip as after a fresh boot) */
+        const char *e = getenv("SP16_PANEL_STRIP");
+        if (e && !strcmp(e, "off")) { g_cdc = -1; return; }
+    }
+    g_cdc = plat_strip_open();                           /* [plat] open + config (stock: bpw 32, rx 4, interval 3, timer) */
+    if (g_cdc < 0) return;
     pthread_create(&g_cdcthr, NULL, cdc_loop, NULL);
 }
 
@@ -323,23 +290,28 @@ int panel_stats_line(char *buf, int len)
                  a.frames - prx.frames, dt > 0 ? (a.frames - prx.frames) / dt : 0.0, a.bad - prx.bad, a.paced - prx.paced,
                  a.timeouts - prx.timeouts, a.errors - prx.errors, c.frames - pcdc.frames, c.paced - pcdc.paced,
                  c.timeouts - pcdc.timeouts, c.errors - pcdc.errors, g_cdc < 0 ? " (no strip)" : "");
+#if !SP16_PLAT_STOCK
+    if (r > 0 && r < len) r += plat_panel_diag(buf + r, len - r);   /* [panelstab] 6.12: RX by kind, blocks, timing */
+#endif
     prx = a; pcdc = c; pt = now;
     return r;
 }
 
 int panel_open(void)
 {
-    uint8_t off = 0, on = 1, endian = 1;
-    uint16_t bpw = 32;
-    uint32_t rx = 128, interval = 3;
-    g_fd = open(PANEL_DEV, O_RDWR);
-    if (g_fd < 0) { perror("[sp16-mod] app: open panel"); return -1; }
-    ioctl(g_fd, IOC_WR_TIMER, &off);                     /* config ioctls fail with EBUSY while the timer runs */
-    if (ioctl(g_fd, IOC_WR_BPW, &bpw) < 0) perror("[sp16-mod] app: panel bpw");
-    ioctl(g_fd, IOC_WR_ENDIAN, &endian);
-    if (ioctl(g_fd, IOC_WR_RXBYTES, &rx) < 0) perror("[sp16-mod] app: panel rx bytes");
-    if (ioctl(g_fd, IOC_WR_INTERVAL, &interval) < 0) perror("[sp16-mod] app: panel interval");
-    ioctl(g_fd, IOC_WR_TIMER, &on);                      /* timer first: starting it clears the TX buffers */
+#if !SP16_PLAT_STOCK
+    {   /* [panelstab] the 6.12 reader is SCHED_FIFO 90 (src/threads.h); g_mx is also taken by panel_tx (nice -5, cores 2-3
+         * beside the FIFO audio threads) and the UI: priority inheritance, so a preempted holder cannot stall the 3 ms
+         * exchange. Set up before any panel thread exists (nothing holds g_mx yet). */
+        pthread_mutexattr_t a;
+        pthread_mutexattr_init(&a);
+        pthread_mutexattr_setprotocol(&a, PTHREAD_PRIO_INHERIT);
+        pthread_mutex_init(&g_mx, &a);
+        pthread_mutexattr_destroy(&a);
+    }
+#endif
+    g_fd = plat_panel_open();                            /* [plat] open + config + timer on (src/plat/) */
+    if (g_fd < 0) return -1;
     memset(g_tx, 0, sizeof g_tx);
     g_tx_dirty = 1;
     g_run = 1;
@@ -391,29 +363,47 @@ void panel_set_rgb(int ch, int r, int g, int b)
     pthread_mutex_unlock(&g_mx);
 }
 
+static void set_mono_locked(int ch, int on)               /* [panelstab] under g_mx */
+{
+    uint8_t *b = &g_tx[MONO[ch][0]], bit = (uint8_t)(1 << MONO[ch][1]);
+    if (!!(*b & bit) != !!on) { *b = on ? (uint8_t)(*b | bit) : (uint8_t)(*b & ~bit); g_tx_dirty = 1; }
+}
+
 void panel_set_mono(int ch, int on)
 {
-    uint8_t *b, bit;
     if (ch < 0 || ch > 34) return;
     pthread_mutex_lock(&g_mx);
-    b = &g_tx[MONO[ch][0]]; bit = (uint8_t)(1 << MONO[ch][1]);
-    if (!!(*b & bit) != !!on) { *b = on ? (uint8_t)(*b | bit) : (uint8_t)(*b & ~bit); g_tx_dirty = 1; }
+    set_mono_locked(ch, on);
     pthread_mutex_unlock(&g_mx);
 }
 
 /* [pads] mono lamp with the stock dim flag (panel_map.py E7: a second flag byte per lamp group, same bit;
- * flag set = dim, clear = full). level 0 off, 1 dim, 2 full. Lamps without a flag byte: dim = on. */
+ * flag set = dim, clear = full). level 0 off, 1 dim, 2 full. Lamps without a flag byte: dim = on.
+ * [panelstab] lamp bit and dim flag change under ONE lock: the TX snapshot can no longer catch "on, not yet dim" (a
+ * one-frame full-brightness flash when a lamp goes off -> dim). */
 void panel_set_mono_level(int ch, int level)
 {
     static const uint8_t FLAG[35] = {0x6a, 0x6a, 0x6a, 0x6a, 0, 0x6a, 0x6a, 0x6b, 0x6b, 0x6b, 0x6a, 0, 0, 0, 0,
                                      0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x69, 0x69, 0x69, 0x69, 0x69, 0x69, 0x69, 0x69, 0};
     uint8_t bit, *f;
     if (ch < 0 || ch > 34) return;
-    panel_set_mono(ch, level > 0);
-    if (!FLAG[ch]) return;
     pthread_mutex_lock(&g_mx);
-    f = &g_tx[FLAG[ch]]; bit = (uint8_t)(1 << MONO[ch][1]);
-    if (!!(*f & bit) != (level == 1)) { *f = level == 1 ? (uint8_t)(*f | bit) : (uint8_t)(*f & ~bit); g_tx_dirty = 1; }
+    set_mono_locked(ch, level > 0);
+    if (FLAG[ch]) {
+        f = &g_tx[FLAG[ch]]; bit = (uint8_t)(1 << MONO[ch][1]);
+        if (!!(*f & bit) != (level == 1)) { *f = level == 1 ? (uint8_t)(*f | bit) : (uint8_t)(*f & ~bit); g_tx_dirty = 1; }
+    }
+    pthread_mutex_unlock(&g_mx);
+}
+
+void panel_saver(const uint8_t *rgb, const uint8_t *keep, int buttons)   /* [saver] */
+{
+    pthread_mutex_lock(&g_mx);
+    if (!rgb || !keep) { if (g_sv_on) { g_sv_on = 0; g_tx_dirty = 1; } }
+    else if (!g_sv_on || g_sv_buttons != !!buttons || memcmp(g_sv_rgb, rgb, sizeof g_sv_rgb) || memcmp(g_sv_keep, keep, sizeof g_sv_keep)) {
+        memcpy(g_sv_rgb, rgb, sizeof g_sv_rgb); memcpy(g_sv_keep, keep, sizeof g_sv_keep);
+        g_sv_buttons = !!buttons; g_sv_on = 1; g_tx_dirty = 1;
+    }
     pthread_mutex_unlock(&g_mx);
 }
 
@@ -423,6 +413,7 @@ void panel_close(void)
     if (g_standby) { fprintf(stderr, "[sp16-mod] app: panel: close skipped (standby asked: frames go on until the power goes)\n"); return; }   /* [grainpower] */
     pthread_mutex_lock(&g_mx);
     memset(g_tx, 0, sizeof g_tx);                        /* all lamps off */
+    g_sv_on = 0;                                         /* [saver] */
     tx_send_locked();
     pthread_mutex_unlock(&g_mx);
     usleep(10000);                                       /* let the 3 ms tick clock it out */
@@ -431,14 +422,11 @@ void panel_close(void)
      * config writes fail with EBUSY; ours and stock's open cope, others may not). Not in standby (above). The threads
      * are not joined: a reader blocked in a read could hold up the exit, and the process ends right after this. */
     usleep(10000);                                       /* the loops see g_run = 0 */
-    {
-        uint8_t off = 0;
-        if (g_cdc >= 0) ioctl(g_cdc, IOC_WR_TIMER, &off);
-        ioctl(g_fd, IOC_WR_TIMER, &off);
-    }
+    if (g_cdc >= 0) plat_strip_stop(g_cdc);
+    plat_panel_stop(g_fd);
 }
 
-/* [system] UTILITY > PAD/BUTTON BRIGHTNESS: the sub-MCU dims every pad and button lamp itself; stock sends the level
+/* [system] UTILITY > SCREEN > PAD/BUTTON BRIGHTNESS: the sub-MCU dims every pad and button lamp itself; stock sends the level
  */
 void panel_set_brightness(int level)
 {
@@ -464,9 +452,11 @@ void panel_request_hard_mute(unsigned magic)
     fprintf(stderr, "[sp16-mod] app: panel: hard mute (TX 0x66 bit 0)\n");
 }
 unsigned panel_tx_frames(void) { return __atomic_load_n(&g_tx_sent, __ATOMIC_ACQUIRE); }
+int panel_rx_ok(void) { int n; pthread_mutex_lock(&g_mx); n = g_st.ok; pthread_mutex_unlock(&g_mx); return n; }   /* [menu612] good-CRC RX frames so far */
 void panel_request_standby(unsigned magic)
 {
     if (magic != PANEL_STANDBY_MAGIC || g_fd < 0) return;
+    plat_panel_arm_standby(g_fd, magic);                 /* [ember16-612] the 6.12 module refuses 0x67 unless armed */
     pthread_mutex_lock(&g_mx);
     g_tx[0x67] |= 1;
     g_tx_dirty = 1;

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // [chords] TRACK MENU > SET SCALE > CHORDS (ours; PageId::Chords, MIDI / AS-1 tracks; user 2026-12-14: a chord library
 // "kinda like the scaler device" + importing progressions made elsewhere as MIDI files). Layout = the approved mockup
 // (~/Desktop/EMBER16-chords-mockup):
@@ -105,7 +107,7 @@ public:
         step (1, B().st.spread, 0, 2);
         step (2, B().st.oct, -2, 2);
         if (const int d = ps.enc_delta[3]; d != 0) { B().st.lead = d > 0; any = true; }
-        if (const int d = ps.enc_delta[4]; d != 0) { B().st.vel = juce::jlimit (0, 127, B().st.vel + d * (std::abs (d) > 2 ? 4 : 1)); any = true; }
+        if (const int d = ps.enc_delta[4]; d != 0) { B().st.vel = juce::jlimit (0, 127, B().st.vel + tracks::accel (d)); any = true; }
         if (any) { B().prev = chords::Notes(); save(); repaintAll(); }
     }
     TouchTarget touchTarget (int x, int y) override
@@ -147,8 +149,15 @@ private:
 
     int track() const { return app.model.selected & 15; }
     juce::ValueTree trackNode() { return tracks::track (app, track()); }
-    mkey::Key master() { return app.project != nullptr ? mkey::read (app.project->tree) : mkey::Key {}; }
-    Bank& B() { auto& b = chords::bank (track()); b.refresh (trackNode(), master()); return b; }
+    mkey::Key master() { return app.project != nullptr ? mkey::noteKey (app.project->tree) : mkey::Key {}; }   // [globalkey] WRITTEN IN while on
+    // [optui] called some forty times a paint: the track's chords are read again only after a change of the tree
+    uint32_t bGen = 0; int bTrack = -1;
+    Bank& B()
+    {
+        auto& b = chords::bank (track());
+        if (const auto g = app.treeGen(); g == 0 || g != bGen || track() != bTrack) { b.refresh (trackNode(), master()); bGen = app.treeGen(); bTrack = track(); }
+        return b;
+    }
     chords::Key key() { return B().key; }
     bool flats() { const auto k = key(); return chords::flatKey (k.root, k.minor); }
     bool canWrite() { return ! B().items.empty(); }
@@ -229,7 +238,8 @@ private:
         double end = 0; for (auto& it : its) end = std::max (end, it.start16 + it.len16);
         const int len = juce::jlimit (16, seq::kMaxSteps, (int) std::ceil (end / 16.0 - 1e-9) * 16);
         const bool as1 = ttype::of (trackNode()) == ttype::As1;
-        midiimp::Target tg; tg.kind = as1 ? midiimp::As1 : midiimp::Midi;
+        midiimp::Target tg; if (! midiimp::targetOf (trackNode(), tg)) return;
+        if (tg.kind == midiimp::Sample) tg.kind = midiimp::Midi;       // (CHORDS is not on sample tracks)
         std::vector<midiimp::Step> steps ((size_t) seq::kMaxSteps);
         for (int i = 0; i < n; ++i)
         {
@@ -265,7 +275,9 @@ private:
         const auto kr = keyRect();
         const auto m = master();
         const auto k = key();
-        text (e, c, m.on() ? (k.minor != m.minor ? "KEY (RELATIVE)" : "KEY (MASTER KEY)") : "KEY (NO MASTER KEY)", LX, kr.getY() - 6, LW, 11, 0xff8b8079u);
+        // [globalkey] GLOBAL KEY on: the chords are built in WRITTEN IN (the KEY / scene key moves them as they play)
+        const bool gkw = app.project != nullptr && (int) app.project->tree.getProperty ("sp16xGkOn", 0) != 0 && mkey::read (app.project->tree).on();
+        text (e, c, m.on() ? (k.minor != m.minor ? (gkw ? "WRITTEN IN (RELATIVE)" : "KEY (RELATIVE)") : (gkw ? "KEY (WRITTEN IN)" : "KEY (MASTER KEY)")) : "KEY (NO MASTER KEY)", LX, kr.getY() - 6, LW, 11, 0xff8b8079u);
         box (e, c, kr.getX(), kr.getY(), kr.getWidth(), kr.getHeight(), 0xffff7a1au, 0xff2a1a10u);
         mkey::Key shown { k.root, k.minor };
         char cam[8]; mkey::camelotCode (shown, cam, sizeof cam);

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // [midi] MIDI IN / OUT for the app: owns midi::Link (MidiCore.h), the sender thread and the ALSA out ports, and keeps
 // the settings in step with the project (MidiSettingData) and machine settings (MIDI OUT MODE).
 //
@@ -16,6 +18,7 @@
 #include "../mfx/Core.h"                         // [midifx]
 #include "Guide.h"                               // [midiguides]
 #include "../mix/MidiMix.h"                      // [midimixer]
+#include "NoteRoute.h"                           // [multitrack]
 #include "../Project.h"
 #include "../Settings.h"
 #include "../Log.h"
@@ -24,6 +27,7 @@
 extern "C" {
 #include "../../../src/midi_in.h"
 }
+#include "../../../src/plat/plat_midi.h"         // [plat] the THRU device name
 
 class MidiHub final : private juce::Thread, private midi::InSink
 {
@@ -69,7 +73,7 @@ public:
         for (int t = 0; t < 16; ++t)
         {
             const int ch = link.cfg.chOut[t].load();
-            if (! link.tracks[t].isMidi.load() || ! oldMidi[t] || ch < 0 || ch != oldCh[t]) continue;
+            if (! link.tracks[t].isMidi.load() || ! oldMidi[t] || ch < 0 || ch != oldCh[t] || link.tracks[t].routed()) continue;   // [multitrack]
             for (int j = 0; j < midi::kSlots; ++j)
             {
                 const uint32_t w = link.tracks[t].slot[j].load();
@@ -99,7 +103,9 @@ public:
         if (! same)
         {
             for (int i = 0; i < 4; ++i) { c.in[i].store (true); c.out[i].store (true); }
-            for (int t = 0; t < 16; ++t) { c.chIn[t].store ((int8_t) t); c.chOut[t].store ((int8_t) t); link.tracks[t].isMidi.store (false); }
+            for (int t = 0; t < 16; ++t) { c.chIn[t].store ((int8_t) t); c.chOut[t].store ((int8_t) t); link.tracks[t].isMidi.store (false); link.tracks[t].plug.store (false); link.tracks[t].route.store (-1); }
+            c.routedMask.store (0);
+            c.noteMask.store (0);                                         // [bugfix]
         }
         if (p == nullptr) return;
         for (int dir = 0; dir < 2; ++dir)
@@ -112,6 +118,8 @@ public:
         }
         auto scene = p->tree.getChildWithName ("SceneData" + juce::String (p->scene));
         int midiTracks = 0;
+        uint32_t routed = 0;
+        const auto routes = noteroute::fromScene (scene);               // [multitrack] a dead route never reaches DIN
         for (int t = 0; t < 16; ++t)
         {
             auto td = scene.getChildWithName ("TrackData" + juce::String (t));
@@ -126,11 +134,16 @@ public:
             o.note4.store ((int8_t) juce::jlimit (-127, 127, (int) nd.getProperty ("note4", 0)));
             o.transpose.store ((int8_t) juce::jlimit (-24, 24, (int) td.getChildWithName ("SequencerData").getProperty ("transpose", 0)));   // [stockgaps]
             o.isMidi.store (isMidi);
+            o.plug.store (ttype::isPluginLike (ttype::of (td)));      // [plugnotes] PLUGIN; [instpads] INSTRUMENT too (as plugnotes::push)
+            o.route.store ((int16_t) noteroute::packed (routes, t));                         // [multitrack] NOTES TO (+ loop check)
+            if (o.route.load() >= 0) routed |= 1u << t;
             link.cfg.mode[t].store ((int8_t) (isMidi ? midiin::ModeMidi : td.getProperty ("trackMode").toString().equalsIgnoreCase ("Thru") ? midiin::ModeThru : midiin::ModeSample));   // [midiincc]
             pushSlots (o, td);                                                              // [midiguides]
             midimix::push (o, td);                                                          // [midimixer]
             midiTracks += isMidi ? 1 : 0;
         }
+        link.cfg.routedMask.store (routed);                             // [multitrack]
+        pushNoteMask();                                                 // [bugfix]
         if (same)                                                       // [scenecut] a track that stopped being MIDI
             for (int t = 0; t < 16; ++t)
                 if (wasMidi[t] && ! link.tracks[t].isMidi.load()) { panic(); break; }
@@ -148,7 +161,7 @@ public:
         if (thru != lastThru)
         {
             const bool ok = midi_out_set_through (thru) == 0;
-            if (ok || lastThru == -2) logLine (juce::String ("MIDI out: DIN hardware through ") + (thru ? "on" : "off") + (ok ? "" : " (no /proc/midi_through)"));
+            if (ok || lastThru == -2) logLine (juce::String ("MIDI out: DIN hardware through ") + (thru ? "on" : "off") + (ok ? "" : " (no " PLAT_MIDI_THROUGH_NAME ")"));
             lastThru = thru;
         }
     }
@@ -164,7 +177,10 @@ public:
         if (dir == 1 && i == 2 && ! on) panic();
     }
     bool haveProject() const { return project != nullptr; }
-    int trackChannel (int t) const { return link.cfg.chOut[t].load(); }
+    // the channel a track's UI-sent messages (CC knobs, bank / program, strip, aftertouch) go out on; -1 = none
+    // ([multitrack] a NOTES TO track sends nothing out: its notes go to a plug-in). outChannel: the stored channel.
+    int trackChannel (int t) const { return link.tracks[t & 15].routed() ? -1 : link.cfg.chOut[t].load(); }
+    int outChannel (int t) const { return link.cfg.chOut[t & 15].load(); }
 
     // pad on a MIDI track (UI thread): true = handled here
     bool pad (int track, float velocity, bool down)
@@ -172,33 +188,40 @@ public:
         if (track < 0 || track > 15) return false;
         if (! down)
         {   // [testerfix] the release ends what the press started, by the path it took, also when the track stopped
-            // being MIDI meanwhile (TRACK TYPE changed while held: the press's notes would hang)
+            // playing notes meanwhile (TRACK TYPE changed while held: the press's notes would hang)
             if (fxRoute != nullptr && padVia[track][128]) { padNote (track, -1, 0, false); return true; }
             if (link.out.uiNoteOff (track)) return true;
-            return link.tracks[track].isMidi.load();
+            return link.tracks[track].playsNotes();
         }
-        if (! link.tracks[track].isMidi.load()) return false;
+        if (! link.tracks[track].playsNotes()) return false;                // [plugnotes] + PLUGIN tracks
+        lfoHit (track);                                                     // [lfofix] TRIGGER: the pad's note restarts the LFO
         if (silent (track)) return true;                                    // [midimixer] muted: no new notes
         if (padNote (track, -1, juce::jlimit (1, 127, (int) std::lround (velocity * 127.0f)), down)) return true;   // [midifx]
-        link.out.uiNoteOn (track, juce::jlimit (1, 127, (int) std::lround (velocity * 127.0f)));
+        link.out.uiNoteOn (track, juce::jlimit (1, 127, (int) std::lround (velocity * 127.0f)), gkRoute);   // [globalkey]
         return true;
     }
 
     // [midifx] a MIDI / AS-1 track's live note (pad: key -1 = its note + chord; SCALE pad: the key) through its MIDI FX
     // chain (Engine audio thread) when the track has any; the release takes the path its press took. UI thread.
     mfx::Host* fxRoute = nullptr;
+    // [lfofix] live notes of a note track (MIDI / AS-1 / PLUGIN / NOTES TO) restart its LFO in TRIGGER mode: marked here
+    // (UI or MIDI-in thread), taken by the engine at its next block (Engine::lfoLiveTriggers; atomic, no allocation)
+    std::atomic<uint32_t>* lfoTrig = nullptr;
+    void lfoHit (int t) { if (lfoTrig != nullptr && t >= 0 && t < 16) lfoTrig->fetch_or (1u << t, std::memory_order_release); }
+    const gkey::Shared* gkRoute = nullptr;                             // [globalkey] the engine's key stage (live notes here)
     bool padNote (int track, int key, int velocity, bool down)
     {
         if (fxRoute == nullptr || track < 0 || track > 15) return false;
         const int k = key < 0 ? 128 : key & 127;
-        if (down) padVia[track][k] = fxRoute->wanted (track);
+        if (down) padVia[track][k] = fxRoute->wanted (track) || link.tracks[track].plug.load() || link.tracks[track].routed();   // [plugnotes] a PLUGIN track's ([multitrack] + NOTES TO)
+                                                                                                   // live notes: always the engine
         if (! padVia[track][k]) return false;
         if (! down) padVia[track][k] = false;
         mfx::Live lv { (uint8_t) track, (uint8_t) (down ? 1 : 0), (uint8_t) (key < 0 ? 255 : k), (uint8_t) velocity, 0, -1, 1 };
         return fxRoute->live.push (lv) || true;
     }
     bool padVia[16][129] {};
-    // [midimixer] MUTE / SOLO gate for live notes (the engine publishes Link::silent every block)
+    // [midimixer] MUTE / SOLO gate for live notes (the engine publishes Link::silent every block; [ringout] none with MUTE = RING OUT)
     bool silent (int track) const { return track >= 0 && track < 16 && (link.silent.load (std::memory_order_relaxed) >> track & 1u) != 0; }
     // [midimixer] a SCALE / DRUM MAP pad's note on a MIDI track (vel 0 = off): MIDI FX, MUTE gate, track-tagged out
     // [testerfix] the off ends exactly the (channel, key) its on sent: TRANSPOSE / CHANNEL changed while the pad is held no
@@ -217,8 +240,12 @@ public:
             link.out.uiNote (track, ch, out, 0, fromMidiIn);
             return;
         }
-        const int out = note + link.tracks[track].transpose.load();         // [stockgaps] TRANSPOSE
+        lfoHit (track);                                                     // [lfofix] a SCALE / DRUM / chord / Push note
+        int out = note + link.tracks[track].transpose.load();               // [stockgaps] TRANSPOSE
         if (out < 0 || out > 127) return;
+        // [globalkey] straight out (not through the engine, whose stage keys it): the key stage here; liveOut keeps it
+        const bool viaEngine = fxRoute != nullptr && (fxRoute->wanted (track) || link.tracks[track].plug.load() || link.tracks[track].routed());
+        if (! viaEngine) out = gkey::liveMap (gkRoute, track, out);
         const int ch = trackChannel (track);
         const uint16_t want = (uint16_t) ((((ch + 1) & 31) << 8 | out) + 1);   // channel -1 (routed) .. 15
         if (mem != 0 && mem != want) liveNote (track, note, 0, fromMidiIn);   // the same key held with an old TRANSPOSE: end it
@@ -227,6 +254,25 @@ public:
         link.out.uiNote (track, ch, out, vel, fromMidiIn);
         remember (track, note, want);
     }
+    // [pushat] UI thread: the key a live note held now went out on, channel << 8 | note; -1 = not held, or through MIDI FX / a plug-in
+    int liveKey (int track, int note) const
+    {
+        if (track < 0 || track > 15 || note < 0 || note > 127) return -1;
+        const uint16_t mem = liveOut[track][note];
+        const int ch = (((mem - 1) >> 8) & 31) - 1;
+        if (mem == 0 || ch < 0 || ch > 15 || (fxRoute != nullptr && fxRoute->wanted (track))) return -1;
+        return ch << 8 | ((mem - 1) & 0x7f);
+    }
+    // [atpoly] the key (and channel) a held live note went out on straight; -1 = none / through the engine (MIDI FX, a plug-in)
+    int liveKeyOut (int track, int note, int& ch) const
+    {
+        if (track < 0 || track > 15 || note < 0 || note > 127) return -1;
+        const int mem = liveOut[track][note];
+        if (mem == 0 || padVia[track][(mem - 1) & 0x7f]) return -1;
+        ch = (((mem - 1) >> 8) & 31) - 1;
+        return (mem - 1) & 0x7f;
+    }
+    bool notesViaEngine (int track) const { return (fxRoute != nullptr && fxRoute->wanted (track)) || link.tracks[track].plug.load() || link.tracks[track].routed(); }
     void remember (int track, int note, uint16_t want)
     {
         uint16_t& mem = liveOut[track][note];
@@ -235,9 +281,11 @@ public:
     }
     void forgetLive() { std::memset (liveOut, 0, sizeof liveOut); std::memset (liveCnt, 0, sizeof liveCnt); }
     void panic() { forgetLive(); link.out.uiPanic(); }
+    void soundOff() { forgetLive(); link.out.uiSoundOff(); }    // [stopkill] ALL SOUND OFF: + CC 123 / 120 on the MIDI tracks' channels
     uint16_t liveOut[16][128] {};
     uint8_t liveCnt[16][128] {};
     bool inVia[16][128] {};
+    midi::ThruKeys thruKeys;                                                   // [bugfix] MIDI IN thru: the key each note went out on
     midi::MidiTrackInGate midiGate;                     // [stockgaps2] MIDI-in thread                             // MIDI-in thread: which notes went through the chain
     bool uiVia[16][128] {};                             // [quantfx3] MIDI-in thread: which notes went to the UI thread
     bool inEcho = false;                                // [quantfx3] the message being routed echoes our own note
@@ -318,6 +366,14 @@ public:
         }
     }
 
+    // [bugfix] Config::noteMask from the tracks' note flags (MIDI / AS-1 / PLUGIN): per-key MIDI IN note-offs
+    void pushNoteMask()
+    {
+        uint32_t m = 0;
+        for (int t = 0; t < 16; ++t) if (link.tracks[t].playsNotes()) m |= 1u << t;
+        link.cfg.noteMask.store (m);
+    }
+
     static constexpr const char* kSwitch[4] = { "bUseClock", "bUseStartStop", "bUseNoteCC", "bUseSongPosition" };
 
 private:
@@ -342,7 +398,7 @@ private:
     void event (const midi::InEvent& e) override
     {
         auto& o = link.tracks[e.track];
-        if (e.track < 16 && o.isMidi.load())                                   // [stockgaps2] UTILITY MIDI IN TO MIDI TRACKS
+        if (e.track < 16 && o.playsNotes())                                    // [stockgaps2] UTILITY MIDI IN TO MIDI TRACKS ([plugnotes] + PLUGIN)
         {
             if (e.type == midi::InAllOff) midiGate.allOff (e.track);
             else if ((e.type == midi::InNoteOn || e.type == midi::InNoteOff)
@@ -363,6 +419,7 @@ private:
         }
         if (e.type == midi::InAllOff && e.track < 16)                          // [quantfx3] the UI drops its waiting ones
         {
+            thruKeys.clear (e.track);                                          // [bugfix] (the engine sends the track's all-off)
             for (auto& v : uiVia[e.track]) v = false;
             if (! link.toUi.push (e)) ++inDrops;
         }
@@ -370,12 +427,14 @@ private:
         std::fprintf (stderr, "[sp16-mod] app: TEST MIDI in -> track %d type %d vel %d note %d cents %d%s\n", e.track + 1, e.type,
                       e.velocity, e.note, e.cents, o.isMidi.load() ? " (MIDI track: note out)" : "");
 #endif
-        if (o.isMidi.load() && fxRoute != nullptr && (e.type == midi::InNoteOn || e.type == midi::InNoteOff || e.type == midi::InAllOff))
+        if (o.playsNotes() && e.type == midi::InNoteOn) lfoHit (e.track);     // [lfofix] a MIDI IN note restarts the track's LFO
+        if (o.playsNotes() && fxRoute != nullptr && (e.type == midi::InNoteOn || e.type == midi::InNoteOff || e.type == midi::InAllOff))
         {   // [midifx] through the track's MIDI FX (Engine): a press while it has any, its release the same way
+            // [plugnotes] a PLUGIN track's notes always go to the engine (mfxMidiIn: its chain or straight to the plug-in)
             const int k = e.note & 127;
             bool via = false;
             if (e.type == midi::InAllOff) { via = true; for (auto& v : inVia[e.track]) v = false; }
-            else if (e.type == midi::InNoteOn) via = inVia[e.track][k] = fxRoute->wanted (e.track);
+            else if (e.type == midi::InNoteOn) via = inVia[e.track][k] = fxRoute->wanted (e.track) || o.plug.load() || o.routed();   // [multitrack]
             else { via = inVia[e.track][k]; inVia[e.track][k] = false; }
             if (via) { if (! link.toEngine.push (e)) ++inDrops; return; }
         }
@@ -383,16 +442,23 @@ private:
         {
             const int ch = link.cfg.chOut[e.track].load();
             if (ch < 0) return;
-            const int note = (int) o.note1.load() + e.cents / 100 + o.transpose.load();   // [stockgaps] TRANSPOSE
+            // [bugfix] the note-off goes out on the key its note-on used (ThruKeys), not note1 + its (zero) cents
+            if (e.type == midi::InNoteOff) { const int k = thruKeys.off (e.track, e.note); if (k < 0) return; const uint8_t m[3] { (uint8_t) (0x80 | ch), (uint8_t) k, 0 }; link.out.thruOwn (m, 3, e.track); return; }
+            int note = (int) o.note1.load() + e.cents / 100 + o.transpose.load();   // [stockgaps] TRANSPOSE
             if (note < 0 || note > 127) return;
+            note = gkey::liveMap (gkRoute, e.track, note);                    // [globalkey] ThruKeys keeps the key sent
             if (e.type == midi::InNoteOn && silent (e.track)) return;          // [midimixer] muted: no new notes
+            if (const int k = thruKeys.off (e.track, e.note); k >= 0)          // [bugfix] the same key again: end the old one
+            { const uint8_t x[3] { (uint8_t) (0x80 | ch), (uint8_t) k, 0 }; link.out.thruOwn (x, 3, e.track); }
+            thruKeys.on (e.track, e.note, note);
             const uint8_t m[3] { (uint8_t) ((e.type == midi::InNoteOn ? 0x90 : 0x80) | ch), (uint8_t) note, e.type == midi::InNoteOn ? e.velocity : (uint8_t) 0 };
             link.out.thruOwn (m, 3, e.track);
             return;
         }
         if (e.type == midi::InCc) { if (! link.toUi.push (e)) ++inDrops; return; }   // [midiincc] parameters: UI thread
+        if (e.type == midi::InPitchBend && e.note == 2) { if (! link.toEngine.push (e)) ++inDrops; return; }   // [multitrack] NOTES TO: to the plug-in
         if (e.type == midi::InPitchBend && e.note == 1) { if (! link.toUi.push (e)) ++inDrops; return; }   // [motionrec] MIDI track bend
-        if (e.type == midi::InPitchBend && link.cfg.recMotion.load (std::memory_order_relaxed)) { if (! link.toUi.push (e)) ++inDrops; }   // [motionrec] + the PITCH lane
+        if (e.type == midi::InPitchBend && (link.cfg.recMotion.load (std::memory_order_relaxed) >> (e.track & 15) & 1u)) { if (! link.toUi.push (e)) ++inDrops; }   // [motionrec] + the PITCH lane
         if (! link.toEngine.push (e)) ++inDrops;
     }
     int inDrops = 0;

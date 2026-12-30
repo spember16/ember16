@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 the EMBER16 authors
 # [bootmenu] Write build/appinfo.c: the ELF note the community boot menu reads without running the program (section
 # .note.appinfo, owner "APPINFO", type 1, descriptor "AINF" v1 with name / version / id and an RGBA icon; the layout is
 # the one documented in the boot menu's docs/apps.md). Our own icon, drawn here: a 4x4 pad grid on a dark tile, two
 # pads lit. No artwork from anyone else.  usage: tools/gen_appinfo.py OUT.c VERSION [SIZE]
 import sys
 
-NAME, APP_ID = "SP-16 APP", "local.sp16app"
+NAME, APP_ID = "EMBER16", "local.sp16app"   # [protect] the name shown in boot menus (was "SP-16 APP"); the id stays
 # [gpu] optional env APPINFO_NAME / APPINFO_ID: another app of ours (tools/build_gputest.sh: "GPU TEST")
 import os
 NAME, APP_ID = os.environ.get("APPINFO_NAME", NAME), os.environ.get("APPINFO_ID", APP_ID)

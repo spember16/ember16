@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // TRACK MENU hub (stock: tap the already-selected tile on HOME). Header: back icon, TRACK TYPE, BYPASS; the block:
 // the track's tile strip, BROWSE, SAMPLING/EDIT, PLAYBACK - AMP ENVELOPE - FX1 - FX2 - (MIXER) - LFO, SEQUENCE.
 // A tile tap gives it the focus and opens its page (PLAYBACK / AMP ENVELOPE / FX1 / FX2 / LFO / SEQUENCE / BROWSE /
@@ -122,6 +124,7 @@ public:
     // ~20 dB/s (stock's scale + fall UNVERIFIED: the emulator has no input)
     void thruMeter()
     {
+        if (sp16_offscreen) return;                              // [pushpage]
         float pk[2];
         app.engine.takeInputPeaks (pk[0], pk[1]);
         bool moved = false;

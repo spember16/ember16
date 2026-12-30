@@ -1,0 +1,6 @@
+# EMBER16 layout 600: part x y w h opacity, drawing order (first = bottom); '*' = text part
+bt_3_p0001_genbtn 18 248 112 64 100
+bt_2_p0001_genbtn 18 178 112 64 100
+ot_1_p0021_indicator 26 253 96 4 100
+f_1_p5073_sync 21 264 106 32 100
+f_1_p5072_setup 21 194 106 32 100

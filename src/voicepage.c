@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+/* Copyright (C) 2026 the EMBER16 authors */
 /* [voice] TRACK MENU > PLAYBACK / AMP ENVELOPE / LFO: the shared TRACK MENU frame with that block focused + the dock.
  * Stock rules (read off private/ref/stock_pages/tm_*.png, stock 1.60 emulator): title "HOME > TRACK MENU", the
  * focused block framed (3fcs), dock header p0518_headplayback / p0519_headampenvelope / p0522_headlfo in place of

@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+/* Copyright (C) 2026 the EMBER16 authors */
 /* [unitfix3] The analog filter loop's return path (hardware: hw:ak4452audio,1 capture = the filter's output), pure C so
  * tools/loopring_test.c drives it with a fake stream (short reads, stalls, overruns, clock drift).
  *
@@ -63,9 +65,13 @@ static inline int lr_pop(loopring_t *q, float *l, float *r, int n, int target, i
         if (l[i] != 0.0f || r[i] != 0.0f) zero = 0;
     }
     q->rd += (unsigned)n;
-    if (zero && sendHot) { if (++q->zero_blocks == 690) q->dead++; } /* ~1 s of exact zeros under signal */
-    else if (!zero) q->zero_blocks = 0;
-    if (q->clean_blocks < 1 << 20) q->clean_blocks++;
-    return q->seen && q->zero_blocks < 690 && q->clean_blocks >= 64;
+    {   /* [lowlat] the limits in time, not periods: 690 / 64 periods of 64 frames (periods below 64: more of them;
+         * [buffer128] above 64: fewer - they were 2 s / 186 ms at 128) */
+        const int zl = n > 0 ? 690 * 64 / n : 690, cl = n > 0 ? 64 * 64 / n : 64;
+        if (zero && sendHot) { if (++q->zero_blocks == zl) q->dead++; } /* ~1 s of exact zeros under signal */
+        else if (!zero) q->zero_blocks = 0;
+        if (q->clean_blocks < 1 << 20) q->clean_blocks++;
+        return q->seen && q->zero_blocks < zl && q->clean_blocks >= cl;
+    }
 }
 #endif

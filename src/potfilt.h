@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+/* Copyright (C) 2026 the EMBER16 authors */
 /* [phonesknob] The output-volume pot (panel RX bytes 40-41, our pots[1], NOT inverted) and [potfeel] the HP CUTOFF pot's
  * input filter (bytes 42-43, inverted), as stock 1.60 reads them, plus our deliberate fixes at the volume's bottom stop.
  * 0 / 1, 0 for control 2) -> the listeners when the result changed.

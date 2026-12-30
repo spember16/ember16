@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // [modvis] The values an FX slot's DSP really uses (knob + step lock / glide / LATCH / RING + LFO / ENV / aftertouch /
 // touch strip), published by the audio side for the FX page and the TRACK MENU FX dock (live knob marker, pictures).
 //

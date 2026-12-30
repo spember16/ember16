@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // [fxstock] 2BAND EQ ("19ParametricEqualizer", insert bank 2) and FILTER ("15MultiModeFilter", bank 3).
 //        (type 0 LP / 1 HP / 2 BP; FilterOrder2 -> 12 dB/oct, else 24 dB/oct; any other type -> no filter stage),
 // Ours: every coefficient change is slewed in the log-frequency / dB domain once per 32 frames, so step locks,

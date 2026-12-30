@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // [midiincc] MIDI IN control rules of stock 1.60 (docs/MIDI_IN.md), plain C++17 (no JUCE) so tools/midiin_test.cpp
 //   - ccTarget (cc)      which parameter a CC number drives (Target::None = no stock handler)
 //   - accepts (t, mode)  the track-type gate of that handler (stock trackMode 0 SAMPLE, 1 THRU, 2 MIDI / AS-1)

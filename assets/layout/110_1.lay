@@ -1,0 +1,60 @@
+# EMBER16 layout 110_1: HOME header row (project, BPM / QUANTIZE, SCENE / PATTERN, position, page buttons)
+# button frames
+bt_1_p0001_genbtn          0  0  71 50
+bt_2_p0001_genbtn         77  0 148 50
+bt_1_p0016_trsptbtn      231  0 148 50
+bt_2_p0016_trsptbtn      486  0  65 50
+bt_3_p0016_trsptbtn      557  0  65 50
+bt_4_p0016_trsptbtn      628  0  65 50
+bt_5_p0016_trsptbtn      699  0  65 50
+# dividers inside the boxes
+ds_1_c003                150  4   1 42
+ds_2_c003                304  4   1 42
+ds_1_c007                304  4   1 42
+# value wells
+ft_1_p0025_parambase      82 22  64 24
+ft_2_p0025_parambase     156 22  64 24
+ft_3_p0025_parambase     236 22  64 24
+ft_4_p0025_parambase     310 22  64 24
+# captions
+f_1_p0181_bpm             82  7  64 10
+f_1_p0191_sync            82  7  64 10
+f_1_p0190_master          82  7  64 10
+f_1_p0182_quantize       156  7  64 10
+o_1_p0195_scene          236  7  64 10
+o_1_p0196_pattern        310  7  64 10
+f_1_p0185_timetitle1     389  7  87 10
+f_1_p0186_timetitle2     389  7  87 10
+# BPM digits (normal / master), dot
+f_1_p0152_gennum0         89 27  11 15
+f_2_p0152_gennum0        100 27  11 15
+f_3_p0152_gennum0        111 27  11 15
+f_4_p0152_gennum0        127 27  11 15
+f_1_p0251_masternum0      89 27  11 15
+f_2_p0251_masternum0     100 27  11 15
+f_3_p0251_masternum0     111 27  11 15
+f_4_p0251_masternum0     127 27  11 15
+f_1_p0161_gendot         122 37   5  5
+f_1_p0261_masterdot      122 37   5  5
+# QUANTIZE value
+f_1_p0163_quantizeoff    157 23  62 22
+# SCENE, PATTERN, BAR:BEAT:STEP digits and colons
+f_5_p0152_gennum0        257 27  11 15
+f_6_p0152_gennum0        268 27  11 15
+f_7_p0152_gennum0        331 27  11 15
+f_8_p0152_gennum0        342 27  11 15
+f_9_p0152_gennum0        389 27  11 15
+f_10_p0152_gennum0       400 27  11 15
+f_11_p0152_gennum0       411 27  11 15
+f_12_p0152_gennum0       427 27  11 15
+f_13_p0152_gennum0       438 27  11 15
+f_14_p0152_gennum0       454 27  11 15
+f_15_p0152_gennum0       465 27  11 15
+f_1_p0162_gencolon       422 28   5 13
+f_2_p0162_gencolon       449 28   5 13
+# page icons
+f_1_p0202_projecticon     11  9  50 32
+o_1_p0271_tracksettingicon 495 9 50 32
+o_1_p0272_mixericon      565  9  50 32
+o_1_p0273_songicon       635  9  50 32
+o_1_p0274_utilityicon    706  9  50 32

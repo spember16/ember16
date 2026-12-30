@@ -1,0 +1,17 @@
+# EMBER16 layout 265: part x y w h opacity, drawing order (first = bottom); '*' = text part
+ft_1_p0222_padindicator 7 257 20 20 100
+f_1_p1011_padno1 9 259 16 15 100
+ds_2_c012 10 61 4 189 100
+ds_1_c012 19 61 4 189 100
+da_2 10 61 4 189 100
+da_1 19 61 4 189 100
+ds_4_c011 10 251 4 1 100
+ds_3_c011 19 251 4 1 100
+ds_2_c011 19 59 4 1 100
+ds_1_c011 10 59 4 1 100
+f_1_p1005_guagechecker 23 95 7 9 100
+o_1_p1007_panmark 12 38 9 9 100
+f_1_p1073_knobguagebase 6 32 21 21 100
+f_1_p1072_knobguage 6 32 21 21 100
+f_1_p1071_knobguagepeak 16 33 1 3 100
+f_1_p1123_chnum3 6 8 21 11 100

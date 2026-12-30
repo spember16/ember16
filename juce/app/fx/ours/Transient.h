@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // [fxapps] TRANSIENT (ours, one-file effect, uid 3): transient shaper for drums.
 //   knobs 1-6: ATTACK (-100..100) | SUSTAIN (-100..100) | SPEED (0..100, detector time) | OUTPUT GAIN (+-15 dB) |
 //              MIX RATIO (0..100) | CLIP (OFF / ON: soft clip after the output gain).  No SHIFT layer.
@@ -16,7 +18,6 @@
 #include <cstdio>
 #include "../FxDef.h"
 #include "../FxDsp.h"
-#include "../IconShapes.h"
 
 namespace fx { namespace ours { namespace transient {
 
@@ -54,9 +55,32 @@ public:
         {
             const int m = n - s < kCtl ? n - s : kCtl;
             float* l = L + s; float* r = R + s;
-            for (int i = 0; i < m; ++i)                                   // detector
+            int i = 0;
+#if SP16_SIMD
+            if (m == kCtl)
+            {   // [optdsp] the peak hold, then the three followers side by side (levels >= 0: they compare as integers)
+                float x[kCtl]; for (int k = 0; k < kCtl; k += 4) vst1q_f32 (x + k, vmaxq_f32 (vabsq_f32 (vld1q_f32 (l + k)), vabsq_f32 (vld1q_f32 (r + k))));
+                for (int k = 0; k < kCtl; ++k)
+                {
+                    const float in = x[k];
+                    if (in >= pk) { pk = in; hold = holdN; }
+                    else if (hold > 0) --hold;
+                    else pk += rShort * (in - pk);
+                    x[k] = pk;
+                }
+                const float up[4] = { aFast, aSlow, aFast, 0 }, down[4] = { rShort, rShort, rLong, 0 }, e0[4] = { e1, e2, e3, 0 };
+                float32x4_t e = vld1q_f32 (e0); const float32x4_t u = vld1q_f32 (up), d = vld1q_f32 (down);
+                for (; i < m; ++i)
+                {
+                    const float32x4_t v = vld1q_dup_f32 (x + i);
+                    e = vaddq_f32 (e, vmulq_f32 (vbslq_f32 (vcgtq_s32 (vreinterpretq_s32_f32 (v), vreinterpretq_s32_f32 (e)), u, d), vsubq_f32 (v, e)));
+                }
+                float o[4]; vst1q_f32 (o, e); e1 = o[0]; e2 = o[1]; e3 = o[2];
+            }
+#endif
+            for (; i < m; ++i)                                            // detector
             {
-                const float in = std::fmax (std::fabs (l[i]), std::fabs (r[i]));
+                const float in = dsp::maxf (std::fabs (l[i]), std::fabs (r[i]));
                 // peak hold (12 ms, then the short release): a steady tone / noise floor gives a flat detector, so
                 // only real level changes count as attack or sustain (raw |x| ripple leaked 2-6 dB into steady sounds)
                 if (in >= pk) { pk = in; hold = holdN; }
@@ -72,15 +96,17 @@ public:
             if (ka != 0.0f || ks != 0.0f)
             {
                 const float eps = 1.0e-7f;
-                const float atk = 20.0f * std::log10 ((e1 + eps) / (e2 + eps)), sus = 20.0f * std::log10 ((e3 + eps) / (e1 + eps));
-                float db = ka * std::fmax (atk, 0.0f) + ks * 1.5f * std::fmax (sus, 0.0f);   // sustain x1.5: tails differ by fewer dB than onsets
+                // [optdsp] a ratio <= 1 gives <= 0 dB, which counts as 0 below: no logarithm
+                const float ra = (e1 + eps) / (e2 + eps), rs = (e3 + eps) / (e1 + eps);
+                const float atk = ka != 0.0f && ra > 1.0f ? 20.0f * std::log10 (ra) : 0.0f, sus = ks != 0.0f && rs > 1.0f ? 20.0f * std::log10 (rs) : 0.0f;
+                float db = ka * dsp::maxf (atk, 0.0f) + ks * 1.5f * dsp::maxf (sus, 0.0f);   // sustain x1.5: tails differ by fewer dB than onsets
                 db = db > 24.0f ? 24.0f : db < -24.0f ? -24.0f : db;
-                gt = dsp::dbToGain (db);
+                gt = db == 0.0f ? 1.0f : dsp::dbToGain (db);
             }
             float* dl = dry[0] + s; float* dr = dry[1] + s;
             if (wetDry) { std::memcpy (dl, l, sizeof (float) * (size_t) m); std::memcpy (dr, r, sizeof (float) * (size_t) m); }
             const float d = (gt - g) / (float) m;
-            for (int i = 0; i < m; ++i) { g += d; l[i] *= g; r[i] *= g; }
+            dsp::rampPair (l, r, g, d, m);
             g = gt;
         }
         if (wetDry && ! shape) { std::memcpy (dry[0], L, sizeof (float) * (size_t) n); std::memcpy (dry[1], R, sizeof (float) * (size_t) n); }
@@ -89,7 +115,7 @@ public:
         {   // MIX: dry + (wet - dry) * mix, mix ramped over the block
             const float d = (mix.target - mix.cur) / (float) n;
             float w = mix.cur;
-            for (int i = 0; i < n; ++i) { w += d; L[i] = dry[0][i] + (L[i] - dry[0][i]) * w; R[i] = dry[1][i] + (R[i] - dry[1][i]) * w; }
+            dsp::mixRamp (L, R, dry[0], dry[1], w, d, n);
             mix.cur = std::fabs (mix.target - w) < 1.0e-6f ? mix.target : w;
         }
         if (v[Clip] != 0)
@@ -139,20 +165,6 @@ inline void format (char* o, int k, int val, const int*, double)
     }
 }
 
-// icon [uipolish]: a drum hit's envelope, filled: the onset spike light, its decaying body dark, inside stock's icon box
-inline int icon (float x, float y)
-{
-    using namespace fx::icon;
-    auto top = [] (float a)
-    {
-        if (a < 15.0f) return 43.0f;                                      // before the hit
-        if (a < 18.0f) return 43.0f - (a - 15.0f) / 3.0f * 32.0f;         // the attack
-        return 47.0f - 36.0f * std::exp (-(a - 18.0f) / 8.0f);            // the decay
-    };
-    if (! under (x, y, 8.0f, 49.0f, 47.0f, top)) return 0;
-    return x < 23.0f ? 1 : 2;
-}
-
 inline const TypeInfo& type()
 {
     static const TypeInfo t { "Sp16Transient", "TRANSIENT", kParams, {
@@ -169,11 +181,10 @@ inline const Def& def()
         Def x;
         x.type = &type();
         x.uid = 3;                                      // NEVER change: LFO ids 472..507 (fx/FxDef.h)
-        x.abbr = "Trn";
-        const char* pa[kParams] = { "Atk", "Sus", "Spd", "Out", "Mix", "Clp" };
+        x.abbr = "TRN";
+        const char* pa[kParams] = { "ATK", "SUS", "SPD", "OUT", "MIX", "CLIP" };
         for (int k = 0; k < kParams; ++k) x.pabbr[k] = pa[k];
         x.lfoMask = 0x1f;                               // CLIP (an on/off switch) is no modulation destination
-        x.icon = icon;
         x.format = format;
         return x;
     }();

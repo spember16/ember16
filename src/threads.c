@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+/* Copyright (C) 2026 the EMBER16 authors */
 /* [pretest] Thread roles, the role map, mlockall and the thread / scheduler readouts (see threads.h). */
 #define _GNU_SOURCE
 #include <ctype.h>
@@ -110,6 +112,7 @@ int threads_parse_role(const char *map, const char *role, thread_spec_t *out)
 {
     int found = 0;
     walk(THREADS_DEFAULT_MAP, role, out, &found);
+    walk(THREADS_PLAT_MAP, role, out, &found);          /* [panelstab] platform defaults (src/threads.h) */
     if (map && *map && strcmp(map, "off")) walk(map, role, out, &found);
     return found;
 }

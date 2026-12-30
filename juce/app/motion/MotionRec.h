@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // [motionrec] the recording side of MOTION RECORD (UI thread): every place that moves a parameter's own value (knob
 // pages, MIDI IN control) calls touch() with the track, the destination id (mod::Dest / LFO destination ids) and the
 // new value in the lane's units (motion/Motion.h); Sequencer::motionTouch writes it while REC + PLAY.
@@ -25,6 +27,8 @@ inline int fxDest (int slot, const char* treeName, int k)
         const int id = fx::encodeDest (slot, off);
         if (fx::decodeDest (id, d) && d.slot == slot && d.k == k && d.treeName != nullptr && ! std::strcmp (d.treeName, treeName)) return id;
     }
+    if (const fx::Def* x = fx::loaded().byTree (treeName))      // [airwindows] loaded effects: ids 3000..
+        return x->modulates (k) ? fx::extDest (x->uid, slot, k) : 0;
     for (int id = 400; id < 1000; ++id)                         // [fxapps] one-file effects
         if (fx::decodeDest (id, d) && d.slot == slot && d.k == k && d.treeName != nullptr && ! std::strcmp (d.treeName, treeName)) return id;
     return 0;

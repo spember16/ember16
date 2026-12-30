@@ -1,4 +1,6 @@
-/* [chop] UTILITY > APPS > CHOP main page (juce/app/apps/ChopApp.h owns the state and the input). Built from stock's
+/* SPDX-License-Identifier: AGPL-3.0-only */
+/* Copyright (C) 2026 the EMBER16 authors */
+/* [chop] UTILITY > SYSTEM > APPS > CHOP main page (juce/app/apps/ChopApp.h owns the state and the input). Built from stock's
  * SET SLICE look (songpages.c, LS_L_501; private/ref/stock_pages/song_setslice.png): left buttons, the L / R lanes
  * (TWO TONE, src/wavelook.c) with slice lines, numbered flags and the green selected slice, pad flags under the slices
  * on the current pad page, the overview with the zoom window, and the dock with six text-labelled knobs. Ours on top:

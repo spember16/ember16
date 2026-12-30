@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // [pretest] What the first hardware session needs from the app itself (docs/HW_TEST_PLAN.md):
 // - the start-up DIAG block (firmware, kernel, cores + governor, glibc, memory, data folder + mounts, sound cards +
 //   PCMs, MIDI ports, display, boot-menu session, the short start-up waits) and the thread map (src/threads.h),
@@ -7,8 +9,15 @@
 //   monitor thread, never on the audio or UI thread),
 // - quit to the boot menu: SHIFT + BACK held 2 s (boot-menu sessions only); if the project changed since it was
 //   opened / saved, a stock-style CONFIRM popup first. Nothing is saved on the way out; exit code 0 (the boot menu
-//   documents no exit-code contract: "An app quits: the menu comes back").
+//   documents no exit-code contract: "An app quits: the menu comes back"). On 6.12 the session's bootmenu.stay marker
+//   first, so the menu waits instead of counting down back to us (BOOT_SPEC decision 34).
 #pragma once
+#include "../../src/plat/plat_storage.h"        // [plat] the data / internal / stick paths
+#include "../../src/plat/plat_board.h"          // [plat] the unit marker, the release file
+#include "../../src/plat/plat_display.h"        // [ember16-612] PLAT_DISPLAY_X11
+#include "../../src/plat/plat_midi.h"           // [ember16-612] PLAT_MIDI_READY_PATH
+#include "../../src/plat/plat_power.h"          // [ember16-612] the 6.12 quit request
+#include "UnitMirror.h"                         // [ember16-612] the stock-side copy is joined before a quit
 #include <JuceHeader.h>
 #include <atomic>
 #include <climits>
@@ -38,6 +47,8 @@ extern "C" {
 #include "../../src/project.h"
 #include "../../src/sp16.h"
 }
+#include "../../src/plat/plat_audio.h"      // [plat] the sound card ids
+#include "../../src/plat/plat_panel.h"      // [plat] the panel / strip device names
 
 namespace pretest
 {
@@ -56,10 +67,10 @@ inline juce::String readText (const juce::String& path, int maxBytes = 16384)
 inline juce::String firstLine (const juce::String& path) { return readText (path, 512).upToFirstOccurrenceOf ("\n", false, false).trim(); }
 
 // The installed base firmware (the boot menu runs on top of stock: expected 1.60). Stock writes its Version No. to
-// /tmp/release.txt (UTILITY > INFORMATION reads it, System.h); our /tmp may be the menu's, so init's is the fallback.
+// /tmp/release.txt (UTILITY > SYSTEM reads it, System.h); our /tmp may be the menu's, so init's is the fallback.
 inline juce::String firmwareRaw()
 {
-    for (auto* p : { "/tmp/release.txt", "/proc/1/root/tmp/release.txt" })
+    for (auto* p : { PLAT_FW_RELEASE_FILE, "/proc/1/root" PLAT_FW_RELEASE_FILE })
         if (auto r = readText (p, 256).trim(); r.isNotEmpty()) return r;
     return {};
 }
@@ -78,13 +89,14 @@ inline void startupWaits()
         logLine (juce::String ("DIAG wait: ") + what + (w < 0 ? juce::String (" NOT ready after ") + juce::String (-w, 1) + " s, going on"
                                                        : w > 0.05 ? juce::String (" ready after ") + juce::String (w, 1) + " s" : juce::String (" ready")));
     };
-    one ("/root/data writable", [] { return ::access ("/root/data", W_OK) == 0; });
-    one ("/mnt/emmc mounted", [] { return fileHas ("/proc/mounts", " /mnt/emmc "); });
-    one ("sound cards ak4458 + ak4452", [] { return fileHas ("/proc/asound/cards", "ak4458") && fileHas ("/proc/asound/cards", "ak4452"); });
+    one (PLAT_DATA_DIR " writable", [] { return ::access (PLAT_DATA_DIR, W_OK) == 0; });
+    one (PLAT_EMMC_DIR " mounted", [] { return fileHas ("/proc/mounts", " " PLAT_EMMC_DIR " "); });
+    one ("sound cards " PLAT_AUDIO_CARD_MAIN " + " PLAT_AUDIO_CARD_AUX, [] { return fileHas ("/proc/asound/cards", PLAT_AUDIO_CARD_MAIN) && fileHas ("/proc/asound/cards", PLAT_AUDIO_CARD_AUX); });   // [plat]
     if (! sys::inEmulator())
-        one ("panel + touch strip devices", [] { return ::access ("/dev/subucom_spi0.1", F_OK) == 0 && ::access ("/dev/cdc_spi2.0", F_OK) == 0; });
-    one ("ALSA sequencer /dev/snd/seq", [] { return ::access ("/dev/snd/seq", F_OK) == 0; });
-    one ("X display :0 (/tmp/.X11-unix/X0 or abstract)", [] { return ::access ("/tmp/.X11-unix/X0", F_OK) == 0 || fileHas ("/proc/net/unix", "X11-unix/X0"); });
+        one ("panel + touch strip devices", [] { return ::access (PLAT_PANEL_DEV, F_OK) == 0 && ::access (PLAT_STRIP_DEV, F_OK) == 0; });   // [plat]
+    one (PLAT_MIDI_READY_WHAT, [] { return ::access (PLAT_MIDI_READY_PATH, F_OK) == 0; });   // [ember16-612] stock: the sequencer
+    if (PLAT_DISPLAY_X11)                                 // [ember16-612] 6.12 has no X server: nothing to wait for
+        one ("X display :0 (/tmp/.X11-unix/X0 or abstract)", [] { return ::access ("/tmp/.X11-unix/X0", F_OK) == 0 || fileHas ("/proc/net/unix", "X11-unix/X0"); });
     if (! unit) logLine ("DIAG wait: not on the unit: no waiting, states only");
 }
 
@@ -125,7 +137,7 @@ inline void diagBlock()
 {
     libmProbe();                                                              // [unitfix]
     const auto fw = firmwareRaw();
-    logLine ("DIAG firmware: " + (fw.isEmpty() ? juce::String ("/tmp/release.txt not found (version unknown)")
+    logLine ("DIAG firmware: " + (fw.isEmpty() ? juce::String (PLAT_FW_RELEASE_FILE " not found (version unknown)")
                                                : fw.replace ("\n", " | ") + (fw.contains ("1.60") ? "" : "  WARNING: not 1.60; the boot-menu base is meant to be stock 1.60")));
     utsname u {};
     ::uname (&u);
@@ -155,7 +167,7 @@ inline void diagBlock()
     }
     {
         struct statvfs v {};
-        const bool st = ::statvfs ("/root/data", &v) == 0;
+        const bool st = ::statvfs (PLAT_DATA_DIR, &v) == 0;
         juce::String files;
         for (auto* f : { "Toraiz_SP16.dat", "padcalibration.xml", "touchcalibration.xml", "userTouchCalibration.xml" })
         {
@@ -163,14 +175,14 @@ inline void diagBlock()
             unitdata::path (f, &s);
             files << f << " = " << unitdata::sourceName (s) << ", ";
         }
-        logLine ("DIAG data: /root/data " + juce::String (::access ("/root/data", W_OK) == 0 ? "writable" : "NOT writable")
+        logLine ("DIAG data: " PLAT_DATA_DIR " " + juce::String (::access (PLAT_DATA_DIR, W_OK) == 0 ? "writable" : "NOT writable")
                  + (st ? ", free " + juce::String ((double) v.f_bavail * (double) v.f_bsize / 1048576.0, 1) + " MB" : juce::String())
                  + "; " + files.dropLastCharacters (2) + (unitdata::session() ? "" : " (fallback to the unit's files only in a boot-menu session)"));
         juce::String mounts;
         for (auto l : juce::StringArray::fromLines (readText ("/proc/mounts")))
         {
             const auto mp = l.fromFirstOccurrenceOf (" ", false, false).upToFirstOccurrenceOf (" ", false, false);
-            if (mp == "/" || mp == "/root/data" || mp == "/mnt/emmc" || mp.startsWith ("/media/usb") || mp == "/tmp" || mp == "/root")
+            if (mp == "/" || mp == PLAT_DATA_DIR || mp == PLAT_EMMC_DIR || mp.startsWith (PLAT_MEDIA_DIR "usb") || mp == "/tmp" || mp == "/root")
                 mounts << l.upToLastOccurrenceOf (" ", false, false).upToLastOccurrenceOf (" ", false, false) << " | ";
         }
         logLine ("DIAG mounts: " + (mounts.isEmpty() ? juce::String ("n/a") : mounts.dropLastCharacters (3)) + "; namespace "
@@ -501,6 +513,9 @@ public:
     static void quitApp()
     {
         logLine ("quit: back to the boot menu (exit code 0, nothing saved)");
+        unitmirror::stopAndJoin();                       // [ember16-612] no copy left writing to the data folder
+        if (plat_power_stay_mark() != 0) logLine ("quit: could not write bootmenu.stay (the menu counts down instead of waiting)");   // [staymenu]
+        if (plat_power_quit_request ("menu") != 0) logLine ("quit: could not write " PLAT_NEXT_REQUEST " (the 6.12 init shows the menu anyway)");   // [ember16-612]
         juce::JUCEApplicationBase::getInstance()->setApplicationReturnValue (0);
         juce::JUCEApplicationBase::quit();
     }

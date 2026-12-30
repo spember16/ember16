@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // [tracktypes] + [integrate] the audio input (LINE IN) as the app's consumers see it:
 //   * ain::Capture (below), owned by the Engine: pulls sampling's capture ring (audio_capture_pull) ONCE per audio block
 //     at the top of Engine::render;

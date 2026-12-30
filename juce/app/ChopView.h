@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // [chop] The CHOP document (slices + per-slice processing + view) and its model for src/chop.c. UI-free (the page
 // apps/ChopApp.h and tools/render_chop.cpp share it). UI thread.
 #pragma once

@@ -1,0 +1,17 @@
+AIRWINDOWS (EMBER16 effect set org.ember16.airwindows)
+
+The effects are by Chris Johnson, Airwindows, MIT licence.
+  https://www.airwindows.com
+  https://github.com/airwindows/airwindows   (commit 2b01569fde968f0ff7cd6c8caa0cbb5bea7eff89, 2026-12-19)
+
+  EMBER16 name     original
+  AIR              Air4
+  DE-ESSER         DeBess
+  SOFT HIGHS       Acceleration2
+  SUB BASS         BassKit
+  FILTER GATE      Gatelope
+  FREEZE VERB      Galactic
+
+Rewritten for the SP-16's processor by the EMBER16 authors (2026) and tested against the originals; what differs is
+listed at the top of aw_dsp.h and in docs/AIRWINDOWS.md. Not made or endorsed by Airwindows: please report problems to
+EMBER16, and support Airwindows if you enjoy these effects.

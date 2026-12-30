@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // Ableton Link for the step sequencer (Ableton's Link library, GPL-2.0-or-later: ~/code/ableton-link).
 // Plain C++ (no JUCE) so it can be tested on the Mac against other Link peers.
 //

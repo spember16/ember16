@@ -1,4 +1,6 @@
-// [chop] UTILITY > APPS > CHOP: slice and process LONG recordings (a 3-10 minute track, a jam, a vinyl rip) into short
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
+// [chop] UTILITY > SYSTEM > APPS > CHOP: slice and process LONG recordings (a 3-10 minute track, a jam, a vinyl rip) into short
 // samples for projects (which keep stock's 32 s per-sample limit). Core: Chop.h (streamed source, peaks, onsets, tempo,
 // process, export, preview player); document + model: ChopView.h; drawing: src/chop.c (SET SLICE's look).
 // Pages:
@@ -30,6 +32,8 @@
 #include "../Log.h"
 #include "../ChopView.h"
 #include "../SliceGrid.h"
+#include "../SampleEdit.h"                         // [zeroall] ZERO SNAP on the knobs too
+#include "../pages/SampleTools.h"
 #include "../pages/TrackShared.h"                  // tracks::track
 #include "../pages/SamplingPages.h"                // smpui::NameKeys (keyboard)
 #include "AppRegistry.h"
@@ -45,7 +49,7 @@ class ChopApp final : public Page
 public:
     using Page::Page;
     ~ChopApp() override { shutdown(); }
-    const char* title() const override { return mode == Mode::Main ? "UTILITY > APPS > CHOP" : "UTILITY > APPS > CHOP > OPEN"; }
+    const char* title() const override { return mode == Mode::Main ? "UTILITY > SYSTEM > APPS > CHOP" : "UTILITY > SYSTEM > APPS > CHOP > OPEN"; }
 
     void enter() override
     {
@@ -66,6 +70,7 @@ public:
         else showList (lastDir().isDirectory() ? lastDir() : juce::File());
     }
     void leave() override { shutdown(); }
+    const chop::Doc& document() const { return doc; }                         // [zeroall] Mac tests
     bool wantsPads() const override { return mode == Mode::Main && doc.A != nullptr; }
     bool popupOpen() const override { return sh.open || pop.kind != POP_NONE; }
 
@@ -84,7 +89,7 @@ public:
                 e (c, &o);
                 walkCounts (e, c);                                            // [chopslicer]
             }
-            else chop_walk (&m, e, c);
+            else { chop_walk (&m, e, c); if (app.settings.zeroSnap && doc.A != nullptr) setools::zeroSnapMark (e, c, CHV_X + CHV_W); }   // [zeroall]
             if (sh.open) sh.walk (e, c);
             if (pop.kind != POP_NONE) popup_walk (&pop, e, c);
         });
@@ -159,9 +164,9 @@ public:
         if (d6 != 0 && ! shift) ch = doc.zoomStep (d6);
         if (const int d = ps.enc_delta[0]) { doc.select (doc.sel + (d > 0 ? 1 : -1)); ch = true; }
         const juce::int64 step = (juce::int64) encaccel_pos_step (doc.f1 - doc.f0, CHV_W, shift ? 1 : 0);
-        if (const int d = ps.enc_fast[1]) ch |= doc.movePosition (d, step);
-        if (const int d = ps.enc_fast[2]) { doc.move (doc.sel, doc.b[(size_t) doc.sel] + d * step); ch = true; }   // [slice1] slice 1 too
-        if (const int d = ps.enc_fast[3]; d != 0 && doc.sel + 1 < doc.count()) { doc.move (doc.sel + 1, doc.b[(size_t) doc.sel + 1] + d * step); ch = true; }
+        if (const int d = ps.enc_fast[1]) { const auto from = doc.addPoint(); if (doc.movePosition (d, step)) { snapPosition (from); posExact = shift; ch = true; } }
+        if (const int d = ps.enc_fast[2]) { const auto cur = doc.b[(size_t) doc.sel]; doc.move (doc.sel, snapKnob (cur, cur + d * step)); ch = true; }   // [slice1] slice 1 too
+        if (const int d = ps.enc_fast[3]; d != 0 && doc.sel + 1 < doc.count()) { const auto cur = doc.b[(size_t) doc.sel + 1]; doc.move (doc.sel + 1, snapKnob (cur, cur + d * step)); ch = true; }
         if (const int d = ps.enc_fast[4] != 0 ? ps.enc_fast[4] : ps.enc_delta[4]) { doc.moveWindow (d); ch = true; }   // one slice a detent (stock); fast turns go further (ours: up to 999 slices)
         if (const int d = ps.enc_delta[5]) { volume = juce::jlimit (0, 127, volume + d); if (player) player->setGain (gainOf (volume)); ch = true; }
         if (ch) changed();
@@ -248,7 +253,7 @@ public:
     {
         if (doc.drag >= 0)
         {
-            if (dragMoved && snapZero && doc.A) if (auto r = reader()) doc.move (doc.drag, chop::zeroCross (*r, doc.b[(size_t) doc.drag], doc.frames()));
+            if (dragMoved && app.settings.zeroSnap && doc.A) if (auto r = reader()) doc.move (doc.drag, chop::zeroCross (*r, doc.b[(size_t) doc.drag], doc.frames()));
             if (dragMoved) logLine ("chop: slice line " + juce::String (doc.drag + 1) + " moved to " + juce::String (doc.b[(size_t) doc.drag]));
             else if (doc.drag < doc.count()) { doc.select (doc.drag); logLine ("chop: slice " + juce::String (doc.drag + 1) + " selected (zoom anchor)"); }   // [touchtap] a tap on a line = the zoom anchor
             doc.drag = -1; changed();
@@ -334,7 +339,8 @@ private:
     bool hooked = false;
     int volume = 100, grabDx = 0, dragX = 0, grabX = 0;
     bool dragMoved = false;                                                   // [slice1] the grabbed line was dragged
-    bool panning = false, scrolling = false, loop = false, snapZero = false;
+    bool panning = false, scrolling = false, loop = false;
+    bool posExact = false;                                                    // [zeroall] POSITION last moved with SHIFT: ADD cuts exactly there
     std::shared_ptr<juce::AudioBuffer<float>> audBuf, audOut;
     std::shared_ptr<fops::Job> audJob;
     bool audLoop = false;
@@ -577,11 +583,30 @@ private:
         if (doc.markedCount() > 0) t += "  M" + juce::String (doc.markedCount());
         return t;
     }
+    // [zeroall] ZERO SNAP = the machine setting PLAYBACK, SAMPLING/EDIT and SET SLICE use too; SHIFT + knob = one frame, no snap.
+    // The file is opened for the moment of the scan only (an open file would hold the USB drive).
+    static auto fileRead (juce::AudioFormatReader& r) { return [&r] (juce::int64 a, int n, float* l, float* rr) { chop::readFloat (r, a, n, l, rr); }; }
+    juce::int64 snapKnob (juce::int64 cur, juce::int64 target)
+    {
+        if (! app.settings.zeroSnap || app.held ("shift") || target == cur) return target;
+        auto r = reader();
+        return r != nullptr ? sedit::snapMoveIn (fileRead (*r), doc.frames(), doc.A->src.rate, cur, juce::jlimit<juce::int64> (0, doc.frames(), target)) : target;
+    }
+    void snapPosition (juce::int64 from)
+    {
+        const auto t = snapKnob (from, doc.cursor), lo = doc.b[(size_t) doc.sel] + chop::kMinLen, hi = doc.b[(size_t) doc.sel + 1] - chop::kMinLen;
+        doc.cursor = juce::jlimit (lo, hi, t);
+    }
     void addAtCursor()                                                        // [chopslicer] at POSITION (stock: start + 128 untouched)
     {
         if (doc.A == nullptr) return;
         juce::int64 at = doc.addPoint();
-        if (snapZero) if (auto r = reader()) at = chop::zeroCross (*r, at, doc.frames());
+        if (app.settings.zeroSnap && ! (doc.posSet && posExact) && doc.canAdd (at))            // [zeroall] stays inside its slice (was: a cut that snapped onto the start did nothing)
+            if (auto r = reader())
+            {
+                const int k = doc.sliceAt (at);
+                at = sedit::snapCutIn (fileRead (*r), doc.frames(), doc.A->src.rate, at, doc.b[(size_t) k] + chop::kMinLen, doc.b[(size_t) k + 1] - chop::kMinLen);
+            }
         if (doc.add (at)) { logLine ("chop: add slice at " + juce::String (at) + ", " + juce::String (doc.count()) + " slices"); changed(); }
     }
     void loadRegion()
@@ -609,7 +634,7 @@ private:
         player->play (a, b, lp);
         logLine ("chop: play " + chop::timeText ((double) a / doc.A->src.rate) + " .. " + chop::timeText ((double) b / doc.A->src.rate) + (lp ? " loop" : ""));
     }
-    double stretchRatio() const { return doc.A != nullptr && doc.A->bpm > 0 && app.model.bpm > 0 ? app.model.bpm / (bpm > 0 ? bpm : doc.A->bpm) : 0.0; }
+    double stretchRatio() const { return doc.A != nullptr && (bpm > 0 || doc.A->bpm > 0) && app.model.bpm > 0 ? app.model.bpm / (bpm > 0 ? bpm : doc.A->bpm) : 0.0; }
     void audition (int k)
     {
         const auto a = doc.b[(size_t) k], b = doc.b[(size_t) k + 1];
@@ -680,7 +705,7 @@ private:
                 sh.add ("NUDGE GRID", juce::String (nudgeMs10 / 10.0, 1) + " ms", 6);
             }
             if (autoMode == 2) sh.add ("PARTS", juce::String (parts), 7);
-            sh.add ("ZERO CROSSING SNAP", onOff (snapZero), 8);
+            sh.add ("ZERO SNAP", onOff (app.settings.zeroSnap), 8);
             sh.add ("> SLICE NOW", "replaces the slices", 9, true);
         }
         else if (sk == SheetKind::Process)
@@ -788,7 +813,10 @@ private:
             case 5: everyIdx = juce::jlimit (0, 6, everyIdx + s); break;
             case 6: nudgeMs10 = juce::jlimit (-5000, 5000, nudgeMs10 + d * (shift ? 1 : 10)); break;
             case 7: parts = juce::jlimit (1, chop::kMaxSlices, parts + d); break;
-            case 8: snapZero = ! snapZero; break;
+            case 8:
+                app.settings.zeroSnap = ! app.settings.zeroSnap;                                // [zeroall] kept, and the same on every page
+                if (! app.settings.saveOurs()) logLine ("settings not saved");
+                logLine (juce::String ("chop: ZERO SNAP ") + onOff (app.settings.zeroSnap)); break;
             case 20: applyTo = (applyTo + 3 + s) % 3; break;
             case 21: forTargets ([d] (chop::Proc& p) { p.gainDb = juce::jlimit (-48.0f, 24.0f, p.gainDb + d * 0.5f); }); break;
             case 22: forTargets ([] (chop::Proc& p) { p.normalize = ! p.normalize; }); break;
@@ -815,7 +843,7 @@ private:
         auto A = doc.A;
         const int md = autoMode, sn = sens; const juce::int64 gap = (juce::int64) (minMs * A->src.rate / 1000.0);
         const double tempo = bpm > 0 ? bpm : A->bpm, beats = kEvery[everyIdx].beats;
-        const int np = parts; const bool zero = snapZero;
+        const int np = parts; const bool zero = app.settings.zeroSnap;
         const juce::int64 from = doc.b.empty() ? 0 : doc.b.front();          // [slice1] a moved slice 1 start stays: the rest is sliced from it
         // [slice1] BPM GRID: a moved slice 1 start is the first beat (NUDGE shifts the grid from it), else the found one
         const double start = (from > 0 ? (double) from : A->gridStart) + nudgeMs10 / 10000.0 * A->src.rate;

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // HOME: 16 track tiles, the parameter dock (knobs 1-3 VOLUME / PAN / PITCH of the selected track), master meter,
 // [bigknob] big encoder = the track walk (stock; BPM: the BPM/QUANTIZE popup). Touch a tile to select its track.
 #pragma once
@@ -33,15 +35,14 @@ public:
                 if (tv.type == 1) tv.name[0] = 0;                            // [miditracks] stock THRU tile: SOURCE : LINE IN
                 if (tv.type == 2 && app.midi != nullptr)                     // [tracktypes] stock tile: "MIDI CH.n"
                 {
-                    const int ch = app.midi->trackChannel (t);
-                    if (ch >= 0) std::snprintf (tv.name, sizeof tv.name, "MIDI CH.%d", ch + 1);
-                    else std::snprintf (tv.name, sizeof tv.name, "MIDI CH.OFF");
+                    tracks::midiName (app, t, tv.name, sizeof tv.name);      // [multitrack] NOTES TO: "T1 CH.2"
                 }
                 tv.ts = vtree::isWave (*p, t) ? 4 : vtree::isGrain (*p, t) ? 3 : tr.stretch == "Resample" ? 1 : tr.stretch == "MT" ? 2 : 0;   // [grain] 3 = GRN, [wave] 4 = WAV
                 tv.loop = tr.loop ? 1 : 0;
                 tv.gate = tr.trigger == "Gate" ? 1 : 0;
                 tv.plugin = 0; tv.name_dim = 0;
-                if (ttype::of (tracks::track (app, t)) == ttype::Plugin) tracks::refreshTile (app, t);   // [uipolish] A4: the plug-in's name
+                if (tv.type == 2 && app.midi != nullptr) { bool dead = false; tracks::midiName (app, t, tv.name, sizeof tv.name, &dead); tv.name_dim = dead ? 1 : 0; }   // [multitrack] a dead route: dim
+                if (ttype::isPluginLike (ttype::of (tracks::track (app, t)))) tracks::refreshTile (app, t);   // [uipolish] A4: the plug-in's name
             }
         }
         updateDock();
@@ -68,7 +69,7 @@ public:
                 std::memcpy (app.model.knob, keep, sizeof keep);
                 for (int i = 0; i < 6; ++i) if (ok && k.labels[i].isNotEmpty()) dock_text_label (e, c, k.labels[i].toRawUTF8(), i, 0, k.knob[i].dim);
                 const auto tab = ok ? k.tab (true)                // none up: the plug-in the track names (what to bring)
-                               : tracks::track (app, app.model.selected).getProperty ("sp16xPluginName", "PLUGIN").toString().toUpperCase();
+                               : [&] { const auto td = tracks::track (app, app.model.selected); return ttype::of (td) == ttype::Instrument ? td.getProperty ("sp16xEngineName", "INSTRUMENT").toString().toUpperCase() : td.getProperty ("sp16xPluginName", "PLUGIN").toString().toUpperCase(); }();   // [instruments]
                 midi_walk_dock_tab (tab.toRawUTF8(), e, c);
                 return;
             }
@@ -141,8 +142,16 @@ public:
     void focusMoved (int id) override { selectTrack (id); }
     bool focusPush (int) override { app.go (PageId::TrackMenu); return true; }
 
+    // [masterpage] the master meter column (right of the tiles): one tap = the MASTER page
+    static juce::Rectangle<int> masterMeterRect() { return { 724, 106, 66, 280 }; }
+    TouchTarget touchTarget (int x, int y) override
+    {
+        if (masterMeterRect().contains (x, y)) return TouchTarget::button (masterMeterRect(), 0.113f);
+        return {};
+    }
     bool touch (int x, int y) override
     {
+        if (masterMeterRect().contains (x, y)) { app.go (PageId::Master); return true; }   // [masterpage]
         for (int i = 0; i < 16; ++i)
             if (tileBounds (i).contains (x, y))
             {
@@ -310,37 +319,11 @@ private:
         app.engine.trackChanged (t);                                     // [voice] the voice snapshot follows the edit
     }
 
-    // [grain] HOME knob 4 TIME STRETCH: OFF -> RESMPL -> M.TMP -> GRAIN (our 1.63 order) -> [wave] WAVE, one step per turn
-    // event like 1.63's knob. GRAIN / WAVE park stock's stretchMode at Off (stock opens the project with TIME STRETCH
-    // OFF); see vtree::setGrain / setWave. UNVERIFIED: stock's own step rate for this knob.
-    void timeStretch (int t, int d)
+    void timeStretch (int t, int d)                                      // [grain] HOME knob 4 TIME STRETCH (tracks::stepStretch)
     {
-        auto* p = app.project;
-        if (p == nullptr) return;
-        auto& tr = p->tracks[t];
-        const bool grain = vtree::isGrain (*p, t), wave = vtree::isWave (*p, t);
-        const int cur = wave ? 4 : grain ? 3 : tr.stretch == "Resample" ? 1 : tr.stretch == "MT" ? 2 : 0;
-        const int top = feat::on (feat::Grain) ? 4 : 2;                   // [package] GRAIN / WAVE hidden: stock's three
-        if (cur > top && d > 0) return;                                   // a GRAIN track stays until turned down
-        const int nxt = cur > top ? top : juce::jlimit (0, top, cur + (d > 0 ? 1 : -1));
-        if (nxt == cur) return;
-        static const char* mode[3] = { "Off", "Resample", "MT" };
-        if (nxt == 4) vtree::setWave (*p, t, true);                  // (switches GRAIN off)
-        else if (nxt == 3) { if (wave) vtree::setWave (*p, t, false); vtree::setGrain (*p, t, true); }
-        else
-        {
-            if (grain) vtree::setGrain (*p, t, false);
-            if (wave) vtree::setWave (*p, t, false);
-            tr.stretch = mode[nxt];
-            vtree::set (*p, t, "PlaybackData", "stretchMode", tr.stretch);
-        }
-        app.model.track[t].ts = nxt;
-        app.engine.trackChanged (t);
-        // [merge] M.TMP needs the sample's band split (made at load only for M.TMP tracks): split it in the background
-        if (nxt == 2 && app.projects != nullptr) app.projects->splitTrack (t);
+        if (! tracks::stepStretch (app, t, d)) return;
         updateDock();
-        static const char* shown[5] = { "OFF", "RESMPL", "M.TMP", "GRAIN", "WAVE" };
-        logLine ("HOME track " + juce::String (t + 1) + " TIME STRETCH " + shown[nxt]);
+        logLine ("HOME track " + juce::String (t + 1) + " TIME STRETCH " + tracks::stretchShown (tracks::stretchOf (*app.project, t)));
         repaint (tileBounds (t).expanded (2));
         repaint (juce::Rectangle<int> (288, 391, 87, 89));                           // PITCH (greyed in RESMPL)
         repaint (juce::Rectangle<int> (426, 391, 87, 89));
@@ -376,24 +359,11 @@ private:
         repaint ({ 0, 391, SCREEN_W, 89 });
     }
 
-    // Master meter at ~60 frames a second: stock scale, our colour ramp and movement (src/home.c). Only the meter
-    // area is repainted, and only when a bar or peak moved by at least half a pixel.
+    // Master meter: stock scale, our colour ramp and movement (src/home.c), 30 steps a second ([unitfix], was 60: each meter frame
+    // repainted HOME). [optui] Only the rows that changed are repainted.
     void updateMeter()
     {
-        const double now = juce::Time::getMillisecondCounterHiRes();
-        if (now - lastMeter < 33.0) return;                                        // [unitfix] 30 Hz (was 60: each meter frame repainted HOME)
-        const float dt = (float) juce::jmin (0.1, (now - lastMeter) / 1000.0);
-        lastMeter = now;
-        float pk[2];
-        app.engine.takeMeterPeaks (pk[0], pk[1]);
-        bool moved = false;
-        for (int c = 0; c < 2; ++c)
-        {
-            const float mdb = pk[c] > 1.0e-6f ? 20000.0f * std::log10 (pk[c]) : -100000.0f;
-            const float b0 = app.model.meter[c], p0 = app.model.peak[c];
-            meter_step (&app.model.meter[c], &app.model.peak[c], meter_px (mdb), dt);
-            if (std::abs (app.model.meter[c] - b0) >= 0.5f || std::abs (app.model.peak[c] - p0) >= 0.5f) moved = true;
-        }
-        if (moved) repaint (juce::Rectangle<int> (METER_X0, METER_BOTTOM - METER_H - 2, METER_X1 + METER_W - METER_X0, METER_H + 4));
+        const auto r = tracks::stepMasterMeter (app, lastMeter);
+        if (! r.isEmpty()) repaint (r);
     }
 };

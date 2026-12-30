@@ -1,0 +1,958 @@
+{
+ "_doc": "9-slice frames (and 3-slice bars): one drawing per state, cut into the pieces the page code tiles. corner / mid = piece sizes in px (the layout geometry needs them). style = assets/manifest styles below.",
+ "styles": {
+  "button": {
+   "r": 2,
+   "fill": "surface.button",
+   "line": "line.button"
+  },
+  "button.deep": {
+   "r": 2,
+   "fill": "surface.well",
+   "line": "line.button"
+  },
+  "page": {
+   "r": 4,
+   "fill": "surface.button",
+   "line": "line.button"
+  },
+  "page.lit": {
+   "r": 4,
+   "fill": "select.fill",
+   "line": "select.line"
+  },
+  "tile": {
+   "r": 4,
+   "fill": "surface.tile",
+   "line": "line.tile"
+  },
+  "tile.lit": {
+   "r": 4,
+   "fill": "select.tile.fill",
+   "line": "select.tile.line"
+  },
+  "tile.focus": {
+   "r": 4,
+   "fill": "surface.tile",
+   "line": "focus",
+   "lw": 2,
+   "gap": "surface.black"
+  },
+  "well": {
+   "r": 2,
+   "fill": "surface.value",
+   "line": null
+  },
+  "row": {
+   "r": 0,
+   "fill": "list.row",
+   "line": "list.line"
+  },
+  "row.lit": {
+   "r": 0,
+   "fill": "list.selected",
+   "line": null
+  },
+  "row.value.lit": {
+   "r": 0,
+   "fill": "list.value.selected",
+   "line": null
+  },
+  "band": {
+   "r": 0,
+   "fill": "list.title",
+   "line": null
+  },
+  "band.sub": {
+   "r": 0,
+   "fill": "list.line",
+   "line": null
+  },
+  "outline": {
+   "r": 0,
+   "fill": null,
+   "line": "list.line"
+  },
+  "outline.btn": {
+   "r": 2,
+   "fill": null,
+   "line": "line.button"
+  },
+  "outline.white": {
+   "r": 2,
+   "fill": null,
+   "line": "focus"
+  },
+  "popup": {
+   "r": 6,
+   "fill": "surface.popup",
+   "line": "list.title",
+   "lw": 2,
+   "band": {
+    "h": 36,
+    "fill": "list.title"
+   }
+  },
+  "key": {
+   "r": 3,
+   "fill": "key.fill",
+   "line": "key.line"
+  },
+  "solid.white": {
+   "r": 2,
+   "fill": "paper",
+   "line": null
+  },
+  "bar.white": {
+   "r": 1,
+   "fill": "paper",
+   "line": null
+  },
+  "lamp.off": {
+   "r": 2,
+   "fill": "lamp.off",
+   "line": null
+  },
+  "lamp.on": {
+   "r": 2,
+   "fill": "lamp.on",
+   "line": null
+  },
+  "scroll": {
+   "r": 1,
+   "fill": "scroll",
+   "line": null
+  },
+  "ring.white": {
+   "r": 2,
+   "fill": null,
+   "line": "focus",
+   "lw": 2
+  },
+  "ring.swap": {
+   "r": 2,
+   "fill": "surface.black",
+   "fill_opacity": 0.75,
+   "line": "select",
+   "lw": 2
+  },
+  "ring.white.veil": {
+   "r": 2,
+   "fill": "focus",
+   "fill_opacity": 0.15,
+   "line": "focus",
+   "lw": 2
+  },
+  "fxbtn": {
+   "r": 3,
+   "fill": "surface.button",
+   "line": "line.button"
+  },
+  "fxbtn.flat": {
+   "r": 0,
+   "fill": "surface.button",
+   "line": "line.button"
+  },
+  "lamp.amber": {
+   "r": 2,
+   "fill": "loop",
+   "line": null
+  },
+  "rec.frame": {
+   "r": 4,
+   "fill": null,
+   "line": "rec",
+   "lw": 2
+  },
+  "rec.lamp.off": {
+   "r": 1,
+   "fill": "rec",
+   "fill_opacity": 0.3,
+   "line": null
+  },
+  "rec.lamp.on": {
+   "r": 1,
+   "fill": "rec",
+   "line": null
+  }
+ },
+ "frames": [
+  {
+   "name": "button",
+   "base": "p0001_genbtn",
+   "corner": [
+    4,
+    4
+   ],
+   "mid": [
+    4,
+    4
+   ],
+   "states": {
+    "1nrm": "button"
+   }
+  },
+  {
+   "name": "button.radio.left",
+   "base": "p0002_radiobtnl",
+   "corner": [
+    4,
+    4
+   ],
+   "mid": [
+    4,
+    4
+   ],
+   "states": {
+    "1nrm": "button.deep"
+   }
+  },
+  {
+   "name": "button.radio.mid",
+   "base": "p0003_radiobtnc",
+   "corner": [
+    4,
+    4
+   ],
+   "mid": [
+    4,
+    4
+   ],
+   "states": {
+    "1nrm": "button.deep"
+   }
+  },
+  {
+   "name": "button.radio.right",
+   "base": "p0004_radiobtnr",
+   "corner": [
+    4,
+    4
+   ],
+   "mid": [
+    4,
+    4
+   ],
+   "states": {
+    "1nrm": "button.deep"
+   }
+  },
+  {
+   "name": "pad.tile",
+   "base": "p0005_padbtn",
+   "corner": [
+    16,
+    16
+   ],
+   "mid": [
+    4,
+    4
+   ],
+   "states": {
+    "1nrm": "tile",
+    "2slc": "tile.lit",
+    "3fcs": "tile.focus"
+   },
+   "sizes": {
+    "2slc": {
+     "cl": [
+      16,
+      16
+     ],
+     "cr": [
+      16,
+      16
+     ]
+    }
+   }
+  },
+  {
+   "name": "page.button",
+   "base": "p0016_trsptbtn",
+   "corner": [
+    16,
+    16
+   ],
+   "mid": [
+    4,
+    4
+   ],
+   "states": {
+    "1nrm": "page",
+    "2slc": "page.lit"
+   }
+  },
+  {
+   "name": "value.well",
+   "base": "p0025_parambase",
+   "corner": [
+    4,
+    4
+   ],
+   "mid": [
+    4,
+    4
+   ],
+   "states": {
+    "": "well"
+   }
+  },
+  {
+   "name": "track.frame",
+   "base": "p0221_trackframe",
+   "corner": [
+    4,
+    4
+   ],
+   "mid": [
+    4,
+    4
+   ],
+   "states": {
+    "": "outline.white"
+   }
+  },
+  {
+   "name": "pad.marker",
+   "base": "p0222_padindicator",
+   "corner": [
+    4,
+    4
+   ],
+   "mid": [
+    4,
+    4
+   ],
+   "states": {
+    "": "solid.white",
+    "1nrm": "solid.white"
+   }
+  },
+  {
+   "name": "keyboard.key",
+   "base": "p0301_keyboardbtn",
+   "corner": [
+    8,
+    8
+   ],
+   "mid": [
+    8,
+    8
+   ],
+   "states": {
+    "1nrm": "key"
+   }
+  },
+  {
+   "name": "popup.titled",
+   "base": "p0352_popupbasetitle",
+   "corner": [
+    37,
+    37
+   ],
+   "mid": [
+    8,
+    8
+   ],
+   "states": {
+    "": "popup"
+   }
+  },
+  {
+   "name": "frame",
+   "base": "p0356_framebase",
+   "corner": [
+    4,
+    4
+   ],
+   "mid": [
+    4,
+    4
+   ],
+   "states": {
+    "": "outline.btn",
+    "1nrm": "outline.btn"
+   }
+  },
+  {
+   "name": "list.title",
+   "base": "p0401_listtitle",
+   "corner": [
+    8,
+    8
+   ],
+   "mid": [
+    8,
+    8
+   ],
+   "states": {
+    "": "band"
+   }
+  },
+  {
+   "name": "list.subtitle",
+   "base": "p0403_listsubtitle",
+   "corner": [
+    8,
+    8
+   ],
+   "mid": [
+    8,
+    8
+   ],
+   "states": {
+    "": "band.sub"
+   }
+  },
+  {
+   "name": "list.outline",
+   "base": "p0404_listoutline",
+   "corner": [
+    8,
+    8
+   ],
+   "mid": [
+    8,
+    8
+   ],
+   "states": {
+    "": "outline"
+   }
+  },
+  {
+   "name": "list.row",
+   "base": "p0411_genlist",
+   "corner": [
+    8,
+    8
+   ],
+   "mid": [
+    8,
+    8
+   ],
+   "states": {
+    "1nrm": "row",
+    "2slc": "row.lit",
+    "3fcs": "row.lit"
+   }
+  },
+  {
+   "name": "list.value",
+   "base": "p0412_setlist",
+   "corner": [
+    8,
+    8
+   ],
+   "mid": [
+    8,
+    8
+   ],
+   "states": {
+    "1nrm": "row",
+    "2slc": "row.value.lit",
+    "3fcs": "row.value.lit"
+   }
+  },
+  {
+   "name": "select.cursor",
+   "base": "p1064_selectcursor",
+   "corner": [
+    4,
+    4
+   ],
+   "mid": [
+    4,
+    4
+   ],
+   "states": {
+    "": "ring.white"
+   }
+  },
+  {
+   "name": "select.cursor.sequence",
+   "base": "p0541_seqselectcursor",
+   "corner": [
+    4,
+    4
+   ],
+   "mid": [
+    4,
+    4
+   ],
+   "states": {
+    "": "ring.white"
+   }
+  },
+  {
+   "name": "swap.cursor",
+   "base": "p1228_swapcursor",
+   "corner": [
+    4,
+    4
+   ],
+   "mid": [
+    4,
+    4
+   ],
+   "states": {
+    "": "ring.swap"
+   }
+  },
+  {
+   "name": "select.cursor.veiled",
+   "base": "p1431_selectcursor",
+   "corner": [
+    4,
+    4
+   ],
+   "mid": [
+    4,
+    4
+   ],
+   "states": {
+    "": "ring.white.veil"
+   }
+  },
+  {
+   "name": "button.radio4.tl",
+   "base": "p0009_4radiobtntl",
+   "corner": [
+    4,
+    4
+   ],
+   "mid": [
+    4,
+    4
+   ],
+   "states": {
+    "1nrm": "button.deep"
+   }
+  },
+  {
+   "name": "button.radio4.tr",
+   "base": "p0010_4radiobtntr",
+   "corner": [
+    4,
+    4
+   ],
+   "mid": [
+    4,
+    4
+   ],
+   "states": {
+    "1nrm": "button.deep"
+   }
+  },
+  {
+   "name": "button.radio4.bl",
+   "base": "p0011_4radiobtnbl",
+   "corner": [
+    4,
+    4
+   ],
+   "mid": [
+    4,
+    4
+   ],
+   "states": {
+    "1nrm": "button.deep"
+   }
+  },
+  {
+   "name": "button.radio4.br",
+   "base": "p0012_4radiobtnbr",
+   "corner": [
+    4,
+    4
+   ],
+   "mid": [
+    4,
+    4
+   ],
+   "states": {
+    "1nrm": "button.deep"
+   }
+  },
+  {
+   "name": "select.cursor.2",
+   "base": "p1151_selectcursor",
+   "corner": [
+    4,
+    4
+   ],
+   "mid": [
+    4,
+    4
+   ],
+   "states": {
+    "": "ring.white"
+   }
+  },
+  {
+   "name": "pad.recordable",
+   "base": "p1449_recordable",
+   "corner": [
+    16,
+    16
+   ],
+   "mid": [
+    2,
+    2
+   ],
+   "states": {
+    "": "rec.frame"
+   },
+   "sizes": {
+    "": {
+     "cc": [
+      1,
+      1
+     ]
+    }
+   }
+  }
+ ],
+ "bars": [
+  {
+   "name": "pad.badge",
+   "base": "p1051_padindicator",
+   "dir": "h",
+   "end": 2,
+   "mid": 2,
+   "len": 17,
+   "states": {
+    "": "bar.white"
+   },
+   "round": "both"
+  },
+  {
+   "name": "pad.badge.left",
+   "base": "p1052_padindicatorl",
+   "dir": "h",
+   "end": 2,
+   "mid": 2,
+   "len": 17,
+   "states": {
+    "": "bar.white"
+   },
+   "round": "left"
+  },
+  {
+   "name": "pad.badge.mid",
+   "base": "p1053_padindicatorc",
+   "dir": "h",
+   "end": 2,
+   "mid": 2,
+   "len": 17,
+   "states": {
+    "": "bar.white"
+   },
+   "round": "none"
+  },
+  {
+   "name": "pad.badge.right",
+   "base": "p1054_padindicatorr",
+   "dir": "h",
+   "end": 2,
+   "mid": 2,
+   "len": 17,
+   "states": {
+    "": "bar.white"
+   },
+   "round": "right"
+  },
+  {
+   "name": "lamp",
+   "base": "p0021_indicator",
+   "dir": "h",
+   "end": 4,
+   "mid": 4,
+   "len": 4,
+   "states": {
+    "off": "lamp.off",
+    "on": "lamp.on"
+   },
+   "round": "both"
+  },
+  {
+   "name": "lamp.left",
+   "base": "p0022_indicatorl",
+   "dir": "h",
+   "end": 4,
+   "mid": 4,
+   "len": 4,
+   "states": {
+    "off": "lamp.off",
+    "on": "lamp.on"
+   },
+   "round": "left"
+  },
+  {
+   "name": "lamp.mid",
+   "base": "p0023_indicatorc",
+   "dir": "h",
+   "end": 4,
+   "mid": 4,
+   "len": 4,
+   "states": {
+    "off": "lamp.off",
+    "on": "lamp.on"
+   },
+   "round": "none"
+  },
+  {
+   "name": "lamp.right",
+   "base": "p0024_indicatorr",
+   "dir": "h",
+   "end": 4,
+   "mid": 4,
+   "len": 4,
+   "states": {
+    "off": "lamp.off",
+    "on": "lamp.on"
+   },
+   "round": "right"
+  },
+  {
+   "name": "scrollbar",
+   "base": "p0405_scrollbar",
+   "dir": "v",
+   "end": 3,
+   "mid": 3,
+   "len": 3,
+   "states": {
+    "": "scroll"
+   },
+   "round": "both"
+  },
+  {
+   "name": "track.border",
+   "base": "p0242_trackborder",
+   "dir": "h",
+   "end": 1,
+   "mid": 1,
+   "len": 1,
+   "states": {
+    "": "bar.white"
+   },
+   "round": "none"
+  },
+  {
+   "name": "lamp.big.left",
+   "base": "p0398_indicatorl",
+   "dir": "h",
+   "end": 8,
+   "mid": 8,
+   "len": 8,
+   "states": {
+    "off": "lamp.off",
+    "on": "lamp.on"
+   },
+   "round": "left"
+  },
+  {
+   "name": "lamp.big.mid",
+   "base": "p0399_indicatorc",
+   "dir": "h",
+   "end": 8,
+   "mid": 8,
+   "len": 8,
+   "states": {
+    "off": "lamp.off",
+    "on": "lamp.on"
+   },
+   "round": "none"
+  },
+  {
+   "name": "lamp.big.right",
+   "base": "p0400_indicatorr",
+   "dir": "h",
+   "end": 8,
+   "mid": 8,
+   "len": 8,
+   "states": {
+    "off": "lamp.off",
+    "on": "lamp.on"
+   },
+   "round": "right"
+  },
+  {
+   "name": "fx.button.fxgenbtn",
+   "base": "p5101_fxgenbtn",
+   "dir": "h",
+   "end": 8,
+   "mid": 8,
+   "len": 71,
+   "states": {
+    "": "fxbtn",
+    "1nrm": "fxbtn"
+   },
+   "round": "both"
+  },
+  {
+   "name": "fx.button.fxradiobtnl",
+   "base": "p5102_fxradiobtnl",
+   "dir": "h",
+   "end": 8,
+   "mid": 8,
+   "len": 57,
+   "states": {
+    "": "fxbtn",
+    "1nrm": "fxbtn"
+   },
+   "round": "left"
+  },
+  {
+   "name": "fx.button.fxradiobtnc",
+   "base": "p5103_fxradiobtnc",
+   "dir": "h",
+   "end": 8,
+   "mid": 8,
+   "len": 57,
+   "states": {
+    "": "fxbtn",
+    "1nrm": "fxbtn"
+   },
+   "round": "none"
+  },
+  {
+   "name": "fx.button.fxradiobtnr",
+   "base": "p5104_fxradiobtnr",
+   "dir": "h",
+   "end": 8,
+   "mid": 8,
+   "len": 57,
+   "states": {
+    "": "fxbtn",
+    "1nrm": "fxbtn"
+   },
+   "round": "right"
+  },
+  {
+   "name": "fx.button.fxglobalbtn",
+   "base": "p5105_fxglobalbtn",
+   "dir": "h",
+   "end": 8,
+   "mid": 8,
+   "len": 57,
+   "states": {
+    "": "fxbtn",
+    "1nrm": "fxbtn"
+   },
+   "round": "both"
+  },
+  {
+   "name": "fx.button.fxradiobtnll",
+   "base": "p5106_fxradiobtnll",
+   "dir": "h",
+   "end": 8,
+   "mid": 8,
+   "len": 71,
+   "states": {
+    "1nrm": "fxbtn"
+   },
+   "round": "left"
+  },
+  {
+   "name": "fx.button.fxradiobtnlr",
+   "base": "p5107_fxradiobtnlr",
+   "dir": "h",
+   "end": 8,
+   "mid": 8,
+   "len": 71,
+   "states": {
+    "1nrm": "fxbtn"
+   },
+   "round": "right"
+  },
+  {
+   "name": "fx.button.fxradiobtnml",
+   "base": "p5108_fxradiobtnml",
+   "dir": "h",
+   "end": 8,
+   "mid": 8,
+   "len": 61,
+   "states": {
+    "1nrm": "fxbtn"
+   },
+   "round": "left"
+  },
+  {
+   "name": "fx.button.fxradiobtnmr",
+   "base": "p5109_fxradiobtnmr",
+   "dir": "h",
+   "end": 8,
+   "mid": 8,
+   "len": 61,
+   "states": {
+    "1nrm": "fxbtn"
+   },
+   "round": "right"
+  },
+  {
+   "name": "lamp.amber",
+   "base": "p0026_indicatorumber",
+   "dir": "h",
+   "end": 4,
+   "mid": 4,
+   "len": 4,
+   "states": {
+    "off": "lamp.off",
+    "on": "lamp.amber"
+   },
+   "round": "both"
+  },
+  {
+   "name": "lamp.amber.left",
+   "base": "p0027_indicatorumberl",
+   "dir": "h",
+   "end": 4,
+   "mid": 4,
+   "len": 4,
+   "states": {
+    "off": "lamp.off",
+    "on": "lamp.amber"
+   },
+   "round": "left"
+  },
+  {
+   "name": "lamp.amber.right",
+   "base": "p0028_indicatorumberr",
+   "dir": "h",
+   "end": 4,
+   "mid": 4,
+   "len": 4,
+   "states": {
+    "off": "lamp.off",
+    "on": "lamp.amber"
+   },
+   "round": "right"
+  },
+  {
+   "name": "lamp.amber.mid",
+   "base": "p0029_indicatorumber\uff43",
+   "dir": "h",
+   "end": 4,
+   "mid": 4,
+   "len": 4,
+   "states": {
+    "off": "lamp.off",
+    "on": "lamp.amber"
+   },
+   "round": "none"
+  },
+  {
+   "name": "rec.lamp",
+   "base": "p4051_indicatorrec",
+   "dir": "h",
+   "end": 4,
+   "mid": 4,
+   "len": 4,
+   "states": {
+    "off": "rec.lamp.off",
+    "on": "rec.lamp.on"
+   },
+   "round": "both"
+  }
+ ]
+}

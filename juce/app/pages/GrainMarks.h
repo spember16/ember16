@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // [grain] The GRAIN waveform animation: one amber line per live grain (brightness = its window) and a cyan line at the
 // cloud's position, as 1.63 drew them. 25 frames a second while the shown track's cloud plays; cleared 250 ms after
 // its last block. Any page showing a waveform of the track can use it: marks.tick (app, repaintFn, views, n) in tick(),
@@ -37,6 +39,7 @@ public:
     template <class Repaint>
     void tick (AppContext& app, Repaint&& repaint, const wm_view_t* views, int nv)
     {
+        if (sp16_offscreen) return;                              // [pushpage] the watch is the SP-16 page's
         const double now = app.nowSec();
         if (now - lastAnim < 0.04) return;
         lastAnim = now;
@@ -101,7 +104,7 @@ public:
         }
     }
 
-    void stop (AppContext& app) { app.engine.watchGrain (-1); count = 0; }
+    void stop (AppContext& app) { if (! sp16_offscreen) app.engine.watchGrain (-1); count = 0; }
     void clear() { count = 0; }                                  // the views changed (page switch): drop the old marks
 
 private:

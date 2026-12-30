@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // [midiincc] MIDI IN control, UI thread (docs/MIDI_IN.md): the CCs InRouter passed on (stock 1.60's per-CC table,
 // midi/MidiInCc.h) become the same tree writes / engine pushes as the knobs, so every page shows the move and SAVE keeps
 // it. CC 0 + CC 32 select scene / pattern through the Sequencer like the keys. Also on the UI thread: the switch gate
@@ -35,7 +37,7 @@ public:
             int b, t; strip::pitchRange (app.project, b, t);
             cfg.bendRangeCents.store (midiin::bendRange (b, t));
         }
-        cfg.recMotion.store (seq != nullptr && seq->motionRecording());   // [motionrec] MIDI tracks' CC / bend reach us
+        cfg.recMotion.store (seq != nullptr ? seq->motionRecMask() : 0u);   // [motionrec] MIDI tracks' CC / bend reach us
         const uint32_t sent = cfg.bankSent.load();
         midi::InEvent buf[256];
         int n = 0;
@@ -236,7 +238,7 @@ public:
                 break;
             }
             case Target::LfoSpeed:
-                if (vtree::build (*p, t).lfoSync) vtree::set (*p, t, "LfoData", "speed", (double) (float) (midiin::scaleShift (0, 12, v) / 11.0f));
+                if (vtree::build (*p, t).lfoSync) vtree::setLfoSyncOf (vtree::node (*p, t, "LfoData"), midiin::scaleShift (0, 12, v));   // [stockrates]
                 else vtree::set (*p, t, "LfoData", "speed", vtree::indexNorm (v));
                 break;
             case Target::LfoDepth: vtree::set (*p, t, "LfoData", "depth", midiin::scale (-64, 64, v)); break;

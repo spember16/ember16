@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // [song] TRACK MENU full pages that were missing (docs/TOUCH_AUDIT.md B5 / B4.8 / B12), stock look (src/songpages.c):
 //   LfoFullPage   the LFO tile tapped again (stock LfoView, L_620; captures song_lfo_*.png): DESTINATION / SHAPE list
 //                 popups, SETTING popup (Mode Trigger / Free = LfoData triggerMode, Trigger On Full / Full & Half =
@@ -5,7 +7,7 @@
 //                 (the TRACK MENU > LFO VoicePage, painted underneath and handed the knobs), so locks and extras stay one code.
 //   SetScalePage  PLAYBACK full page > SET SCALE (L_502; song_setscale*.png): SCALE list popup (stock names, stock ids),
 //                 the 52-cell map + 4 x 4 window, pads with semitone labels; knobs AREA (window by 4 cells) /
-//                 TIME STRETCH (OFF RESMPL M.TMP) / KEY SHIFT; selector moves the selected note (white).
+//                 TIME STRETCH (OFF RESMPL M.TMP + our GRAIN WAVE) / KEY SHIFT; selector moves the selected note (white).
 //   SetSlicePage  PLAYBACK full page > SET SLICE (L_501; song_setslice*.png): slice waveform of the whole file, ADD /
 //                 DELETE / GRID SLICE (count popup), playhead, pad-selected slice, zoom (selector), overview touch pans
 //                 the zoom box; knobs SLICE No. / POSITION / START / END / AREA (docs/SET_SLICE.md).
@@ -16,6 +18,8 @@
 #include "../Log.h"
 #include "../VoiceTree.h"
 #include "../SliceGrid.h"
+#include "../SampleEdit.h"               // [zeroall] ZERO SNAP on SET SLICE
+#include "SampleTools.h"
 #include "../PadCore.h"
 #include "../mod/ModDest.h"
 #include "../mod/ModUi.h"                 // [midiguides] MIDI slot names
@@ -24,8 +28,11 @@
 #include "../TrackType.h"                 // [miditracks]
 #include "../midi/GuideLib.h"             // [drumguides] drum maps for the DRUM MAP page
 #include "../midi/MidiTrack.h"            // [miditracks] note names
+#include "../FxAnim.h"                    // [lfoanim] the TRACK MENU animation's rate / load freeze
 #include "../chords/ChordBank.h"          // [chords] SET SCALE > PADS = CHORDS
+#include "../PadOctave.h"                 // [padoct] the pads are named as they play
 #include "../MasterKey.h"                 // [masterkey] SET SCALE knob 4 = MASTER KEY FOLLOW / OFF
+#include "../GlobalKeyTree.h"             // [globalkey] knob 4 = FOLLOW KEY, SHIFT: its MODE (GLOBAL KEY on)
 extern "C" {
 #include "../../../src/songpages.h"
 #include "../../../src/pbdetail.h"
@@ -91,13 +98,30 @@ public:
     LfoFullPage (AppContext& c, Page& lfoDock) : Page (c), dock (lfoDock) {}
     const char* title() const override { return "TRACK MENU > LFO full page"; }
 
-    void enter() override { dock.enter(); list.open = false; setOpen = false; sig = 0; }
-    void leave() override { dock.leave(); }
+    void enter() override { dock.enter(); list.open = false; setOpen = false; sig = 0; lm.head = 0; watched = -1; lastPh = -1.0f;
+                            fromDock = app.openLfoDest != 0; if (fromDock) { openDest (app.openLfoDest); app.openLfoDest = 0; } }   // [fix163]
+    void treeEdited() override { dock.treeEdited(); repaintAll(); }                  // [pushpage]
+    void leave() override { dock.leave(); if (! sp16_offscreen) app.engine.releaseLfo (Engine::kLfoOwnerPage); watched = -1; lm.head = 0; }   // [lfoanim] only our own watch
+    unsigned animFrames = 0;                                 // [lfoanim] graph repaints (log / tests)
+    int animHead() const { return lm.head; }                 // [lfoanim] tests: the playhead column + 1, 0 = still
+    const lfofull_model_t& model() const { return lm; }      // [lfoanim] tests
+    unsigned graphPaints = 0, fullPaints = 0;                // [lfoanim] which paint path ran (tests / log)
 
     void paint (JuceRenderer& r, juce::Graphics& g) override
     {
+        // [lfoanim] what this frame must draw, from the clip REGION (the GPU path hands the union of the frame's damage
+        // rects; its bounding box spans the gaps): nothing dirty outside the graph box = the graph alone (the animation's
+        // frames, ~0.03 ms on the Mac vs 1.85 ms for the page); the dock page under us only when its strip (y 391..479) is
+        // dirty - everything else of it is covered by lfofull_walk (y 0..390), and it was over half of every full walk
+        // (unit log 2026-12-21: ~8 ms a frame on the LFO page while header / other repaints joined the graph's).
+        const juce::Rectangle<int> box (LFOG_BOX_X, LFOG_BOX_Y, LFOG_BOX_W, LFOG_BOX_H);
+        const bool outside = g.clipRegionIntersects ({ 0, 0, SCREEN_W, LFOG_BOX_Y }) || g.clipRegionIntersects ({ 0, box.getBottom(), SCREEN_W, SCREEN_H - box.getBottom() })
+                          || g.clipRegionIntersects ({ 0, LFOG_BOX_Y, LFOG_BOX_X, LFOG_BOX_H }) || g.clipRegionIntersects ({ box.getRight(), LFOG_BOX_Y, SCREEN_W - box.getRight(), LFOG_BOX_H });
+        if (lm.home != nullptr && ! outside && ! list.open && ! setOpen)
+        { ++graphPaints; r.run (g, [this] (emit_fn e, void* c) { lfofull_walk_graph (&lm, e, c); }); return; }
+        ++fullPaints;
         build();
-        dock.paint (r, g);                                   // the LFO dock (y 391..479) and what we cover
+        if (g.clipRegionIntersects ({ 0, 391, SCREEN_W, SCREEN_H - 391 })) dock.paint (r, g);   // the LFO dock (y 391..479)
         r.run (g, [this] (emit_fn e, void* c)
         {
             lfofull_walk (&lm, e, c);
@@ -117,7 +141,7 @@ public:
         if (! down) return ! std::strcmp (n, "selector") || ! std::strcmp (n, "back");
         if (! std::strcmp (n, "back"))
         {
-            if (list.open || setOpen) { list.open = false; setOpen = false; repaintAll(); return true; }
+            if (list.open || setOpen) { list.open = false; setOpen = false; if (dockDone()) return true; repaintAll(); return true; }
             app.go (PageId::TmLfo);
             return true;
         }
@@ -159,6 +183,7 @@ public:
     bool focusList (focus::List& l) override
     {
         if (list.open || setOpen) return false;
+        l.shiftWalks = true;                                 // [fix163] SHIFT + push on DESTINATION = SHIFT + tap (DEST 2)
         l.add (18, 36, 71, 50, 0);
         for (int i = 0; i < 4; ++i) l.add (18, 108 + 70 * i, 112, 64, i + 1);
         return true;
@@ -185,9 +210,10 @@ public:
         if (p == nullptr) return false;
         const int t = app.model.selected;
         const auto v = vtree::build (*p, t);
+        if (const int w = tracks::lfoDestTap (app, x, y)) { openDest (w); return true; }   // [fix163] the dock's cells
         switch (lfofull_button_at (x, y))
         {
-            case 1: openDest (v.lfoDest); return true;
+            case 1: openDest (app.held ("shift") ? 2 : 1); return true;       // [fix163] SHIFT + tap = DEST 2 (1.63)
             case 2:
                 list.clear();
                 for (int i = 0; i < 7; ++i) list.add (songui::shapeShown (i), false, i);
@@ -208,13 +234,61 @@ public:
     {
         dock.tick();
         if (const auto s = signature(); s != sig) { sig = s; repaintAll(); }
+        animTick();
     }
 
 private:
+    // [lfoanim] the big LFO picture follows the track's LFO, as the TRACK MENU's LFO tile does (FxAnim.h rules): ANIMATED
+    // FX ICONS on, the transport runs or the track sounded within 0.5 s, at most fxanim's 20 frames a second, frozen
+    // (last frame kept) while the CPU meter >= its 70 %; else stock's still picture. Source = the engine's own phase of
+    // the track's LFO (Voice Lfo, published for the watched track with the tile's value): SYNC / FREE / TRIGGER, retrigger
+    // and PHASE are in it. The picture shows 4 cycles: the head walks them, one per LFO cycle, at
+    // x = (cycle + phase - the picture's PHASE) / 4, so it sits on the drawn curve where the wave is now. A bypassed LFO
+    // stays still (the tile shows no trace then). UI thread only; each frame repaints the graph box alone.
+    void animTick()
+    {
+        if (sp16_offscreen) return;                                      // [pushpage]
+        const auto& d = fxanim::driver();
+        const bool on = app.settings.animFxIcons && ! lfoBypass && ! list.open && ! setOpen && app.project != nullptr;
+        if (! on) { animStop(); return; }
+        const double now = app.nowSec();
+        if (now - lastFrame < 1.0 / d.hz) return;
+        lastFrame = now;
+        if (d.lastLoad >= d.loadFreeze) return;                          // frozen: the last frame stays
+        const int t = app.model.selected & 15;
+        // [lfoanim] the LFO watch, owner-aware (Engine::watchLfo / releaseLfo): the TRACK MENU tile's driver ticks after us and
+        // released the watch on its way out (we entered from the tile while playing); our track then stayed "watched" here,
+        // the phase never moved again (unit 2026-12-21). Now each frame checks the engine really watches our track.
+        if (t != watched || app.engine.lfoWatched() != t) { app.engine.watchLfo (t, Engine::kLfoOwnerPage); watched = t; lastPh = -1.0f; cyc = 0; return; }   // the next frame has its phase
+        float pk[2]; app.engine.takeTrackPeaks (t, pk[0], pk[1]);
+        if (juce::jmax (pk[0], pk[1]) > 1.0e-4f) lastSound = now;
+        if (! (app.engine.isPlaying() || now - lastSound < 0.5)) { animStop(); return; }   // still while stopped (user 2026-12-21)
+        const float ph = app.engine.lfoShownPhase();
+        if (ph < 0.0f) return;
+        // a new cycle - or a TRIGGER restart (the phase fell back to PHASE OFFSET) - walks on to the next of the 4 drawn
+        // cycles: with restarts faster than a cycle (PULSE25 SPEED 22, a step every 16th) the head used to shuttle in the
+        // first few pixels of one cycle and looked frozen; now each restart starts a fresh pass, the trail shows the last
+        if (lastPh >= 0.0f && ph < lastPh - 1.0e-4f) cyc = (cyc + 1) & 3;
+        lastPh = ph;
+        double f = ph - lmPhase; f -= std::floor (f);
+        const int x = juce::jlimit (0, LFOG_W - 1, (int) ((cyc + f) * LFOG_W / 4.0));
+        if (x + 1 == lm.head) return;
+        lm.head = x + 1;
+        repaint ({ LFOG_BOX_X, LFOG_BOX_Y, LFOG_BOX_W, LFOG_BOX_H });
+        ++animFrames;
+    }
+    void animStop() { if (lm.head != 0) { lm.head = 0; repaint ({ LFOG_BOX_X, LFOG_BOX_Y, LFOG_BOX_W, LFOG_BOX_H }); } }
+    int watched = -1, cyc = 0;
+    float lastPh = -1.0f;
+    double lastFrame = 0.0, lastSound = -10.0, lmPhase = 0.0;
+    bool lfoBypass = false;
+
     Page& dock;
     lfofull_model_t lm {};
     songui::List list;
-    int listKind = 0;                                       // 1 DESTINATION, 2 SHAPE
+    int listKind = 0;                                       // 1 DESTINATION, 2 SHAPE, [fix163] 3 DEST 2
+    bool fromDock = false;                                  // [fix163] opened by a tap on the TRACK MENU's LFO dock: back there after
+    bool dockDone() { if (! fromDock) return false; fromDock = false; app.go (PageId::TmLfo); return true; }
     bool setOpen = false, setEditing = false;
     int setCursor = 0, editVal = 0;
     juce::int64 sig = 0;
@@ -251,8 +325,10 @@ private:
         logLine ("LFO SETTING " + juce::String (setCursor == 0 ? "Mode " : "Trigger On ") + setValue (setCursor));
     }
 
-    void openDest (int current)
+    void openDest (int which)                                // 1 DESTINATION, 2 = DEST 2 ([fix163], the title says which)
     {
+        if (app.project == nullptr) return;
+        const auto v = vtree::build (*app.project, app.model.selected);
         list.clear();
         int ids[mod::kMaxDests];
         const int n = mod::destList (app.project != nullptr ? modui::listFor (*app.project, app.model.selected, 0) : 0, ids, mod::kMaxDests);   // [midiguides]
@@ -265,8 +341,8 @@ private:
             if (sec.isNotEmpty() && sec != section) { list.add (sec, true, -1); section = sec; }
             list.add (name, false, ids[i]);
         }
-        list.show ("DESTINATION", 24, 14, current);
-        listKind = 1;
+        list.show (which == 2 ? "DEST 2" : "DESTINATION", 24, 14, which == 2 ? v.mod.dest2 : v.lfoDest);
+        listKind = which == 2 ? 3 : 1;
         repaintAll();
     }
 
@@ -278,10 +354,12 @@ private:
         {
             const int t = app.model.selected, v = list.selected();
             if (listKind == 1) { vtree::set (*p, t, "LfoData", "destination", v); logLine ("LFO DESTINATION " + juce::String (v)); }
+            else if (listKind == 3) { modui::setLfo (*p, t, "destination2", v); logLine ("LFO DEST 2 " + juce::String (v)); }   // [fix163]
             else { vtree::set (*p, t, "LfoData", "type", juce::String (vtree::lfoShapeName (v))); logLine (juce::String ("LFO SHAPE ") + songui::shapeShown (v)); }
             app.engine.trackChanged (t);
             dock.enter();
         }
+        if (dockDone()) return;                              // [fix163]
         repaintAll();
     }
 
@@ -309,6 +387,7 @@ private:
         lm.sync = v.lfoSync ? 1 : 0;
         const float amp = v.lfoDepth >= 0 ? juce::jmin (1.0f, v.lfoDepth / 63.0f) : -juce::jmin (1.0f, -v.lfoDepth / 64.0f);
         const double ph = v.lfoPhase / 100.0;
+        lmPhase = ph; lfoBypass = v.lfoBypass;                          // [lfoanim]
         juce::Random rnd ((juce::int64) v.lfoSeed + 1);
         float randVal[64];
         for (auto& r : randVal) r = rnd.nextFloat() * 2.0f - 1.0f;
@@ -338,6 +417,7 @@ public:
     bool popupOpen() const override { return list.open; }  // [uitweaks] a popup: no header BPM box (Shell)
     using Page::Page;
     const char* title() const override { return midi ? "TRACK MENU > SET SCALE" : "PLAYBACK > SET SCALE"; }
+    void treeEdited() override { if (! list.open) refresh(); repaintAll(); }   // [pushpage]
     void enter() override { list.open = false; padsList = false; selCell = 24; midi = isMidi(); refresh(); }
 
     void paint (JuceRenderer& r, juce::Graphics& g) override
@@ -351,7 +431,12 @@ public:
             if (! sm.drum && ! sm.chords_mode) arrows (e, c);   // [chords]
             else if (sm.drum) drumLabels (e, c);
             if (sm.chords_mode) walkChordPanel (e, c);                   // [chords] the panel + dock labels                                     // [midiimport] DRUM MAP dock labels
-            if (knob[3].value[0]) setscale_walk_follow (e, c);           // [masterkey] knob 4 label
+            if (knob[3].value[0] && gkOn())                              // [globalkey] knob 4 label: FOLLOW KEY / SHIFT: MODE
+            {
+                draw_op_t o {}; o.kind = OP_TEXT; o.text = app.held ("shift") ? "KEY MODE" : "FOLLOW KEY"; o.x = 426; o.y = 425; o.w = 87; o.h = 14;
+                o.align = 1; o.size = 13; o.xscale = 90; o.argb = 0xff5a6973u; e (c, &o);
+            }
+            else if (knob[3].value[0]) setscale_walk_follow (e, c);      // [masterkey] knob 4 label
             if (list.open) song_popup_walk (&list.pop, e, c);
         });
     }
@@ -379,14 +464,23 @@ public:
         }
         if (list.open || ! ss.isValid()) return;
         if (midi && drum()) { drumKnobs (ps, ss); return; }  // [midiimport]
-        if (const int d = ps.enc_delta[3]; d != 0 && feat::on (feat::FollowKey) && masterKey().on())   // [masterkey] knob 4: follow the master key [package]
+        if (const int d = ps.enc_delta[3]; d != 0 && gkOn())              // [globalkey] knob 4: FOLLOW KEY; SHIFT: DEFAULT / FIT / TRANSPOSE
+        {
+            auto td = tracks::track (app, app.model.selected);
+            if (app.held ("shift")) gkey::setTrackMode (td, juce::jlimit (-1, 1, gkey::trackModeRaw (td) + (d > 0 ? 1 : -1)));
+            else gkey::setFollow (td, d > 0);
+            gkey::publish (app.project->tree, app.engine.globalKey());
+            logLine (juce::String ("SET SCALE GLOBAL KEY: FOLLOW ") + (gkey::follows (td) ? "ON" : "OFF") + ", MODE " + juce::String (gkey::trackModeRaw (td)));
+            followKnob(); repaintAll();
+        }
+        else if (const int d = ps.enc_delta[3]; d != 0 && feat::on (feat::FollowKey) && masterKey().on())   // [masterkey] knob 4: follow the master key [package]
         {
             auto td = tracks::track (app, app.model.selected);
             const bool on = d > 0;
             if (on != follows() || ! td.getChildWithName ("ScaleSetting").hasProperty ("keyFollow"))
             {
                 td.getChildWithName ("ScaleSetting").setProperty ("keyFollow", on ? 1 : 0, nullptr);
-                if (on) mkey::applyTrack (td, masterKey(), false);
+                if (on && ! gkey::isOn (app.project->tree)) mkey::applyTrack (td, masterKey(), false);   // [globalkey] on: WRITTEN stays
                 logLine (juce::String ("SET SCALE MASTER KEY ") + (on ? "FOLLOW" : "OFF")); repaintAll();
             }
         }
@@ -428,14 +522,10 @@ public:
         if (setscale_button_at (x, y) == 1)
         {
             mapList = false; padsList = false;
-            static const char* shown[22] = { "Chromatic", "Ionian", "Dorian", "Phrygian", "Lydian", "Mixolydian", "Aeolian",
-                "Locrian", "Major Pentatonic", "Minor Pentatonic", "Whole Tone", "Diminish", "Combination Diminish", "Altered",
-                "Major Blues", "Minor Blues", "Raga Bhairav", "Raga Gamanasrama", "Raga Todi", "Hawaiian", "Ryukyu",
-                "Japanese Miyakobushi" };
             list.clear();
-            for (int i = 0; i < 22; ++i) list.add (shown[i], false, i);
+            for (int i = 0; i < 22; ++i) list.add (pads::scaleShown (i), false, i);
             if (midi) list.add ("DRUM MAP", false, kDrumRow);           // [midiimport] ours: pads = fixed drum notes
-            list.show ("SELECT SCALE", 24, 14, drum() ? kDrumRow : scaleIdx());
+            listTrack = app.model.selected; list.show ("SELECT SCALE", 24, 14, drum() ? kDrumRow : scaleIdx());
             repaintAll();
             return true;
         }
@@ -459,6 +549,14 @@ private:
     bool chordMode() { return padsSel() && chords::Bank::padChords (tracks::track (app, app.model.selected)); }
     int padsBtn() { return ! chordMode() && midi && (int) node ("ScaleSetting").getProperty ("sp16DrumOn", 0) == 1 ? 3 : 2; }
     bool padsList = false;
+    int listTrack = -1;                                       // [bugfix] the track the open list was made for
+    bool listStale()                                          // [bugfix] TRACK + pad with a list open: close it (its rows
+    {                                                         // belong to the old track, e.g. DRUM MAP = row 22 on MIDI only)
+        if (! list.open) { listTrack = app.model.selected; return false; }
+        if (listTrack == app.model.selected) return false;
+        list.open = false; padsList = false; mapList = false; listTrack = app.model.selected;
+        return true;
+    }
     juce::String chordsValue;
     void openPadsList()
     {
@@ -466,7 +564,7 @@ private:
         list.add ("NOTES (THE SCALE)", false, 0);
         list.add ("CHORDS", false, 1);
         padsList = true; mapList = false;
-        list.show ("PADS", (SCREEN_H - (43 + 2 * 28)) / 2, 2, chordMode() ? 1 : 0);   // two rows: centred on the screen
+        listTrack = app.model.selected; list.show ("PADS", (SCREEN_H - (43 + 2 * 28)) / 2, 2, chordMode() ? 1 : 0);   // two rows: centred on the screen
         repaintAll();
     }
     // [chords] CHORDS dock: 1 SET (the sets, then the progressions), 2 INVERSION, 3 ROOT NOTE (the key without a MASTER
@@ -548,7 +646,7 @@ private:
                 const int x = kx + (o * 7 + blackAfter[k] + 1) * kw - kw / 3;
                 fillr (x, ky, kw * 2 / 3, kh * 6 / 10, on (note) ? lit : 0xff15181au);
             }
-        txt ("C" + juce::String (lowC / 12 - 1), kx, ky + kh + 14, 30, 10, 0xff5a6973u, 0);
+        txt ("C" + juce::String (lowC / 12 - 1 + octave()), kx, ky + kh + 14, 30, 10, 0xff5a6973u, 0);
         // dock labels (knob 3 ROOT NOTE and 4 MASTER KEY keep theirs)
         static const char* lb[6] = { "SET", "INVERSION", nullptr, nullptr, "SPREAD", "OCTAVE" };
         for (int i = 0; i < 6; ++i) if (lb[i] != nullptr) dock_text_label (e, c, lb[i], i, 0, 0);
@@ -593,7 +691,7 @@ private:
         if (midi && ! std::strcmp (n, "ScaleSetting")) n = "ScaleSettingMidi";
         return tracks::track (app, app.model.selected).getChildWithName (n);
     }
-    bool isMidi() { return ttype::isMidiFamily (ttype::of (tracks::track (app, app.model.selected))); }
+    bool isMidi() { const auto ty = ttype::of (tracks::track (app, app.model.selected)); return ttype::isMidiFamily (ty) || ttype::isPluginLike (ty); }   // [plugnotes] PLUGIN: the MIDI SET SCALE (notes, chords)
 
     // [miditracks] MIDI SET SCALE (stock emulator 2026-11-26, private/ref/stock_pages/mt_setscale*.png): ScaleSettingMidi
     // scaleTypeMidi / scalePosition (60 = pad 1 on the root; the window moves by a row of 4: AREA) / rootNote (ROOT NOTE
@@ -601,6 +699,7 @@ private:
     // puts the window and the white note back on the root. UNVERIFIED: the AREA limit near the ends (stock moved the
     // window up to -12 at ROOT NOTE C0; here the window keeps at least one playable note).
     int rootNote() { return (int) node ("ScaleSetting").getProperty ("rootNote", 60); }
+    int octave() { return padoct::get (app, app.model.selected); }            // [padoct] the pads' OCTAVE: what they play now is what is named
     int noteAt (int sc, int off) { return rootNote() + pads::scaleSemitone (sc, off, 0, 0); }
     int clampWindow (int w)
     {
@@ -649,12 +748,14 @@ private:
     }
     void back()
     {
+        if (ttype::isPluginLike (ttype::of (tracks::track (app, app.model.selected)))) { app.go (PageId::Plugin); return; }   // [padoct] opened from its NOTES panel
         if (midi) { app.go (PageId::TrackMenu); return; }        // [miditracks] stock: BACK = the MIDI hub
         app.reopenPlaybackDetail = true; app.go (PageId::TmPlayback);
     }
 
     void choose()
     {
+        if (listStale()) { repaintAll(); return; }
         list.open = false;
         auto ss = node ("ScaleSetting");
         if (padsList)                                         // [chords] PADS: NOTES / CHORDS
@@ -678,30 +779,23 @@ private:
             repaintAll(); return;
         }
         if (ss.isValid() && midi) ss.removeProperty ("sp16DrumOn", nullptr);   // [midiimport] a scale: the map stays stored
+        if (ss.isValid() && (list.selected() < 0 || list.selected() >= 22)) { logLine ("SET SCALE: row " + juce::String (list.selected()) + " is no scale"); repaintAll(); return; }   // [bugfix] kScales has 22
         if (ss.isValid())
         {
             ss.setProperty (midi ? "scaleTypeMidi" : "scaleType", juce::String (pads::kScales[list.selected()].id), nullptr);
             if (midi) { ss.setProperty ("scalePosition", 60, nullptr); selCell = 24; }   // [miditracks] stock: back on the root
-            mkey::applyTrack (tracks::track (app, app.model.selected), masterKey(), false);   // [masterkey] a scale now follows
+            if (! gkey::isOn (app.project->tree)) mkey::applyTrack (tracks::track (app, app.model.selected), masterKey(), false);   // [masterkey] a scale now follows ([globalkey] not while on)
+            gkey::publish (app.project->tree, app.engine.globalKey());                // [globalkey] a SAMPLE track's FOLLOW default
             logLine (juce::String ("SET SCALE ") + pads::kScales[list.selected()].id);
         }
         repaintAll();
     }
 
-    void timeStretch (int d)                                  // stock's three choices (HOME adds our GRAIN / WAVE)
+    void timeStretch (int d)                                  // [fix163] HOME's five choices (GRAIN as 1.63, WAVE)
     {
-        auto* p = app.project;
         const int t = app.model.selected;
-        if (p == nullptr) return;
-        auto& tr = p->tracks[t];
-        const int cur = tr.stretch == "Resample" ? 1 : tr.stretch == "MT" ? 2 : 0, nxt = juce::jlimit (0, 2, cur + (d > 0 ? 1 : -1));
-        if (nxt == cur) return;
-        static const char* mode[3] = { "Off", "Resample", "MT" };
-        tr.stretch = mode[nxt];
-        vtree::set (*p, t, "PlaybackData", "stretchMode", tr.stretch);
-        app.model.track[t].ts = nxt;
-        app.engine.trackChanged (t);
-        if (nxt == 2 && app.projects != nullptr) app.projects->splitTrack (t);
+        if (! tracks::stepStretch (app, t, d)) return;
+        logLine (juce::String ("SET SCALE TIME STRETCH ") + tracks::stretchShown (tracks::stretchOf (*app.project, t)));
         repaintAll();
     }
 
@@ -710,6 +804,7 @@ private:
         blackDock = {};
         blackDock.kind = OP_FILL; blackDock.w = SCREEN_W; blackDock.h = SCREEN_H; blackDock.argb = 0xff000000u;
         sm.home = &app.model;
+        listStale();                                          // [bugfix] a track change closes the open list
         midi = isMidi();
         sm.midi = midi ? 1 : 0;
         sm.drum = 0; sm.scale_text = nullptr; sm.map_text = nullptr; sm.chords_text = nullptr; sm.chords_mode = 0; sm.pads_text = nullptr;   // [midiimport] [drumguides] [chords]
@@ -717,19 +812,19 @@ private:
         auto* p = app.project;
         const int t = app.model.selected;
         const int sc = scaleIdx(), w = window();
-        const int key = (int) node ("ScaleSetting").getProperty ("keyShift", 0);
+        const int key = (int) node ("ScaleSetting").getProperty ("keyShift", 0), up = 12 * octave();   // [padoct]
         static const char* pics[22] = { "p4201_cromatic", "p4202_ionian", "p4203_dorian", "p4204_phrygian", "p4205_lydian",
             "p4206_mixolydn", "p4207_aeroian", "p4208_locrian", "p4209_mpenta", "p4210_mpenta2", "p4211_wholetn",
             "p4212_diminish", "p4213_combod", "p4214_altered", "p4215_mblues", "p4216_mblues2", "p4217_ragab",
             "p4218_ragag", "p4219_ragat", "p4220_hawaiian", "p4221_ryukyu", "p4222_jpmiyako" };
         sm.scale_pic = pics[sc];
         int stretch = 0, cents = 0;
-        if (p != nullptr) { const auto& tr = p->tracks[t]; stretch = tr.stretch == "Resample" ? 1 : tr.stretch == "MT" ? 2 : 0;
+        if (p != nullptr) { stretch = tracks::stretchOf (*p, t);          // [fix163] (GRAIN / WAVE: the pads' range is OFF's)
                             cents = (int) node ("PlaybackData").getProperty ("pitchCent", 0); }
         const int n = pads::kScales[sc].n;
         auto stateOf = [&] (int cell)
         {
-            const int semis = pads::scaleSemitone (sc, cell - 24, 0, key);
+            const int semis = pads::scaleSemitone (sc, cell - 24, 0, key) + up;
             if (cell == selCell) return (unsigned char) SC_SEL;
             if (! pads::scaleInRange (stretch, semis, cents)) return (unsigned char) SC_DARK;
             return (unsigned char) ((((cell - 24) % n) + n) % n == 0 ? SC_ROOT : SC_PLAY);
@@ -741,24 +836,32 @@ private:
             const int cell = 24 + w + k;
             sm.pad[k] = cell >= 0 && cell < 52 ? stateOf (cell) : (unsigned char) SC_DARK;
             sm.pad_root_mark[k] = cell == 24;
-            const int semis = pads::scaleSemitone (sc, w + k, 0, key);
+            const int semis = pads::scaleSemitone (sc, w + k, 0, key) + up;
             std::snprintf (sm.label[k], sizeof sm.label[k], semis > 0 ? "+%d" : "%d", semis);
         }
         static const char* lab[3] = { "p0688_parametername", "p0656_parametername", "p0723_parametername" };
         for (int k = 0; k < 6; ++k) knob[k] = {};
         for (int k = 0; k < 3; ++k) knob[k].label = lab[k];
         knob[0].value[0] = 0;                                 // the up / down arrows are drawn by arrows() (no glyph in decker)
-        std::snprintf (knob[1].value, sizeof knob[1].value, "%s", stretch == 1 ? "RESMPL" : stretch == 2 ? "M.TMP" : "OFF");
+        std::snprintf (knob[1].value, sizeof knob[1].value, "%s", tracks::stretchShown (stretch));
         std::snprintf (knob[2].value, sizeof knob[2].value, key > 0 ? "+%d" : "%d", key);
         followKnob();
     }
 
     // [masterkey] knob 4 MASTER KEY: FOLLOW / OFF (shown only while the project has a master key: stock look otherwise)
     mkey::Key masterKey() { return app.project != nullptr ? mkey::read (app.project->tree) : mkey::Key {}; }
+    bool gkOn() const { return app.project != nullptr && feat::on (feat::GlobalKey) && gkey::isOn (app.project->tree) && mkey::read (app.project->tree).on(); }
     void followKnob()
     {
         knob[3] = {};
-        if (feat::on (feat::FollowKey) && masterKey().on())                // [package]
+        if (gkOn())                                                         // [globalkey] FOLLOW KEY ON / OFF; SHIFT: MODE
+        {
+            const auto td = tracks::track (app, app.model.selected);
+            const int m = gkey::trackModeRaw (td);
+            std::snprintf (knob[3].value, sizeof knob[3].value, "%s", app.held ("shift") ? (m < 0 ? "DEFAULT" : m == gkey::Transpose ? "TRANSP" : "FIT")
+                                                                                        : (gkey::follows (td) ? "ON" : "OFF"));
+        }
+        else if (feat::on (feat::FollowKey) && masterKey().on())           // [package]
             std::snprintf (knob[3].value, sizeof knob[3].value, "%s", follows() ? "FOLLOW" : "OFF");
     }
     bool follows()                                            // this page's node (sample: ScaleSetting, MIDI: ScaleSettingMidi)
@@ -789,7 +892,7 @@ private:
         list.add ("GM (STANDARD)", false, 0);
         for (size_t i = 0; i < drumFiles.size(); ++i) list.add (drumFiles[i].manufacturer + " " + drumFiles[i].device, false, (int) i + 1);
         mapList = true; padsList = false;
-        list.show ("SELECT DRUM MAP", 24, 14, drumFileIndex());
+        listTrack = app.model.selected; list.show ("SELECT DRUM MAP", 24, 14, drumFileIndex());
         repaintAll();
     }
     juce::String drumGuide() { return node ("ScaleSetting").getProperty ("sp16DrumGuide").toString(); }
@@ -863,7 +966,7 @@ private:
         sm.pads_slot = padsBtn() - 1;
         if (chordMode()) { refreshChords(); return; }
         if (drum()) { refreshDrum(); return; }
-        const int sc = scaleIdx(), w = window(), n = pads::kScales[sc].n;
+        const int sc = scaleIdx(), w = window(), n = pads::kScales[sc].n, oct = octave();   // [padoct]
         static const char* pics[22] = { "p4201_cromatic", "p4202_ionian", "p4203_dorian", "p4204_phrygian", "p4205_lydian",
             "p4206_mixolydn", "p4207_aeroian", "p4208_locrian", "p4209_mpenta", "p4210_mpenta2", "p4211_wholetn",
             "p4212_diminish", "p4213_combod", "p4214_altered", "p4215_mblues", "p4216_mblues2", "p4217_ragab",
@@ -871,7 +974,7 @@ private:
         sm.scale_pic = pics[sc];
         auto stateOf = [&] (int cell)
         {
-            const int note = noteAt (sc, cell - 24);
+            const int note = noteAt (sc, cell - 24) + 12 * oct;
             if (cell == selCell) return (unsigned char) SC_SEL;
             if (note < 0 || note > 119) return (unsigned char) SC_DARK;
             return (unsigned char) ((((cell - 24) % n) + n) % n == 0 ? SC_ROOT : SC_PLAY);
@@ -880,7 +983,7 @@ private:
         sm.window_row = juce::jlimit (0, 9, (24 + w) / 4);
         for (int k = 0; k < 16; ++k)
         {
-            const int cell = 24 + w + k, note = noteAt (sc, w + k);
+            const int cell = 24 + w + k, note = noteAt (sc, w + k) + 12 * oct;
             sm.pad[k] = cell >= 0 && cell < 52 ? stateOf (cell) : (unsigned char) SC_DARK;
             sm.pad_root_mark[k] = cell == 24;
             std::snprintf (sm.label[k], sizeof sm.label[k], "%s", note >= 0 && note <= 119 ? miditrack::noteName (note).toRawUTF8() : "");
@@ -935,6 +1038,7 @@ public:
         {
             draw_op_t o {}; o.kind = OP_FILL; o.w = SCREEN_W; o.h = SCREEN_H; o.argb = 0xff000000u; e (c, &o);
             setslice_walk (&sl, e, c);
+            if (app.settings.zeroSnap && frames() > 0) setools::zeroSnapMark (e, c, SLV_X + SLV_W);   // [zeroall]
             trackmenu_walk_dock (knob, nullptr, e, c);   // [tidy2] stock: no dock tab on SET SLICE (song_setslice*.png)
             if (gridOpen) gridslice_walk (gridCount, e, c);
         });
@@ -968,11 +1072,11 @@ public:
         {
             const juce::int64 a = b[(size_t) sel] + slices::kMinLen, z = b[(size_t) sel + 1] - slices::kMinLen;
             const juce::int64 from = posCursor >= 0 ? posCursor : b[(size_t) sel] + slices::kMinLen;
-            if (z >= a) { posCursor = juce::jlimit (a, z, from + (juce::int64) d * step); repaintAll(); }
+            if (z >= a) { posCursor = juce::jlimit (a, z, snapKnob (from, juce::jlimit (a, z, from + (juce::int64) d * step))); posExact = app.held ("shift"); repaintAll(); }
         }
         // [slice1] START moves slice 1's start too (stock: fixed at 0): 0 .. slice 2's start - 128
-        if (const int d = ps.enc_fast[2]) moveLine (sel, b[(size_t) sel] + (juce::int64) d * step);   // START
-        if (const int d = ps.enc_fast[3]; d != 0 && sel + 1 < n) moveLine (sel + 1, b[(size_t) sel + 1] + (juce::int64) d * step);   // END
+        if (const int d = ps.enc_fast[2]) moveLine (sel, snapKnob (b[(size_t) sel], b[(size_t) sel] + (juce::int64) d * step));   // START
+        if (const int d = ps.enc_fast[3]; d != 0 && sel + 1 < n) moveLine (sel + 1, snapKnob (b[(size_t) sel + 1], b[(size_t) sel + 1] + (juce::int64) d * step));   // END
         if (const int d = ps.enc_delta[4])                    // AREA: the 16-pad window over the slices
         {
             auto sd = node();
@@ -1010,7 +1114,14 @@ public:
         {
             case 1: addSlice (b); return true;
             case 2: deleteSlice (b); return true;
-            case 3: if (n < 1) return true; gridOpen = true; gridCount = n; repaintAll(); return true;   // [scenes] greyed without a sample
+            case 3: if (n < 1) return true;
+                if (app.held ("shift"))                       // [zeroall] SHIFT + GRID SLICE = ZERO SNAP, as SHIFT + GRID SNAP on PLAYBACK
+                {
+                    app.settings.zeroSnap = ! app.settings.zeroSnap;
+                    if (! app.settings.saveOurs()) logLine ("settings not saved");
+                    logLine (juce::String ("SET SLICE ZERO SNAP ") + (app.settings.zeroSnap ? "ON" : "OFF")); repaintAll(); return true;
+                }
+                gridOpen = true; gridCount = n; repaintAll(); return true;   // [scenes] greyed without a sample
             default: break;
         }
         // the box centres on the finger; dragging pans. The detail (lines, slices, flags) does not react to touch
@@ -1049,6 +1160,7 @@ private:
     int sel = 0, drag = -1, grabDx = 0, gridCount = 16, scanned = -1, shownTrack = -1, shownSel = -1;
     int wlGen = 0;                                                        // [wavelook]
     juce::int64 posCursor = -1;
+    bool posExact = false;                                                // [zeroall] POSITION last moved with SHIFT: ADD cuts exactly there
     bool gridOpen = false;
     pbd::View view;                                                       // [setslice] zoom (same 162 / 580 geometry)
     double scV0 = -1, scV1 = -1;                                          // the detail columns' range
@@ -1134,6 +1246,13 @@ private:
         }
     }
 
+    // [zeroall] ZERO SNAP (the one machine setting of PLAYBACK, SAMPLING/EDIT, SET SLICE and CHOP): what a knob moves lands on a
+    // zero crossing, SHIFT = exactly one frame. GRID SLICE stays equal (it is the beat); nothing moves by switching it on.
+    juce::int64 snapKnob (juce::int64 cur, juce::int64 target) const
+    {
+        const auto& tr = app.project->tracks[app.model.selected];
+        return sedit::knobTarget (tr.audio, tr.sampleRate, cur, target, app.settings.zeroSnap, app.held ("shift"));
+    }
     void moveLine (int i, juce::int64 f)
     {
         auto b = bounds();
@@ -1155,7 +1274,14 @@ private:
         if (b.size() < 2) return;                             // no sample
         const int n = (int) b.size() - 1;
         if (n >= slices::kMax || b[(size_t) sel + 1] - b[(size_t) sel] < 2 * slices::kMinLen) return;
-        b.insert (b.begin() + sel + 1, posCursor >= 0 ? posCursor : b[(size_t) sel] + slices::kMinLen);
+        const juce::int64 lo = b[(size_t) sel] + slices::kMinLen, hi = b[(size_t) sel + 1] - slices::kMinLen;
+        juce::int64 at = posCursor >= 0 ? posCursor : lo;
+        if (app.settings.zeroSnap && ! (posCursor >= 0 && posExact))                       // [zeroall]
+        {
+            const auto& tr = app.project->tracks[app.model.selected];
+            at = sedit::snapCutIn (sedit::viewReader (tr.audio), frames(), tr.sampleRate, at, lo, hi);
+        }
+        b.insert (b.begin() + sel + 1, at);
         slices::writeManual (node(), b);
         selOf() = sel + 1; posCursor = -1;
         logLine ("SET SLICE add: " + juce::String (n + 1) + " slices");
@@ -1238,6 +1364,7 @@ private:
         const bool trackChanged = app.model.selected != scanned || wlGen != wavelook::gen();
         scanned = app.model.selected;
         scV0 = view.v0; scV1 = view.v1;
+        if (sp16_offscreen) return;                                              // [pushpage] nobody sees the wave
         sl.wl = nullptr; wlGen = wavelook::gen();                                // [wavelook]
         std::memset (sl.dmin, 0, sizeof sl.dmin); std::memset (sl.dmax, 0, sizeof sl.dmax);
         if (trackChanged) std::memset (sl.opk, 0, sizeof sl.opk);

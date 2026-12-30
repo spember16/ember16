@@ -1,6 +1,9 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+/* Copyright (C) 2026 the EMBER16 authors */
 /* [abcapture] A/B capture core (see abtap.h). Plain C99 + POSIX, no JUCE, no ALSA: built into our app, into
  * libsp16tap.so (the stock side, LD_PRELOAD) and into the Mac test. */
 #define _GNU_SOURCE
+#include "plat/plat_storage.h"                  /* [plat] the data / internal / stick paths */
 #include <errno.h>
 #include <math.h>
 #include <pthread.h>
@@ -18,6 +21,7 @@
 #include <sys/syscall.h>
 #endif
 #include "abtap.h"
+#include "plat/plat_audio.h"                       /* [plat] the PCM device names */
 
 #define ABT_VERSION "1"
 #define NEV 64                                   /* drop events kept per stream and take */
@@ -87,9 +91,9 @@ int abtap_takes_done(void) { return ld(&g_takes); }
 int abtap_id(const char *name, int capture)
 {
     if (!name) return -1;
-    if (!strcmp(name, "hw:ak4458audio,0")) return capture ? -1 : ABT_MAIN;
-    if (!strcmp(name, "hw:ak4452audio,0")) return capture ? ABT_INPUT : ABT_PHONES;
-    if (!strcmp(name, "hw:ak4452audio,1")) return capture ? ABT_RETURN : ABT_SEND;
+    if (!strcmp(name, PLAT_PCM_MAIN)) return capture ? -1 : ABT_MAIN;
+    if (!strcmp(name, PLAT_PCM_PHONES)) return capture ? ABT_INPUT : ABT_PHONES;   /* = PLAT_PCM_LINE_IN */
+    if (!strcmp(name, PLAT_PCM_LOOP)) return capture ? ABT_RETURN : ABT_SEND;
     return -1;
 }
 
@@ -585,7 +589,7 @@ void abtap_init(const char *who)
     snprintf(g_who, sizeof g_who, "%s", who ? who : "app");
     d = getenv("SP16TAP_DIR");
     if (!d || !*d) d = getenv("BOOTMENU_STICK");
-    if (!d || !*d) d = "/media/usb1/sda1";
+    if (!d || !*d) d = PLAT_STICK_DIR;
     snprintf(g_dir, sizeof g_dir, "%s", d);
     pthread_attr_init(&at);
     pthread_attr_setinheritsched(&at, PTHREAD_EXPLICIT_SCHED);       /* never inherit a real-time policy */

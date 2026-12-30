@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+/* Copyright (C) 2026 the EMBER16 authors */
 /* [touch] TRACK MENU > PLAYBACK full page (stock 1.60 LS_L_500, WaveFormDetailWidget + WaveFormTotalWidget): the
  * detail waveform with the S / L / E handles, the whole-file overview with the region and the zoom window, the left
  * buttons SET SLICE / SET SCALE / REVERSE / GRID SNAP, the zoom guide; the dock is the PLAYBACK dock (trackmenu_walk_dock).

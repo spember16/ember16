@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+/* Copyright (C) 2026 the EMBER16 authors */
 /* MIDI input and output (ALSA sequencer). See midi_in.c / midi_out.c. */
 #ifndef MIDI_IN_H
 #define MIDI_IN_H

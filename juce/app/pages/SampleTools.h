@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // [sampleedit] the drawn parts of the sample tools (SampleEdit.h): the ZERO SNAP mark under the detail waveform (the
 // free strip between the detail and the overview boxes, right-aligned; drawn only while ZERO SNAP is ON, so the stock
 // look is unchanged when it is OFF) on SAMPLING/EDIT and the PLAYBACK full page.

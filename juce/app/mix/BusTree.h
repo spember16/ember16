@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // [busfx] The bus effect in the project tree (JUCE data only, no app state: tools/busfx_tree_test.cpp).
 //   SceneDataN > SendFx / MasterFx  {effectType, bSync, bBypass, bType1, bType2, params}   stock's node
 //                 > Sp16BusFx       {effectType, bSync, bBypass, bType1, bType2, params, sp16Params}   ours (InsertFxN shape)
@@ -30,6 +32,8 @@ inline juce::ValueTree eff (const juce::ValueTree& stock)
     }
     return stock;
 }
+// [airwindows] our child holds a loaded effect that is not on this unit: its name, else empty (the child is kept)
+inline juce::String missingName (const juce::ValueTree& stock) { return fxtree::typeName (stock) == "Off" ? fxtree::missingName (ours (stock)) : juce::String(); }
 inline const fx::TypeInfo* type (const juce::ValueTree& n)
 {
     if (! n.isValid()) return nullptr;
@@ -86,6 +90,8 @@ inline void setChoice (juce::ValueTree stock, int ci, Memory* mem, const juce::S
         }
     }
     const auto& c = ch[(size_t) ci];
+    fxtree::dropTexture (stock);                                      // [lofidust]
+    stock.removeProperty (fxtree::kSyncTime, nullptr);            // [echotimes] the old effect's (a DELAY writes its own below)
     juce::ValueTree n;
     if (c.type == nullptr || c.bank >= 0)
     {
@@ -98,13 +104,13 @@ inline void setChoice (juce::ValueTree stock, int ci, Memory* mem, const juce::S
         stock.setProperty ("effectType", "Off", nullptr);
         if (auto o = ours (stock); o.isValid()) stock.removeChild (o, nullptr);
         n = fxtree::makeInsertFxNode (kOurs());
-        n.setProperty ("effectType", juce::String (c.tree), nullptr);
+        fxtree::writeType (n, c.tree);                                 // [airwindows] loaded effects: side data in our child
         stock.appendChild (n, nullptr);
     }
     if (c.type == nullptr) return;
     const juce::String mk = key + (c.bank >= 0 ? "/b/" : "/i/") + c.type->treeName;
     const auto it = mem != nullptr ? mem->find (mk) : Memory::iterator();
     for (int k = 0; k < c.type->numParams; ++k)
-        writeValue (n, *c.type, k, mem != nullptr && it != mem->end() ? it->second[(size_t) k] : c.type->params[k].defaultValue);
+        writeValue (n, *c.type, k, mem != nullptr && it != mem->end() ? it->second[(size_t) k] : fx::pickOf (c.type->params[k]));   // [fix163]
 }
 }

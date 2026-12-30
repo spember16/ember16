@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // [bigknob] The big knob (SELECTOR) focus walk, one mechanism for every page (docs/SELECTOR_AUDIT.md).
 // A page that lets the selector walk its controls right now fills a focus::List (Page::focusList): the items in walk
 // order with their screen boxes, and how stock walks (wrap or clamp, reversed). The Shell (Walker below) then owns the

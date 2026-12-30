@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+/* Copyright (C) 2026 the EMBER16 authors */
 /* Ember16 boot image cipher (Mac, CommonCrypto): the format stock's decrypt_autoexec.sh reads through the old
  * cryptoloop losetup (docs/BOOT_SPEC.md 2.1): every 512-byte sector AES-256-CBC, IV = the sector index (32-bit
  * little-endian) + 12 zero bytes; the key = the key file's first line up to a NUL, at most 31 bytes, zero-padded to

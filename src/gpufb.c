@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+/* Copyright (C) 2026 the EMBER16 authors */
 /* [gpu] Vivante framebuffer GL loader, fb set-up, EGL 1.4, probe. See gpufb.h. Our own code. */
 #define _GNU_SOURCE
 #include <dlfcn.h>
@@ -14,6 +16,7 @@
 #include <unistd.h>
 #include "gpufb.h"
 #include "gles.h"
+#include "plat/plat_display.h"                     /* [plat] /dev/fbN */
 
 /* i.MX framebuffer (mxcfb) ioctls: overlay global alpha and colour key */
 struct gpufb_gbl_alpha { int enable; int alpha; };
@@ -72,12 +75,7 @@ struct gpufb {
     int age_ext;
 };
 
-static int fb_open(int fb, int mode)
-{
-    char path[32];
-    snprintf(path, sizeof path, "/dev/fb%d", fb);
-    return open(path, mode);
-}
+static int fb_open(int fb, int mode) { return plat_display_fb_open(fb, mode); }
 
 void gpufb_fb_info(int fb, char *out, int n)
 {

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // [tracktypes] A MIDI / TORAIZ AS-1 track's own settings (stock TrackData > MidiTrackData) and what goes out when they
 // change. UI thread. Out through MidiHub (link.out.uiSend on the track's MIDI OUT channel).
 //
@@ -11,6 +13,8 @@
 //   MidiModeData  midimode -1 / 0 MIDI / 1 AS-1
 // Defaults (stock save): MIDI CC1 3..6 = CC 7, 1, 2, 10, CC2 1..6 = CC 71..76, values 0; TORAIZ AS-1 CC1 3..6 = CC 70,
 // 71, 78, 79 = 64, 127, 64, 127, CC2 1..6 = CC 47, 54, 50, 51, 52, 53 = 64, 64, 0, 0, 0, 0, ACTIVE all off.
+// moment a value changes and the parameter is ACTIVE. [mod163] Switching ACTIVE on sends the value too: the switch itself is a
+// changed nothing here (its guide states it as part of its aftertouch). BANK / PROGRAM on OK (sendBankProgram).
 #pragma once
 #include <JuceHeader.h>
 #include "MidiHub.h"

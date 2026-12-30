@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+/* Copyright (C) 2026 the EMBER16 authors */
 /* [sampling] TRACK MENU > SAMPLING/EDIT (stock LS_L_503) and LIVE SAMPLING (stock LS_L_700, SHIFT + TRACK): shared C
  * walkers. Geometry from the layouts + stock captures (private/ref/stock_pages/tm_sampling_edit*.png, live_sampling*.png);
  * behaviour notes in docs/SAMPLING.md. The pages (juce/app/pages/SamplingPages.h) own state and input. */
@@ -25,7 +27,9 @@ typedef struct {
     int rec_lamp;                 /* REC indicator lit */
     int soft_limiter;             /* SOFT LIMITER indicator lit */
     int edit_on, save_on;         /* EDIT / SAVE CHANGES enabled (else greyed) */
-    int pressed;                  /* button held: 1 REC, 2 SOFT LIMITER, 3 EDIT, 4 SAVE CHANGES, 0 none */
+    int pressed;                  /* button held: 1 REC, 2 SOFT LIMITER, 3 EDIT, 4 SAVE CHANGES, 5 NORMALIZE, 0 none */
+    int norm_on;                  /* [normalize] NORMALIZE enabled (else greyed) */
+    const char *status;           /* [normalize] one short CAPS status line under the waveform ("NORMALIZED +29.4 dB"), NULL none */
     int has_wave, stereo, handles;/* waveform shown; two lanes; S / E handles shown */
     float dmin[2][SE_W], dmax[2][SE_W];
     unsigned char dhas[SE_W];
@@ -42,14 +46,34 @@ typedef struct {
     int vzoom;                    /* [sampling2] vertical zoom index 0..4 (stock x1 .. x3, +0.5 per step) */
     int play_x, ov_play_x;        /* [pbplay] the selection preview's playhead (stock SimplePlayInfo), screen x; PH_NONE */
     int guide_v;                  /* [sampling2] SHIFT held: the zoom guide shows the vertical arrows (p0357) */
+    /* [restracks] SOURCE = TRACKS */
+    const char *source_line;      /* "TRACKS 1 2 10" under the waveform (left), also while recording; NULL none */
+    int pick_open;                /* the track picker shows in place of the waveform */
+    unsigned pick_in, pick_can, pick_muted;   /* bit per track: chosen / has audio (not MIDI) / muted now */
+    int pick_cursor;              /* selector cursor: 0..15 tiles, 16 ALL, 17 NONE, 18 DONE; -1 not used yet */
+    const image_t *check;         /* the check mark (utility_check_image) */
 } sampedit_model_t;
 
 void sampedit_walk(sampedit_model_t *m, emit_fn emit, void *ectx);
 void sampedit_walk_meter(sampedit_model_t *m, emit_fn emit, void *ectx);   /* the input meter alone (146..200 x 108..382) */
-int sampedit_button_at(int x, int y);              /* 1 REC, 2 SOFT LIMITER, 3 EDIT, 4 SAVE CHANGES, 0 none */
+/* [normalize] the left column holds five buttons of 112 x 50 (y 108 + 56 * slot): REC, SOFT LIMITER, EDIT, NORMALIZE,
+ * SAVE CHANGES (stock: four of 112 x 64 at a 70 px pitch). The codes stay: 1 REC, 2 SOFT LIMITER, 3 EDIT, 4 SAVE
+ * CHANGES, 5 NORMALIZE. */
+#define SE_BTN_H 50
+#define SE_BTN_PITCH 56
+int sampedit_button_at(int x, int y);              /* 1 REC, 2 SOFT LIMITER, 3 EDIT, 4 SAVE CHANGES, 5 NORMALIZE, 0 none */
+int sampedit_button_y(int code);                   /* [normalize] the button's top y (0 = no such button) */
 int sampedit_handle_at(const sampedit_model_t *m, int x, int y);   /* 1 S, 2 E */
 int sampedit_overview_at(int x, int y);
 int sampedit_arrow_at(int x, int y);               /* */
+
+/* [restracks] the picker, laid out as the pads (track 1 bottom left): 0..15 = that track's tile, 16 ALL, 17 NONE, 18 DONE,
+ * -2 elsewhere on the picker, -1 outside */
+#define SE_PICK_ALL 16
+#define SE_PICK_NONE 17
+#define SE_PICK_DONE 18
+int sampedit_pick_at(int x, int y);
+int sampedit_source_at(int x, int y);              /* the SOURCE dock cell or the "TRACKS ..." line (opens the picker again) */
 
 /* ---- LIVE SAMPLING (L_700) ---- */
 #define LS_WAVE_X 35              /* [sampling2] waveform view lanes (L_700_1 da_1 / da_2 inner part) */
@@ -68,6 +92,7 @@ typedef struct {
     /* [sampling2] */
     int text_mode;                /* 1/4, 1/2 Beat and MANUAL: "RECORDABLE" / "RECORDING" text instead of the bar */
     unsigned multi;               /* SHIFT + tile multi-selection: white select frames (p1431) */
+    int waiting;                  /* [qrec] the recording track is armed, its bar / pattern has not come yet: WAITING */
     int recording;                /* a take runs: SCENE / PATTERN / song icon greyed (stock) */
     /* the waveform view (LS_L_700_1) */
     int wave;                     /* 1: the waveform view of the selected track */

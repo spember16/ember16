@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+/* Copyright (C) 2026 the EMBER16 authors */
 /* TRACK MENU > BROWSE: stock's sample browser (layout LS_L_401: header L_113 with the track frame, left buttons
  * FILTER TYPE / PREVIEW / SETTING / ASSIGNED SAMPLE / UNLOAD, the FOLDER list as a tree with alternating light /
  * dark rows, folder / file icons and tree lines as in LS_L_400). Shared C walker. */

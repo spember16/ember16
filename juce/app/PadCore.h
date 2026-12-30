@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // [pads] Plain C++ (no JUCE) logic of the pad modes and the 1.63 sequencer extras, shared by the app (UI + audio
 // thread) and the Mac tests (tools/pads_test.cpp). Every rule cites where it comes from.
 //
@@ -79,6 +81,14 @@ inline int scaleIndex (const char* id)
     if (! std::strcmp (id, "MajorBlues")) return 14;
     return 0;                                                   // unknown identifier: chromatic
 }
+inline const char* scaleShown (int i)
+{
+    static const char* n[22] = { "Chromatic", "Ionian", "Dorian", "Phrygian", "Lydian", "Mixolydian", "Aeolian",
+        "Locrian", "Major Pentatonic", "Minor Pentatonic", "Whole Tone", "Diminish", "Combination Diminish", "Altered",
+        "Major Blues", "Minor Blues", "Raga Bhairav", "Raga Gamanasrama", "Raga Todi", "Hawaiian", "Ryukyu",
+        "Japanese Miyakobushi" };
+    return n[i >= 0 && i < 22 ? i : 0];
+}
 // semitones from the track's own pitch for pad k (0..15)
 inline int scaleSemitone (int scale, int pad, int windowOffset, int keyShift)
 {
@@ -99,11 +109,22 @@ inline bool scaleInRange (int stretch, int semis, int trackCents)
 
 // ScaleSettingMidi rootNote (map index 60); pad k = map[k + scalePosition], scalePosition 36..72 (else 60) counts scale
 // steps, so 60 = pad 1 plays the root.
-inline int midiScaleNote (int scale, int pad, int scalePosition, int rootNote)
+inline int midiScaleRaw (int scale, int pad, int scalePosition, int rootNote)
 {
     const int pos = scalePosition < 36 || scalePosition > 72 ? 60 : scalePosition;
-    const int n = rootNote + scaleSemitone (scale, pad + pos - 60, 0, 0);
+    return rootNote + scaleSemitone (scale, pad + pos - 60, 0, 0);
+}
+inline int midiScaleNote (int scale, int pad, int scalePosition, int rootNote)
+{
+    const int n = midiScaleRaw (scale, pad, scalePosition, rootNote);
     return n < 0 ? 0 : n > 127 ? 127 : n;
+}
+// [padoct] with the pads' OCTAVE (PadOctave.h): outside 0..127 = -1, silent (never another note). Octave 0 = stock's note
+inline int midiPadNote (int scale, int pad, int scalePosition, int rootNote, int octave)
+{
+    if (octave == 0) return midiScaleNote (scale, pad, scalePosition, rootNote);
+    const int n = midiScaleRaw (scale, pad, scalePosition, rootNote) + 12 * octave;
+    return n < 0 || n > 127 ? -1 : n;
 }
 
 // ---- pad lamps (stock, measured in the emulator: docs/PADS_AUDIT.md A2) ------------------------------------------

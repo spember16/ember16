@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+/* Copyright (C) 2026 the EMBER16 authors */
 /* PROJECT pages (header project icon): the PROJECT menu, OPEN / DELETE lists, stock's popups (confirm, message,
  * progress) and the name entry with stock's on-screen keyboard. Shared C walker, like home.c / utility.c.
  * Skin: lists drawn like stock's (list title p0401 18,108 764x28, rows 28 px from y 143, p0411_genlist 1nrm/2slc full
@@ -62,6 +64,7 @@ int popup_button_enabled(const popup_t *p, int i);
 void header_walk(home_model_t *h, const char *crumb, emit_fn emit, void *ectx);
 void header_walk_icon_page(home_model_t *h, const char *crumb_text, emit_fn emit, void *ectx);   /* [modmatrix] HOME > XY */
 void header_walk_icon_page2(home_model_t *h, const char *crumb1, const char *crumb2, emit_fn emit, void *ectx);   /* HOME > XY > MOD */
+void header_walk_mixer_page2(home_model_t *h, const char *crumb1, const char *crumb2, emit_fn emit, void *ectx);   /* [masterpage] HOME > MIXER > MASTER */
 void header_walk2(home_model_t *h, const char *crumb, const char *crumb2, emit_fn emit, void *ectx);   /* [tidy3] HOME > crumb > crumb2 */
 /* status bar title "HOME > crumb1 [> crumb2]" (crumbs = title picture bases, the last one lit) */
 void title_walk(const char *crumb1, const char *crumb2, emit_fn emit, void *ectx);

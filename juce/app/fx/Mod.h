@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // [fxframe] Modulation input for the insert FX (for the modulation agent: LFO DEST / DEST 2, ENV DEST, aftertouch,
 // touch strip). Plain C++, audio thread only. The FX host (fx/FxHost.h, owned by the Engine) implements it.
 //
@@ -22,7 +24,9 @@
 //     off 80..82  AUTO PAN:  RATE, DEPTH, SHAPE
 //     off 86..90  AUTO WAH:  SENS, FREQUENCY, RANGE, RESONANCE, MIX RATIO (k 5)
 //     off 92..94  LIMITER:   GAIN, CEILING, RELEASE
+//     off 97..99  LO-FI texture (ours, [lofidust]): DUST, NOISE, TONE (k 8..10); stock's LO-FI block 26..31 is full
 //     [fxapps] 400..999: one-file effects (fx/FxDef.h): dest = 400 + 36 * (uid - 1) + 12 * slot + k
+//     [airwindows] 3000..4151: loaded effects, the same formula from 3000 with their own uid 1..32
 // Stock rule kept: a destination only acts while its effect is the one committed in that slot (setByDest drops it
 // otherwise).
 #pragma once
@@ -35,13 +39,15 @@ namespace fx
 struct TypeInfo;
 constexpr int kSlots = 3;                 // FX1, FX2 (stock), FX3 (ours)
 constexpr int kTracks = 16;
-constexpr int kModSources = 24;           // per track ([integrate] 8 -> 16: the touch strip's 8 USER rows, one each; [modmatrix] -> 24: 8 matrix rows)
+constexpr int kModSources = 29;           // per track ([integrate] 8 -> 16: the touch strip's 8 USER rows, one each; [modmatrix] -> 24: 8 matrix rows; [at8] -> 28: 8 aftertouch slots; [eucsq] 28 = the squeeze)
 constexpr int32_t kNoValue = INT32_MIN;
 
 // Suggested source ids (any 0..kModSources-1 may be used; one owner per id).
 enum ModSource { ModLfo1 = 0, ModLfo2 = 1, ModEnv = 2, ModAftertouch = 3, ModStrip = 4, ModSpare5 = 5, ModSpare6 = 6, ModSpare7 = 7,
                  ModStripRow0 = 8,
-                 ModMatrix0 = 16 };    // [modmatrix] 16..23 = MOD MATRIX rows 1..8 (prototype)      // [integrate] 8..15 = touch strip USER rows 1..8 (one slide moves all = a macro)
+                 ModMatrix0 = 16,      // [modmatrix] 16..23 = MOD MATRIX rows 1..8 (prototype)
+                 ModAt5 = 24,          //  [at8] 24..27 = aftertouch FX slots 5..8 (1..4 = 3, 5, 6, 7); [integrate] 8..15 = touch strip USER rows 1..8 (one slide moves all = a macro)
+                 ModSqueeze = 28 };    // [eucsq] the euclidean squeeze (one parameter per track)
 
 // A destination id split up (see the table above).
 struct DestRef { int slot = -1; const char* treeName = nullptr; int k = -1; };
@@ -49,17 +55,19 @@ struct DestRef { int slot = -1; const char* treeName = nullptr; int k = -1; };
 // dest -> slot / effect / parameter index. Returns false for non-FX ids (0, 10..32, MIDI ids, unknown offsets).
 inline bool decodeDest (int dest, DestRef& r)
 {
-    // slots 3/4 ignored, DUCKER slot 4 unused = 1.63's "54 hidden"). UNVERIFIED for the stock effects.
+    // [lfodest]): in order, but 2BAND EQ = 2 0 1 5 3 4 (Q before FREQUENCY; EMBER16 before 2.0 counted it in order too: Motion.h) and
+    // CHORUS / FILTER without slot 4, DELAY without 3 / 4. DUCKER slot 4 unused = 1.63's "54 hidden".
     static const struct { int first; const char* tree; signed char slots[6]; } kOff[] = {
         { 0, "Chorus", { 0, 1, 2, 3, 5, -1 } }, { 5, "Flanger", { 0, 1, 2, 3, 4, 5 } },
-        { 11, "FxType_2BandEQ", { 0, 1, 2, 3, 4, 5 } }, { 17, "FxType_MultiModeFilter", { 0, 1, 2, 3, 5, -1 } },
+        { 11, "FxType_2BandEQ", { 2, 0, 1, 5, 3, 4 } }, { 17, "FxType_MultiModeFilter", { 0, 1, 2, 3, 5, -1 } },
         { 22, "FxType_InsertDelay", { 0, 1, 2, 5, -1, -1 } }, { 26, "FxType_LoFi", { 0, 1, 2, 3, 4, 5 } },
         { 32, "FxType_Compressor", { 0, 1, 2, 3, 4, 5 } }, { 38, "FxType_Distortion", { 0, 1, 2, 3, 4, 5 } },
         { 44, "FxType_Phaser", { 0, 1, 2, 3, 4, 5 } }, { 50, "FxType_Ducker", { 0, 1, 2, 3, 4, 5 } },
         { 56, "Reverb", { 0, 1, 2, 3, 4, 5 } }, { 62, "TapeEcho", { 0, 1, 2, 3, 4, 5 } },
         { 68, "RingMod", { 0, 1, 2, 5, -1, -1 } }, { 74, "Tremolo", { 0, 1, 2, 3, -1, -1 } },
         { 80, "AutoPan", { 0, 1, 2, -1, -1, -1 } }, { 86, "AutoWah", { 0, 1, 2, 3, 5, -1 } },
-        { 92, "Sp16Limiter", { 0, 1, 2, -1, -1, -1 } } };
+        { 92, "Sp16Limiter", { 0, 1, 2, -1, -1, -1 } },
+        { 97, "FxType_LoFi", { 8, 9, 10, -1, -1, -1 } } };     // [lofidust] the last three offsets of the hundred
     {   // [fxapps] one-file effects
         const Def* d = nullptr; int slot = 0, k = 0;
         if (extDecode (dest, d, slot, k)) { r.slot = slot; r.treeName = d->treeName(); r.k = k; return true; }

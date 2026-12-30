@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // [song] The ARRANGER's data: stock's ArrangementData0 node (ProjectData child) = "length" (sections in use) +
 // "Sections" = zlib (level 6, header 78 9c, as stock) of 999 records x 8 bytes:
 //   byte 0 scene 0..15, byte 1 pattern 0..15, byte 2 repeat count, byte 3 0 (always 0 in every stock save we have),

@@ -1,0 +1,23 @@
+# EMBER16 layout 158: part x y w h opacity, drawing order (first = bottom); '*' = text part
+ds_1_c002 0 0 800 480 100
+ft_1_p0352_popupbasetitle 109 104 582 272 100
+ft_1_p0356_framebase 205 176 390 98 100
+f_1_p0359_guidebase1 554 177 40 96 100
+f_1_p0357_guidev 568 187 26 76 100
+bt_4_p0001_genbtn 542 310 130 50 100
+bt_3_p0001_genbtn 406 310 130 50 100
+bt_2_p0001_genbtn 264 310 130 50 100
+bt_1_p0001_genbtn 128 310 130 50 100
+f_1_p0385_bpmnums0 439 221 16 22 100
+f_1_p0395_bpmdot 435 236 4 7 100
+f_3_p0375_bpmnum0 411 207 24 36 100
+f_2_p0375_bpmnum0 386 207 24 36 100
+f_1_p0375_bpmnum0 361 207 24 36 100
+f_3_p0370_bpmnumbar 411 207 24 36 100
+f_2_p0370_bpmnumbar 386 207 24 36 100
+f_1_p0370_bpmnumbar 361 207 24 36 100
+*bc_4_text_002 545 326 124 24 100
+*bc_3_text_002 409 326 124 24 100
+*bc_2_text_002 267 326 124 24 100
+*bc_1_text_002 131 326 124 24 100
+*c_1_text_011 151 113 498 24 100

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // [fxstock] Shared DSP pieces for the stock insert effects (fx/stock/*.h). Plain C++, no JUCE, no allocation after
 //
 // Parameter domain (the fx::Unit contract): every value is the integer stock's UI steps through. Stock stores each
@@ -5,11 +7,13 @@
 // (v - min) / (max - min) for the ParamInfo range we give, so loading = min + round(norm * (max - min)). Inside a
 // address the mapping was read from).
 #pragma once
+#include "../../Simd.h"                                   // [optaudio]
 #include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <algorithm>
 #include "../FxUnit.h"
+#include "../EchoTimes.h"               // [echotimes]
 
 namespace fx::stock
 {
@@ -18,6 +22,9 @@ constexpr float kTwoPi = 6.28318530717959f;
 constexpr int kCtl = 32;          // control-rate sub-block: coefficients/LFO/gain ramps are updated every 32 frames
 
 inline float clampf (float v, float lo, float hi) { return v < lo ? lo : (v > hi ? hi : v); }
+// [optaudio] std::floor for |x| < 2^31 without the library call (the A9 has no rounding instruction; it was up to 6 calls a
+// sample in the modulated delays)
+inline float floorOf (float x) { const float f = (float) (int) x; return f > x ? f - 1.0f : f; }
 inline float dbToGain (float db) { return std::pow (10.0f, db * 0.05f); }
 // denormal guard: an inaudible constant added inside recursive paths (cheaper than FTZ checks per sample)
 constexpr float kAntiDenormal = 1.0e-18f;
@@ -48,6 +55,7 @@ inline float absMax (float a, float b) { return std::max (std::fabs (a), std::fa
 // norm 0..1 of an integer against its ParamInfo range (what stock stores)
 inline float normOf (const ParamInfo& p, int v)
 {
+    v = echoStored (p, v);                                               // [echotimes] an added TIME: stock's nearest entry
     const int span = p.maxValue - p.minValue;
     return span <= 0 ? 0.0f : clampf ((float) (v - p.minValue) / (float) span, 0.0f, 1.0f);
 }
@@ -60,7 +68,7 @@ inline float freqOf (float norm) { return 20.0f * std::pow (1000.0f, norm); }
 // fast sine for LFOs: x in cycles (any value), 5th order odd polynomial on the folded phase, error < 0.0002
 inline float sinCycle (float x)
 {
-    x -= std::floor (x);                 // 0..1
+    x -= floorOf (x);                 // 0..1
     float t = x < 0.5f ? x : x - 1.0f;   // -0.5..0.5
     // fold to -0.25..0.25 (quarter wave)
     if (t > 0.25f) t = 0.5f - t; else if (t < -0.25f) t = -0.5f - t;
@@ -68,10 +76,29 @@ inline float sinCycle (float x)
     return y * (1.0f - y2 * (1.0f / 6.0f - y2 * (1.0f / 120.0f - y2 * (1.0f / 5040.0f - y2 * (1.0f / 362880.0f)))));
 }
 
-// tempo-synced cycle lengths in BEATS (quarter notes). Stock keeps these as packed {num,den} uint16 pairs in tables
-// those tables from a running stock app. The index is stock's: round(norm * (n - 1)).
+#if SP16_SIMD
+// [optdsp] sinCycle of four phases >= 0
+static inline float32x4_t sinCycle4 (float32x4_t x)
+{
+    x = vsubq_f32 (x, vcvtq_f32_s32 (vcvtq_s32_f32 (x)));                                              // (>= 0: the integer part is the floor)
+    const float32x4_t half = vdupq_n_f32 (0.5f), one = vdupq_n_f32 (1.0f);
+    const uint32x4_t low = vcltq_s32 (vreinterpretq_s32_f32 (x), vreinterpretq_s32_f32 (half));        // compares as integers: gcc makes float ones scalar code
+    const float32x4_t t = vbslq_f32 (low, x, vsubq_f32 (x, one));
+    const uint32x4_t b = vreinterpretq_u32_f32 (t), sign = vandq_u32 (b, vdupq_n_u32 (0x80000000u)), far = vcgtq_u32 (vbicq_u32 (b, vdupq_n_u32 (0x80000000u)), vreinterpretq_u32_f32 (vdupq_n_f32 (0.25f)));
+    const float32x4_t f = vsubq_f32 (vreinterpretq_f32_u32 (vorrq_u32 (sign, vreinterpretq_u32_f32 (half))), t);
+    const float32x4_t y = vmulq_n_f32 (vbslq_f32 (far, f, t), kTwoPi), y2 = vmulq_f32 (y, y);
+    float32x4_t p = vsubq_f32 (vdupq_n_f32 (1.0f / 5040.0f), vmulq_n_f32 (y2, 1.0f / 362880.0f));
+    p = vsubq_f32 (vdupq_n_f32 (1.0f / 120.0f), vmulq_f32 (y2, p)); p = vsubq_f32 (vdupq_n_f32 (1.0f / 6.0f), vmulq_f32 (y2, p));
+    return vmulq_f32 (y, vsubq_f32 (one, vmulq_f32 (y2, p)));
+}
+#endif
+
+// tempo-synced cycle lengths in BEATS (quarter notes). Stock keeps these as packed {num,den} uint16 pairs in tables its
 struct SyncTable { const float* beats; int n; };
 inline float syncBeats (const SyncTable& t, float norm) { return t.beats[std::clamp ((int) std::floor (norm * (t.n - 1) + 0.5f), 0, t.n - 1)]; }
+
+// [echotimes] DELAY / SEND DELAY TIME with SYNC on: beats of a value (stock's entry, or one of ours)
+inline float echoBeats (const ParamInfo& p, int v) { return (float) echoEntry (*p.times, echoIndex (p, v)).beats; }
 
 // ---- smoothed value: linear ramp over one control block -----------------------------------------------------------
 struct Ramp
@@ -82,7 +109,36 @@ struct Ramp
     void begin (int n) { step = (target - cur) / (float) n; }
     float next() { cur += step; return cur; }
     void end() { cur = target; }
+    // [optdsp] the next n values (one after the other: the sums round)
+    void run (float* o, int n)
+    {
+        int i = 0;
+        if (step == 0.0f)
+        {
+#if SP16_SIMD
+            const float32x4_t c = vdupq_n_f32 (cur + step); for (; i + 4 <= n; i += 4) vst1q_f32 (o + i, c);
+#endif
+        }
+        for (; i < n; ++i) { cur += step; o[i] = cur; }
+    }
 };
+
+#if SP16_SIMD
+// [optdsp] z += a * (x - z) + kAntiDenormal for both channels, x[i] -> z after it (in place)
+inline void onePoles (float* l, float* r, int m, float a, float& zl, float& zr)
+{
+    float32x2_t z = simd::pair (zl, zr); const float32x2_t A = vdup_n_f32 (a), K = vdup_n_f32 (kAntiDenormal);
+    simd::pairs (l, r, m, [&] (float32x2_t x) { z = vadd_f32 (z, vadd_f32 (vmul_f32 (A, vsub_f32 (x, z)), K)); return z; });
+    simd::unpair (z, zl, zr);
+}
+// io[i] = a[i] * io[i] + b[i] * y[i]
+inline void mixRun (float* io, const float* a, const float* b, const float* y, int m)
+{
+    int i = 0;
+    for (; i + 4 <= m; i += 4) vst1q_f32 (io + i, vaddq_f32 (vmulq_f32 (vld1q_f32 (a + i), vld1q_f32 (io + i)), vmulq_f32 (vld1q_f32 (b + i), vld1q_f32 (y + i))));
+    for (; i < m; ++i) io[i] = a[i] * io[i] + b[i] * y[i];
+}
+#endif
 
 // ---- biquad (RBJ cookbook, transposed direct form II) --------------------------------------------------------------
 struct Biquad
@@ -126,6 +182,20 @@ struct Biquad
     inline float tickR (float x) { const float y = b0 * x + zR1; zR1 = b1 * x - a1 * y + zR2; zR2 = b2 * x - a2 * y; return y; }
     void process (float* l, float* r, int n)
     {
+#if SP16_SIMD
+        // [optaudio] both channels in one register: the same products and sums
+        float32x2_t s1 = simd::pair (zL1 + kAntiDenormal, zR1 + kAntiDenormal), s2 = simd::pair (zL2, zR2);
+        const float32x2_t c0 = vdup_n_f32 (b0), c1 = vdup_n_f32 (b1), c2 = vdup_n_f32 (b2), d1 = vdup_n_f32 (a1), d2 = vdup_n_f32 (a2);   // (B0 is a termios macro)
+        simd::pairs (l, r, n, [&] (float32x2_t x)
+        {
+            const float32x2_t y = vadd_f32 (vmul_f32 (c0, x), s1);
+            s1 = vadd_f32 (vsub_f32 (vmul_f32 (c1, x), vmul_f32 (d1, y)), s2);
+            s2 = vsub_f32 (vmul_f32 (c2, x), vmul_f32 (d2, y));
+            return y;
+        });
+        simd::unpair (s1, zL1, zR1); simd::unpair (s2, zL2, zR2);
+        return;
+#endif
         float l1 = zL1 + kAntiDenormal, l2 = zL2, r1 = zR1 + kAntiDenormal, r2 = zR2;
         for (int i = 0; i < n; ++i)
         {
@@ -158,22 +228,73 @@ struct DelayLine
         bufL = new float[n]; bufR = new float[n]; mask = n - 1; clear();
     }
     void clear() { if (bufL) { std::memset (bufL, 0, sizeof (float) * (mask + 1)); std::memset (bufR, 0, sizeof (float) * (mask + 1)); } w = 0; }
+    // [stopkill] clear() in steps of 8192 frames (64 KB, both channels); true = done (then w = 0, as clear())
+    static constexpr int kClearStep = 8192;
+    bool clearStep (int step)
+    {
+        if (bufL == nullptr) { w = 0; return true; }
+        const int n = mask + 1, a = step * kClearStep, k = std::min (kClearStep, n - a);
+        if (k > 0) { std::memset (bufL + a, 0, sizeof (float) * (size_t) k); std::memset (bufR + a, 0, sizeof (float) * (size_t) k); }
+        if (a + kClearStep < n) return false;
+        w = 0; return true;
+    }
     inline void push (float l, float r) { bufL[w] = l; bufR[w] = r; w = (w + 1) & mask; }
     inline float readL (float d) const { return read (bufL, d); }
     inline float readR (float d) const { return read (bufR, d); }
     inline float read (const float* b, float d) const
     {
         const float pos = (float) w - d;
-        const float fl = std::floor (pos);
+        const float fl = floorOf (pos);
         const int i0 = (int) fl & mask, i1 = (i0 + 1) & mask;
         const float f = pos - fl;
         return b[i0] + f * (b[i1] - b[i0]);
     }
+    // [optdsp] read (b, d) for the write positions w .. w + m - 1 (no wrap of w inside: runFits), all from frames already
+    // written (d > m). While (float) w - d keeps its sign and rounds the same way the fraction is one number: a plain
+    // block; else (a few blocks a turn of the ring) sample by sample. The same bits as read()
+    bool runFits (int m) const { return w + m <= mask + 1; }
+    void readRun (const float* b, float d, int m, float* out) const
+    {
+        int i = 0;
+#if SP16_SIMD
+        const float p0 = (float) w - d, p1 = (float) (w + m - 1) - d, l0 = floorOf (p0), l1 = floorOf (p1), f = p0 - l0;
+        const int k = (int) l0 & mask;
+        if (f == p1 - l1 && (p0 < 0.0f) == (p1 < 0.0f) && (int) l1 - (int) l0 == m - 1 && k + m <= mask)
+        {
+            const float* q = b + k; const float32x4_t vf = vdupq_n_f32 (f);
+            for (; i + 8 <= m; i += 8)
+            {
+                __builtin_prefetch (q + i + 40);
+                const float32x4_t x = vld1q_f32 (q + i), y = vld1q_f32 (q + i + 4), x1 = vld1q_f32 (q + i + 1), y1 = vld1q_f32 (q + i + 5);
+                vst1q_f32 (out + i, simd::mla (x, vsubq_f32 (x1, x), vf)); vst1q_f32 (out + i + 4, simd::mla (y, vsubq_f32 (y1, y), vf));
+            }
+            for (; i < m; ++i) out[i] = q[i] + f * (q[i + 1] - q[i]);
+            return;
+        }
+#endif
+        for (; i < m; ++i)
+        {
+            const float pos = (float) (w + i) - d, fl = floorOf (pos); const int i0 = (int) fl & mask, i1 = (i0 + 1) & mask; const float f = pos - fl;
+            out[i] = b[i0] + f * (b[i1] - b[i0]);
+        }
+    }
+    // the same with the delay moving: d += step before each read; d ends as the loop leaves it
+    void readGlide (float d, float step, int m, float* l, float* r) const
+    {
+        if (step == 0.0f) { readRun (bufL, d + step, m, l); readRun (bufR, d + step, m, r); return; }
+        for (int i = 0; i < m; ++i)
+        {
+            d += step;
+            const float pos = (float) (w + i) - d, fl = floorOf (pos); const int i0 = (int) fl & mask, i1 = (i0 + 1) & mask; const float f = pos - fl;
+            l[i] = bufL[i0] + f * (bufL[i1] - bufL[i0]); r[i] = bufR[i0] + f * (bufR[i1] - bufR[i0]);
+        }
+    }
+    void moved (int m) { w = (w + m) & mask; }
     // Hermite (4 point) read: better than stock for modulated delays (less HF loss / zipper)
     inline float readHermite (const float* b, float d) const
     {
         const float pos = (float) w - d;
-        const float fl = std::floor (pos);
+        const float fl = floorOf (pos);
         const int i1 = (int) fl & mask, i0 = (i1 - 1) & mask, i2 = (i1 + 1) & mask, i3 = (i1 + 2) & mask;
         const float f = pos - fl, y0 = b[i0], y1 = b[i1], y2 = b[i2], y3 = b[i3];
         const float c1 = 0.5f * (y2 - y0), c2 = y0 - 2.5f * y1 + 2.0f * y2 - 0.5f * y3, c3 = 0.5f * (y3 - y0) + 1.5f * (y1 - y2);
@@ -193,7 +314,7 @@ public:
     {
         if (index < 0 || index >= info.numParams) return;
         const auto& p = info.params[index];
-        value = std::clamp (value, p.minValue, p.maxValue);
+        value = clampValue (p, value);                                   // [echotimes] an added TIME code passes
         if (raw[index] == value) return;
         raw[index] = value; norm[index] = normOf (p, value); dirty = true;
     }

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // The Debian armel libstdc++ is built for armv5te, where ints are not lock-free, so it lacks the futex helpers that
 // <future> uses when we compile for armv7-a (ints lock-free). These are our own two-function equivalents over the
 // Linux futex system call. Our own code.

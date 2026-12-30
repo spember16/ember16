@@ -1,4 +1,6 @@
-// [files] FILE MANAGEMENT core (UI-free; UTILITY > APPS > FILES and BROWSE's quick RENAME / DELETE use it).
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
+// [files] FILE MANAGEMENT core (UI-free; UTILITY > SYSTEM > APPS > FILES and BROWSE's quick RENAME / DELETE use it).
 // Every function takes the roots (the two "PIONEER DJ SAMPLER" folders) as a parameter, so the Mac test
 // (tools/files_test.cpp) runs on temp folders only; the app passes fops::unitRoots().
 // Rules (OPTIMIZATION_NOTES.md FILE MANAGEMENT / FOLDERS / STOCK RE-SAVE SAFETY):

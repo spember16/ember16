@@ -1,0 +1,4 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="800" height="76" viewBox="0 0 800 76">
+  <rect width="800" height="76" fill="{{surface.bar}}" fill-opacity="{{alpha}}"/>
+  <rect width="800" height="1" fill="{{line.dock}}"/>
+</svg>

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // [pitchpath] Stock 1.60's varispeed sample read (TIME STRETCH OFF and RESMPL; docs/SAMPLE_PATH.md section 2), written
 //   1. 2x upsampling with an 11-coefficient (22-tap + 0.5 centre) halfband FIR: the half-sample point between x[j] and
 //      x[j+1] is H(j) = sum_i c[i] (x[j-i] + x[j+1+i]); the whole-sample points are E(j) = 0.5 x[j]. Both are at 0.5
@@ -39,6 +41,20 @@ inline float halfPoint (const void* x, int j, int last)
             s += kHb[i] * (pcm::at<F> (x, a) + pcm::at<F> (x, b));
         }
     return s;
+}
+// [optaudio] halfPoint for n consecutive points: x[0] = the (clamped) file sample 10 before the first point's j
+inline void halfPoints (const float* x, int n, float* h)
+{
+    int k = 0;
+#if SP16_SIMD
+    for (; k + 4 <= n; k += 4)
+    {   // four points side by side, each summed outermost pair first as halfPoint does
+        float32x4_t s = vdupq_n_f32 (0.0f);
+        for (int i = 10; i >= 0; --i) s = vaddq_f32 (s, vmulq_n_f32 (vaddq_f32 (vld1q_f32 (x + k + 10 - i), vld1q_f32 (x + k + 11 + i)), kHb[i]));
+        vst1q_f32 (h + k, s);
+    }
+#endif
+    for (; k < n; ++k) { float s = 0.0f; for (int i = 10; i >= 0; --i) s += kHb[i] * (x[k + 10 - i] + x[k + 11 + i]); h[k] = s; }
 }
 // the textbook 4-point Lagrange through p0..p3 at t (p1 at t = 0, p2 at t = 1)
 inline float lagrange (float p0, float p1, float p2, float p3, float t)
@@ -136,6 +152,27 @@ struct State
             l = hp.run (l, s[2][0]); r = hp.run (r, s[2][1]);
         }
         else hpOn = false;
+    }
+    // [optaudio] filter() over a block of pairs
+    void filterBlock (float* l, float* r, int n)
+    {
+        int i = 0;
+#if SP16_SIMD
+        if (n > 0) { filter (l[0], r[0]); i = 1; }          // (the switch-on settles on the first)
+        float32x2_t s0 = vld1_f32 (s[0]), s1 = vld1_f32 (s[1]), s2 = vld1_f32 (s[2]);
+        const float32x2_t top = vdup_n_f32 (2.0f), bot = vdup_n_f32 (-2.0f);
+        const auto run = [&] (const OnePole& p, float32x2_t x, float32x2_t& z)
+        {
+            const float32x2_t w = vsub_f32 (x, vmul_n_f32 (z, p.a)), y = vadd_f32 (vmul_n_f32 (w, p.b0), vmul_n_f32 (z, p.b1));
+            z = vmax_f32 (bot, vmin_f32 (top, w));
+            return y;
+        };
+        const bool h2 = hpNext;
+        simd::pairs (l + i, r + i, n - i, [&] (float32x2_t x) { x = run (lp, run (lp, x, s0), s1); return h2 ? run (hp, x, s2) : x; });
+        if (n > 1) { vst1_f32 (s[0], s0); vst1_f32 (s[1], s1); vst1_f32 (s[2], s2); }
+        return;
+#endif
+        for (; i < n; ++i) filter (l[i], r[i]);
     }
     void endBlock() { if (! lpNext) lpOn = false; if (! hpNext) hpOn = false; fresh = false; }
 };

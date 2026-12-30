@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // [miditracks] TORAIZ AS-1 factory program names (banks F1..F5, programs P01..P99), as stock 1.60 shows them in the
 // PROGRAM CHANGE list ("F2 P01 LD JustifiedAncient") and after MIDI CH.n on the hub. Read from the stock table built in
 #pragma once

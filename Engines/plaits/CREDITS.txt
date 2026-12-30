@@ -1,0 +1,9 @@
+PLAITS (EMBER16 engine org.ember16.plaits)
+
+Plaits: a macro-oscillator by Emilie Gillet, Mutable Instruments (2018-2021), MIT licence.
+  https://mutable-instruments.net/modules/plaits/
+  https://github.com/pichenettes/eurorack/tree/master/plaits
+All 24 synthesis models, the decay envelope and the low-pass gate are Emilie Gillet's code, unchanged except one
+patch: stmlib::Random keeps its state per voice (upstream/PATCHES.md).
+
+Ported to the EMBER16 engine interface by the EMBER16 authors (2026).

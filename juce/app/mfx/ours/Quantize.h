@@ -1,10 +1,11 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // [midifx] QUANTIZER (user 2026-12-14): every note that is not in the SCALE moves onto it: to the NEAREST scale note
 // (a tie goes down), always UP or always DOWN. SCALE KEY = the MASTER KEY's major / natural minor (no key set: notes
 // pass unchanged); the others use ROOT (KEY = the MASTER KEY's root, else C..B). A note pushed outside 0..127 is
 // dropped. Its release follows it by id (as PITCH). uid 10.
 #pragma once
 #include "../Core.h"
-#include "../../fx/IconShapes.h"
 
 namespace mfx { namespace quantfx {
 enum { Scale, Root, Mode, kParams };
@@ -62,15 +63,6 @@ inline void process (void*, const int32_t* p, const Ctx& c, Rng&, const Ev* in, 
     }
 }
 inline bool shown (int k, const int32_t* all) { return k != Root || all[Scale] != 0; }
-inline int icon (float x, float y)
-{   // a note dropping onto a line (snapped); filled, inside stock's 42 x 37 icon box
-    using namespace fx::icon;
-    if (box (x, y, 9.0f, 38.0f, 48.0f, 41.0f)) return 2;
-    if (box (x, y, 9.0f, 26.0f, 48.0f, 28.0f)) return 2;
-    if (disc (x, y, 28.5f, 32.5f, 6.0f)) return 1;
-    if (tri (x, y, 28.5f, 22.0f, 23.0f, 14.0f, 34.0f, 14.0f)) return 1;
-    return 0;
-}
 inline const Def& def()
 {
     static const Def d = []
@@ -81,7 +73,7 @@ inline const Def& def()
         x.params[Scale] = { "SCALE", 0, kNumScales - 1, 0, kScales };
         x.params[Root] = { "ROOT", 0, 12, 0, kRoots };
         x.params[Mode] = { "MODE", 0, 2, 0, kModes };
-        x.process = process; x.icon = icon; x.shown = shown;
+        x.process = process; x.shown = shown;
         x.summary = [] (char* o, const int32_t* v) { std::snprintf (o, 16, "%s", kScales[v[Scale] < 0 || v[Scale] >= kNumScales ? 0 : v[Scale]]); };
         return x;
     }();

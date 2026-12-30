@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+/* Copyright (C) 2026 the EMBER16 authors */
 /* Display through the X server (the emulator's Xvfb and, like the stock app, the unit's X): one 800x480
  * override-redirect window; only the damaged box is sent. Touch arrives as pointer events. */
 #include <stdio.h>

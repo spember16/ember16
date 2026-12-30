@@ -1,0 +1,18 @@
+# EMBER16 layout 610: part x y w h opacity, drawing order (first = bottom); '*' = text part
+ref_1_L_120 0 391 800 89 100
+ref_1_L_113 18 36 764 50 100
+ref_1_L_100 0 0 800 26 100
+f_1_p5111_fxbase 0 108 800 274 100
+bt_2_p5105_fxglobalbtn 633 115 150 57 100
+bt_1_p5105_fxglobalbtn 373 115 102 57 100
+f_1_p5161_selectfx 654 126 106 32 100
+f_1_p5163_send 557 126 69 32 100
+f_1_p5162_master 482 126 69 32 100
+bt_1_p5104_fxradiobtnr 554 115 75 57 100
+bt_1_p5102_fxradiobtnl 479 115 75 57 100
+f_1_p5187_fxonoff 376 126 96 32 100
+ot_1_p0021_indicator 380 121 88 4 100
+ot_1_p0024_indicatorr 557 121 65 4 100
+ot_1_p0022_indicatorl 486 121 65 4 100
+f_1_p5119_fxicon1 25 112 57 57 100
+*l_1_text_061 95 131 255 24 100

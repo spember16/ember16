@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // a zip "<name>.tpkg" in PIONEER DJ SAMPLER/Projects (internal; SAVE TO USB: the stick's) holding
 //  - "<name>.prj": the project file (vltrgzip, stored), every sample url pointing into the package
 //    a number; a missing sample's url is emptied);

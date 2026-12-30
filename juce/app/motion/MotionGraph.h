@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // [mixermotion] the MOTION page's lane picture (user 2026-12-01: smooth like the playback). The lane is turned into the
 // player's own table (motion::build: a line between points up to 2 steps apart, a hold across longer gaps with the
 // jump spread over the slot before the next point, the loop end gliding back to the start), read linearly inside a
@@ -7,6 +9,7 @@
 #include <JuceHeader.h>
 #include "Motion.h"
 #include "MotionUi.h"
+#include "../fx/stock/StockFx.h"
 
 namespace motionui
 {
@@ -32,7 +35,10 @@ juce::Image laneImage (const motion::Lane* lane, int loopStart, int loopLen, boo
     ls[lane->track & 15] = loopStart; ll[lane->track & 15] = loopLen;
     std::unique_ptr<const motion::Snap> snap (motion::build (one, ls, ll, stepped));
     if (snap == nullptr || snap->n < 1) return im;
-    const auto& p = snap->lane[0];
+    auto& p = snap->lane[0];
+    if (fx::echoTimeDest (p.dest))                          // [echotimes] an added DELAY TIME: drawn at its place in the range
+        for (int i = p.lo; i < p.hi; ++i)
+            if (p.d[i] >= (float) fx::kEchoAdded) p.d[i] = (float) fx::echoPos (fx::stock::kInsertDelayType.params[0], (int32_t) std::lround (p.d[i]));
     const int L = p.hi - p.lo;
     float lo = 1e9f, hi = -1e9f;
     for (int i = p.lo; i < p.hi; ++i) { lo = std::min (lo, p.d[i]); hi = std::max (hi, p.d[i]); }

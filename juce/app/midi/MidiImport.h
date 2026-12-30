@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // [midiimport] MIDI FILE IMPORT, lean version (OPTIMIZATION_NOTES "MIDI FILE IMPORT (LEAN version)"): one .mid file ->
 // ONE track of the current pattern (+ the following patterns of the scene when it is longer), nothing else touched.
 // UI thread. Plain planning (no Sequencer / AppContext): tools/midiimport_test.cpp checks it.
@@ -42,7 +44,7 @@
 
 namespace midiimp
 {
-enum Kind { Midi = 0, As1, Sample };
+enum Kind { Midi = 0, As1, Sample, Plug };                  // Plug: PLUGIN / INSTRUMENT, their own note words (SeqCore PlugStep), chords too
 struct Target
 {
     int kind = Midi;
@@ -168,7 +170,7 @@ inline Plan plan (const juce::MidiFile& mf, const Target& tg, int maxPatterns)
             if (it != ns.end()) { ++p.merged; it->vel = std::max (it->vel, gs[k].h.vel); it->len = std::max (it->len, gs[k].h.len16); continue; }
             ns.push_back ({ gs[k].h.note, gs[k].h.vel, gs[k].h.len16 });
         }
-        const bool poly = tg.kind == Midi;
+        const bool poly = tg.kind == Midi || tg.kind == Plug;
         // loudest first; ties: MIDI the lower note, AS-1 / SAMPLE the higher
         std::stable_sort (ns.begin(), ns.end(), [poly] (const N& a, const N& b)
                           { return a.vel != b.vel ? a.vel > b.vel : poly ? a.note < b.note : a.note > b.note; });
@@ -208,6 +210,14 @@ inline void writeStep (const Step& s, const Target& tg, int track, int pos, int3
         seq::paramSet (w, 0, s.pitch);
         seq::paramSet (w, 4, juce::jlimit (1, 127, s.vel));
     }
+    else if (tg.kind == Plug)
+    {   // as Sequencer::plugWrite: the lowest note = a PITCH lock over the track's PITCH, the others and LENGTH in our words
+        seq::PlugStep ps; ps.note = true; ps.lenQ = juce::jlimit (0, 4095, s.lenQ);
+        for (int k = 1; k < s.n; ++k) ps.iv[k - 1] = (int8_t) juce::jlimit (-63, 63, s.notes[k] - s.notes[0]);
+        seq::paramSet (w, 0, seq::plugPitchOf (s.notes[0], tg.cents));
+        seq::plugWriteWords (w, ps);
+        seq::paramSet (w, 4, juce::jlimit (1, 127, s.vel));
+    }
     else
     {   // stock MIDI ids (Sequencer::setStepChord / setStepMidiParam): 0x80 NOTE, 0x81..0x83 NOTE2..4, 0x84 VELOCITY,
         // 0x86 LENGTH
@@ -225,8 +235,8 @@ inline bool targetOf (const juce::ValueTree& td, Target& t)
     const auto ty = ttype::of (td);
     if (ty == ttype::Thru) return false;
     t = {};
-    t.kind = ty == ttype::Midi ? Midi : ty == ttype::As1 ? As1 : Sample;
-    if (t.kind != Sample) return true;
+    t.kind = ty == ttype::Midi ? Midi : ty == ttype::As1 ? As1 : ty == ttype::Plugin || ty == ttype::Instrument ? Plug : Sample;
+    if (t.kind == Midi || t.kind == As1) return true;
     const auto ss = td.getChildWithName ("ScaleSetting"), pb = td.getChildWithName ("PlaybackData");
     t.scale = pads::scaleIndex (ss.getProperty ("scaleType", "Chromatic").toString().toRawUTF8());
     t.keyShift = (int) ss.getProperty ("keyShift", 0);
@@ -333,7 +343,7 @@ inline juce::Array<juce::File> listFiles (const juce::String& root)
     std::sort (out.begin(), out.end(), [] (const juce::File& a, const juce::File& b) { return a.getFileName().compareIgnoreCase (b.getFileName()) < 0; });
     return out;
 }
-// [tidy3] UTILITY > APPS > FILES offers IMPORT TO TRACK on a .mid / .midi file inside <root>/MIDI (any depth)
+// [tidy3] UTILITY > SYSTEM > APPS > FILES offers IMPORT TO TRACK on a .mid / .midi file inside <root>/MIDI (any depth)
 inline bool importable (const juce::File& f, const juce::File& root)
 {
     return f.existsAsFile() && f.hasFileExtension ("mid;midi") && f.isAChildOf (root.getChildFile ("MIDI"));

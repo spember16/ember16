@@ -1,0 +1,11 @@
+# EMBER16 layout 201_5: part x y w h opacity, drawing order (first = bottom); '*' = text part
+bt_1_p0001_genbtn 0 0 170 64 100
+ft_1_p1054_padindicatorr 118 9 44 17 100
+ft_1_p1053_padindicatorc 75 9 42 17 100
+ft_1_p1052_padindicatorl 30 9 44 17 100
+ft_1_p1051_padindicator 8 9 18 17 100
+f_1_p1211_padclrno1 119 10 42 15 100
+f_1_p1201_chokeno1 76 10 40 15 100
+f_1_p1192_velocityon 31 10 42 15 100
+f_1_p1011_padno1 9 10 16 15 100
+*bl_1_text_001 8 35 154 24 100

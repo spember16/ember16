@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // [midifx] STRUM (user 2026-12-14): notes that start together (a chord step, a harmonized note, a chord played within
 // 25 ms) are spread out TIME ms apart: UP (low to high), DOWN, ALTERNATE (up, then down on the next chord) or RANDOM.
 // RAMP changes the velocity from string to string (% per note, + = louder). Chords started in one block are sorted
@@ -5,7 +7,6 @@
 // release never ends a note before it starts. uid 11.
 #pragma once
 #include "../Core.h"
-#include "../../fx/IconShapes.h"
 
 namespace mfx { namespace strumfx {
 enum { Time, Direction, Ramp, kParams };
@@ -73,14 +74,6 @@ inline void format (char* o, int k, int v, const int32_t*)
     else if (k == Ramp) std::snprintf (o, 16, "%+d%%", v);
     else std::snprintf (o, 16, "%s", kDirs[v < 0 || v > 3 ? 0 : v]);
 }
-inline int icon (float x, float y)
-{   // four strings and a stroke across them; filled, inside stock's 42 x 37 icon box
-    using namespace fx::icon;
-    for (int k = 0; k < 4; ++k) if (box (x, y, 11.0f + k * 10.0f, 11.0f, 13.0f + k * 10.0f, 46.0f)) return 2;
-    if (segDist (x, y, 8.0f, 40.0f, 48.0f, 16.0f) < 2.6f) return 1;
-    if (tri (x, y, 50.0f, 14.5f, 41.0f, 14.0f, 45.5f, 22.0f)) return 1;
-    return 0;
-}
 inline const Def& def()
 {
     static const Def d = []
@@ -92,7 +85,7 @@ inline const Def& def()
         x.params[Direction] = { "DIRECTION", 0, 3, 0, kDirs };
         x.params[Ramp] = { "RAMP", -40, 40, 0, nullptr };
         x.stateBytes = (int) sizeof (State); x.init = init; x.stop = stop;
-        x.process = process; x.format = format; x.icon = icon;
+        x.process = process; x.format = format;
         x.summary = [] (char* o, const int32_t* v) { std::snprintf (o, 16, "%dms", (int) v[Time]); };
         return x;
     }();

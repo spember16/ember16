@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // [ondemand] SAMPLE LOADING = ON DEMAND (UTILITY row; ALL AT OPEN = every scene's samples decoded at open, the default
 // and the old behaviour, untouched). OPTIMIZATION_NOTES.md "Next after Wave 3" ON-DEMAND SAMPLE LOADING:
 // - open decodes only the scene the project was saved on (prj::load onDemand); the other scenes get their settings and
@@ -16,7 +18,7 @@
 // a non-live scene's samples are never in a voice's snapshot, and the live scene's are never evicted.
 //
 // MEMORY (sources; numbers for the 32 s limit, 44.1 kHz): the unit has MemTotal 1,016,612 kB (noturderek's live
-// filesystem snapshot of 2026-10-13 in the community research repo, thanks);
+// filesystem snapshot of 2026-10-13, thanks);
 // stock EP085_Main_R was 184 MB resident after ~20 min there. Pioneer: 256 slots share 256 MB of sample RAM. Ours
 // stores stereo float = 8 bytes per frame (+ 2 x that for an M.TMP sample's two bands): a 32 s sample is 11.3 MB
 // (33.9 MB with M.TMP); 256 MB = 760 s of stereo audio = 23.7 full-length samples; one scene at worst 16 x 11.3 = 181 MB.
@@ -37,6 +39,7 @@
 #pragma once
 #include "Project.h"
 #include "Log.h"
+#include "../../src/plat/plat_display.h"     // [plat] the GPU driver's pool
 #include <algorithm>
 #include <atomic>
 #include <climits>
@@ -143,7 +146,7 @@ inline juce::String memReport()
         if (name == "Xorg" || name == "X" || name == "Xfbdev") { xrss = kb (st, "VmRSS"); break; }
     }
     line << "; X VmRSS " << mb (xrss);
-    const auto gc = file ("/sys/module/galcore/parameters/contiguousSize").trim();
+    const auto gc = file (PLAT_GPU_POOL_PARAM).trim();
     line << "; GPU pool " << (gc.isEmpty() ? juce::String ("-") : juce::String ((double) gc.getLargeIntValue() / 1048576.0, 1) + " MB");
     line << "; CmaTotal " << mb (kb (mi, "CmaTotal")) << " CmaFree " << mb (kb (mi, "CmaFree"));
     return line;

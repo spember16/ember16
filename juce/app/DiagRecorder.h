@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // [diagrec] (user 2026-12-14: the kick over EMBERLINE "loses depth then returns"; "create a log recording over time")
 // Unit test builds only. Records exactly what EMBERLINE sends (the master at Engine::vbanPush: before the
 // analog filter loop in its MASTER route, after it in TRACK) to the USB stick, EMBER16/diag/<start time>/:

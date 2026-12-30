@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // [tidy3] MIDI CC full page: stock's own 3-line CC names (EP085_Main_R _INIT_282 = the general MIDI list,
 // "Timbre/" "Harmonic" "Intensity", "Reverb" " Send" "Level" (stock's own leading spaces kept), "Undefined" for an
 // unnamed CC. UNVERIFIED: general CC 0 / 1 and AS-1 CC 0 (their records use r3 <= 1, not decoded: 0 Bank/Select/MSB,

@@ -1,8 +1,11 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // [userrhythm] the rhythms you save on the GENERATE page: one text file in our data folder (a boot-menu session:
 // the stick's sp16app-data/), so they are there in every project and can be copied to another stick. One line per
 // rhythm, "NAME;STEPS;PATTERN" (seq::parseUserRhythm: x hit, X accent, g ghost, . rest), proposed for the shared
 // standard so other SP-16 apps can read it. A project keeps its own copy of the rhythm a track plays (sp16appRhythm).
 #pragma once
+#include "../../src/plat/plat_storage.h"        // [plat] the data / internal / stick paths
 #include <JuceHeader.h>
 #include <vector>
 #include "SeqCore.h"
@@ -11,7 +14,7 @@
 namespace rhythms
 {
 inline juce::File& fileOverride() { static juce::File f; return f; }              // tests
-inline juce::File file() { return fileOverride() != juce::File() ? fileOverride() : juce::File ("/root/data/sp16app_rhythms.txt"); }
+inline juce::File file() { return fileOverride() != juce::File() ? fileOverride() : juce::File (PLAT_DATA_DIR "/sp16app_rhythms.txt"); }
 constexpr int kMax = 64;
 inline std::vector<seq::UserRhythm> load()
 {

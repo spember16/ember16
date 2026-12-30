@@ -1,9 +1,11 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // [pads] Header CPU meter (1.63, CPU_METER_SPEC.md): audio-engine load = time the engine took for a block / the
 // block's duration, measured in Engine::render. "CPU nn%" + a 10-segment bar in the status bar left of MIDI IN
 // (label x 501, number right-aligned to x 557, bar x 560-599, y 12, h 10; MIDI IN starts at 606), on every page. Average over 50 ms with fast attack / ~200 ms
 // release; any single block >= 100 % turns the whole bar red for 1 s (overload latch). Colours: label grey
 // (90,105,115), white below 60 %, amber 60-79 %, red from 80 %. Drawn in code (1.63 used 113 palette PNGs; none
-// copied). UTILITY > DISPLAY > CPU METER (ENABLE / DISABLE) shows / hides it; kept in our settings XML.
+// copied). UTILITY > SCREEN > CPU METER (ENABLE / DISABLE) shows / hides it; kept in our settings XML.
 #pragma once
 #include "Engine.h"
 #include "JuceRenderer.h"

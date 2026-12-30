@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // [xyroute] which tracks the XY pad moves (user 2026-12-14: "can i solo a track for the xy only and choose between all
 // tracks or solo or a few tracks vs others"). A track still needs MOD rows with an XY source (or VIA) to react; this
 // only gates them:

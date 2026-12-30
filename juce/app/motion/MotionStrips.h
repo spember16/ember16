@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // [mixermotion] MOTION RECORD on the MIXER / OUTPUT SETTING strips (docs/STEP_LOCKS.md 8.9): per strip the lane marks of
 // VOLUME / PAN / SEND (mixer_model_t mtag: cyan "M", red dot while recording, grey OFF, dim taken over) and, while a lane
 // plays, the fader / dial at the lane's value in cyan (mfollow / lane). poll() runs at the page's meter cadence and

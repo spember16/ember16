@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+/* Copyright (C) 2026 the EMBER16 authors */
 /* TRACK MENU > SEQUENCE and the BPM/QUANTIZE popup, drawn from the stock skin.
  * TM SEQUENCE: the shared TRACK MENU frame (trackmenu_walk_frame, SEQUENCE focused) + dock L_120 with header
  * p0527_headsequence and names OFFSET p0672,
@@ -9,6 +11,8 @@
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
+#define PM_BASE 64                                           /* [optui] partmemo.h: the numbers of this file's questions */
+#include "partmemo.h"
 #include "sp16.h"
 #include "home.h"
 #include "tmseq.h"
@@ -101,9 +105,9 @@ static void sf_decide(void *vctx, const char *path, const part_t *p, choice_t *c
     int b;
     (void)path;
     if (p->kind == P_REF) { ch->show = 0; return; }             /* header + dock drawn by their walkers */
-    if (strstr(k, "seqarrow") || strstr(k, "p5051_half") || strstr(k, "p5052_param")) { ch->show = 0; return; }
+    if (PM_HAS(k, "seqarrow") || PM_HAS(k, "p5051_half") || PM_HAS(k, "p5052_param")) { ch->show = 0; return; }
     if (p->kind == P_DS && (p->color == 63 || p->color == 51)) { ch->show = 0; return; }   /* step lines: drawn below */
-    if (strstr(k, "padindicator")) {                            /* ft_n: step n of the bar, track colour / c067 */
+    if (PM_HAS(k, "padindicator")) {                            /* ft_n: step n of the bar, track colour / c067 */
         const int i = (p->index - 1) & 15;
         if (i == m->blink_hide) { ch->show = 0; return; }
         const uint32_t col = m->home->track[m->home->selected & 15].color | 0xff000000u;
@@ -111,7 +115,7 @@ static void sf_decide(void *vctx, const char *path, const part_t *p, choice_t *c
         if (m->out[i]) ch->tint = 0xff000000u | (ch->tint >> 2 & 0x3f3f3fu);   /* [polylong] outside the track's loop */
         return;
     }
-    if (strstr(k, "scalenum")) { ch->tint = 0xff5a6973u; return; }   /* c111 grey (capture 90,105,115) */
+    if (PM_HAS(k, "scalenum")) { ch->tint = 0xff5a6973u; return; }   /* c111 grey (capture 90,105,115) */
     b = sf_button(k);
     if (b >= 1 && b <= 3 && !m->no_mode) { ch->show = 0; return; }   /* [euclid] FULL / HALF / PARAM: drawn narrower below */
     if (b) {
@@ -210,7 +214,6 @@ int seqfull_hit(int x, int y)
 
 /* ================= BPM/QUANTIZE popup ================= */
 
-static int has(const char *k, const char *s) { return strstr(k, s) != NULL; }
 static int bq_wide(const bpmq_model_t *m) { return !m->key_show ? 0 : m->ext == 2 ? 2 : 1; }   /* [bpmkey] 1, [djkey] 2 = PRO DJ LINK */
 static int bq_wide_hit;                                       /* [bpmkey] the layout last drawn (bpmq_hit has no model) */
 
@@ -229,12 +232,12 @@ static void bq_decide(void *vctx, const char *path, const part_t *p, choice_t *c
     if (bq_wide(m) == 2) {                                     /* [djkey] PLAYERS | BPM 313+120 | SWING 441+120 | KEY 569 */
         if (!strcmp(k, "f_1_p0181_bpm")) ch->dx = -36;
         else if (!strcmp(k, "ds_3_c004") || !strcmp(k, "ds_4_c004")) { ch->show = 0; return; }   /* rules: bq_key */
-        else if (p->kind == P_F && has(k, "_p0375_bpmnum0") && p->index <= 6) ch->dx = p->index <= 3 ? -16 : -83;
-        else if (has(k, "f_1_p0395_bpmdot") || has(k, "f_1_p0385_bpmnums0")) ch->dx = -16;
-        else if (has(k, "p0369_swingpercent")) ch->dx = -83;
-        else if (has(k, "p0189_swing")) ch->dx = -106;
-        else if (has(k, "guidev") || has(k, "guidebase")) { ch->show = 0; return; }   /* no room: the white frame shows focus */
-        else if (has(k, "selectcursor") || has(k, "bt_1_p0356_framebase") || has(k, "bt_2_p0356_framebase")) {
+        else if (p->kind == P_F && PM_HAS(k, "_p0375_bpmnum0") && p->index <= 6) ch->dx = p->index <= 3 ? -16 : -83;
+        else if (PM_HAS(k, "f_1_p0395_bpmdot") || PM_HAS(k, "f_1_p0385_bpmnums0")) ch->dx = -16;
+        else if (PM_HAS(k, "p0369_swingpercent")) ch->dx = -83;
+        else if (PM_HAS(k, "p0189_swing")) ch->dx = -106;
+        else if (PM_HAS(k, "guidev") || PM_HAS(k, "guidebase")) { ch->show = 0; return; }   /* no room: the white frame shows focus */
+        else if (PM_HAS(k, "selectcursor") || PM_HAS(k, "bt_1_p0356_framebase") || PM_HAS(k, "bt_2_p0356_framebase")) {
             ch->dx = p->index == 1 ? 0 : -70; ch->dw = -72;
         }
     } else if (bq_wide(m)) {                                   /* [bpmkey] TAP 98+88 | BPM 194+160 | SWING 362+140 | KEY 510 */
@@ -242,45 +245,45 @@ static void bq_decide(void *vctx, const char *path, const part_t *p, choice_t *c
         else if (!strcmp(k, "f_2_p0212_tap")) ch->dx = -60;
         else if (!strcmp(k, "f_2_p0181_bpm")) ch->dx = -76;
         else if (!strcmp(k, "ds_13_c004") || !strcmp(k, "ds_14_c004")) { ch->show = 0; return; }   /* rules: bpmq_walk */
-        else if (p->kind == P_F && has(k, "_p0375_bpmnum0") && p->index <= 6) ch->dx = p->index <= 3 ? -139 : -172;
-        else if (has(k, "f_1_p0395_bpmdot") || has(k, "f_1_p0385_bpmnums0")) ch->dx = -139;
-        else if (has(k, "p0369_swingpercent")) ch->dx = -172;
-        else if (has(k, "p0189_swing")) ch->dx = -175;
-        else if (has(k, "guidev") || has(k, "guidebase")) ch->dx = p->index == 1 ? -151 : -200;
-        else if (has(k, "selectcursor") || has(k, "bt_1_p0356_framebase") || has(k, "bt_2_p0356_framebase")) {
+        else if (p->kind == P_F && PM_HAS(k, "_p0375_bpmnum0") && p->index <= 6) ch->dx = p->index <= 3 ? -139 : -172;
+        else if (PM_HAS(k, "f_1_p0395_bpmdot") || PM_HAS(k, "f_1_p0385_bpmnums0")) ch->dx = -139;
+        else if (PM_HAS(k, "p0369_swingpercent")) ch->dx = -172;
+        else if (PM_HAS(k, "p0189_swing")) ch->dx = -175;
+        else if (PM_HAS(k, "guidev") || PM_HAS(k, "guidebase")) ch->dx = p->index == 1 ? -151 : -200;
+        else if (PM_HAS(k, "selectcursor") || PM_HAS(k, "bt_1_p0356_framebase") || PM_HAS(k, "bt_2_p0356_framebase")) {
             ch->dx = p->index == 1 ? -119 : -149; ch->dw = p->index == 1 ? -32 : -52;
         }
     }
-    if (has(k, "mplayer") || has(k, "p0213_auto") || has(k, "p0026_indicatorumber") || has(k, "indicatorumberl")
-        || has(k, "indicatorumberr") || has(k, "4radiobtn") || has(k, "p0211_") || !strcmp(k, "bt_2_p0001_genbtn")
+    if (PM_HAS(k, "mplayer") || PM_HAS(k, "p0213_auto") || PM_HAS(k, "p0026_indicatorumber") || PM_HAS(k, "indicatorumberl")
+        || PM_HAS(k, "indicatorumberr") || PM_HAS(k, "4radiobtn") || PM_HAS(k, "p0211_") || !strcmp(k, "bt_2_p0001_genbtn")
         || !strcmp(k, "ds_9_c004") || !strcmp(k, "ds_10_c004")) {
         /*
          * picked master (AUTO: the followed one); AUTO enabled with any player, its indicator on in AUTO */
         const int any = m->pl_present[0] | m->pl_present[1] | m->pl_present[2] | m->pl_present[3];
-        const int n = has(k, "radiobtntl") || has(k, "mplayer1") || !strcmp(k, "ot_1_p0027_indicatorumberl") ? 1
-                    : has(k, "radiobtntr") || has(k, "mplayer2") || !strcmp(k, "ot_1_p0028_indicatorumberr") ? 2
-                    : has(k, "radiobtnbl") || has(k, "mplayer3") || !strcmp(k, "ot_2_p0027_indicatorumberl") ? 3
-                    : has(k, "radiobtnbr") || has(k, "mplayer4") || !strcmp(k, "ot_2_p0028_indicatorumberr") ? 4 : 0;
-        if (!pdjl || has(k, "ot_1_p0026")) { ch->show = 0; return; }
-        if (has(k, "indicatorumber")) { ch->state = (n ? m->pl_lit[n - 1] : m->auto_on) ? "on" : "off"; return; }
+        const int n = PM_HAS(k, "radiobtntl") || PM_HAS(k, "mplayer1") || !strcmp(k, "ot_1_p0027_indicatorumberl") ? 1
+                    : PM_HAS(k, "radiobtntr") || PM_HAS(k, "mplayer2") || !strcmp(k, "ot_1_p0028_indicatorumberr") ? 2
+                    : PM_HAS(k, "radiobtnbl") || PM_HAS(k, "mplayer3") || !strcmp(k, "ot_2_p0027_indicatorumberl") ? 3
+                    : PM_HAS(k, "radiobtnbr") || PM_HAS(k, "mplayer4") || !strcmp(k, "ot_2_p0028_indicatorumberr") ? 4 : 0;
+        if (!pdjl || PM_HAS(k, "ot_1_p0026")) { ch->show = 0; return; }
+        if (PM_HAS(k, "indicatorumber")) { ch->state = (n ? m->pl_lit[n - 1] : m->auto_on) ? "on" : "off"; return; }
         if (p->kind == P_BT) ch->state = "1nrm";
         if (n ? !m->pl_present[n - 1] : !any) ch->opacity = 40;
         return;
     }
     if (!strcmp(k, "f_1_p0212_tap") || !strcmp(k, "bt_3_p0001_genbtn")
-        || (has(k, "ot_2_p0022") && p->y < 300) || (has(k, "ot_3_p0022") && p->y < 300)
-        || (has(k, "ot_2_p0024") && p->y < 300) || (has(k, "ot_3_p0024") && p->y < 300)) { ch->show = 0; return; }
+        || (PM_HAS(k, "ot_2_p0022") && p->y < 300) || (PM_HAS(k, "ot_3_p0022") && p->y < 300)
+        || (PM_HAS(k, "ot_2_p0024") && p->y < 300) || (PM_HAS(k, "ot_3_p0024") && p->y < 300)) { ch->show = 0; return; }
     if (!strcmp(k, "f_1_p0181_bpm") || !strcmp(k, "ds_3_c004") || !strcmp(k, "ds_4_c004")) { if (!pdjl) ch->show = 0; return; }
     if (!strcmp(k, "f_2_p0181_bpm") || !strcmp(k, "ds_13_c004") || !strcmp(k, "ds_14_c004")) { if (pdjl) ch->show = 0; return; }
-    if (pdjl && (has(k, "f_2_p0212_tap") || !strcmp(k, "bt_5_p0001_genbtn") || has(k, "p0322_audioinputbpm") || has(k, "p0370_bpmnumbar")
-                 || has(k, "f_7_p0375") || has(k, "f_8_p0375") || has(k, "f_9_p0375") || has(k, "f_2_p0395_bpmdot")
-                 || has(k, "f_2_p0385_bpmnums") || has(k, "p0323_set") || !strcmp(k, "bt_4_p0001_genbtn") || !strcmp(k, "ft_3_p0356_framebase")
+    if (pdjl && (PM_HAS(k, "f_2_p0212_tap") || !strcmp(k, "bt_5_p0001_genbtn") || PM_HAS(k, "p0322_audioinputbpm") || PM_HAS(k, "p0370_bpmnumbar")
+                 || PM_HAS(k, "f_7_p0375") || PM_HAS(k, "f_8_p0375") || PM_HAS(k, "f_9_p0375") || PM_HAS(k, "f_2_p0395_bpmdot")
+                 || PM_HAS(k, "f_2_p0385_bpmnums") || PM_HAS(k, "p0323_set") || !strcmp(k, "bt_4_p0001_genbtn") || !strcmp(k, "ft_3_p0356_framebase")
                  || !strcmp(k, "ds_11_c004") || !strcmp(k, "ds_12_c004"))) { ch->show = 0; return; }
     /* DIN / USB MIDI (and ours: Ableton Link): TAP, the BPM value, NUDGE and AUDIO INPUT BPM dimmed */
-    if ((m->ext == 1 && (has(k, "f_2_p0212_tap") || has(k, "p0371_arrowl") || has(k, "p0372_arrowr")))
-        || (m->ext && ((p->kind == P_F && has(k, "_p0375_bpmnum0") && p->index <= 3) || has(k, "f_1_p0395_bpmdot") || has(k, "f_1_p0385_bpmnums")))) {
-        if (has(k, "f_1_p0385_bpmnums0")) ch->pic = bpmnums((int)(m->bpm * 10 + 0.5) % 10);
-        if (p->kind == P_F && has(k, "_p0375_bpmnum0")) {
+    if ((m->ext == 1 && (PM_HAS(k, "f_2_p0212_tap") || PM_HAS(k, "p0371_arrowl") || PM_HAS(k, "p0372_arrowr")))
+        || (m->ext && ((p->kind == P_F && PM_HAS(k, "_p0375_bpmnum0") && p->index <= 3) || PM_HAS(k, "f_1_p0395_bpmdot") || PM_HAS(k, "f_1_p0385_bpmnums")))) {
+        if (PM_HAS(k, "f_1_p0385_bpmnums0")) ch->pic = bpmnums((int)(m->bpm * 10 + 0.5) % 10);
+        if (p->kind == P_F && PM_HAS(k, "_p0375_bpmnum0")) {
             int i = p->index - 1, bpm10 = (int)(m->bpm * 10 + 0.5);
             if (i == 0 && bpm10 < 1000) { ch->show = 0; return; }
             ch->pic = bpmnum(i == 0 ? bpm10 / 1000 % 10 : i == 1 ? bpm10 / 100 % 10 : bpm10 / 10 % 10);
@@ -292,30 +295,30 @@ static void bq_decide(void *vctx, const char *path, const part_t *p, choice_t *c
      * with a value while INTERNAL; under an outside tempo source the box is dimmed and SET disabled */
     {
         const int ain10 = m->ain_bpm > 0 ? (int)(m->ain_bpm * 10 + 0.5) : -1;
-        if (has(k, "p0370_bpmnumbar")) { if (ain10 >= 0) ch->show = 0; else if (m->ain_dim) ch->opacity = 40; return; }
-        if (has(k, "f_7_p0375") || has(k, "f_8_p0375") || has(k, "f_9_p0375")) {
-            const int i = has(k, "f_7_") ? 0 : has(k, "f_8_") ? 1 : 2;
+        if (PM_HAS(k, "p0370_bpmnumbar")) { if (ain10 >= 0) ch->show = 0; else if (m->ain_dim) ch->opacity = 40; return; }
+        if (PM_HAS(k, "f_7_p0375") || PM_HAS(k, "f_8_p0375") || PM_HAS(k, "f_9_p0375")) {
+            const int i = PM_HAS(k, "f_7_") ? 0 : PM_HAS(k, "f_8_") ? 1 : 2;
             if (ain10 < 0 || (i == 0 && ain10 < 1000)) { ch->show = 0; return; }
             ch->pic = bpmnum(i == 0 ? ain10 / 1000 % 10 : i == 1 ? ain10 / 100 % 10 : ain10 / 10 % 10);
             if (m->ain_dim) ch->opacity = 40;
             return;
         }
-        if (has(k, "f_2_p0395_bpmdot")) { if (ain10 < 0) ch->show = 0; else if (m->ain_dim) ch->opacity = 40; return; }
-        if (has(k, "f_2_p0385_bpmnums")) { if (ain10 < 0) { ch->show = 0; return; } ch->pic = bpmnums(ain10 % 10); if (m->ain_dim) ch->opacity = 40; return; }
-        if (has(k, "p0322_audioinputbpm")) return;                             /* the label stays (cap2_pop_dinmidi) */
-        if (has(k, "p0323_set") || !strcmp(k, "bt_4_p0001_genbtn")) {
+        if (PM_HAS(k, "f_2_p0395_bpmdot")) { if (ain10 < 0) ch->show = 0; else if (m->ain_dim) ch->opacity = 40; return; }
+        if (PM_HAS(k, "f_2_p0385_bpmnums")) { if (ain10 < 0) { ch->show = 0; return; } ch->pic = bpmnums(ain10 % 10); if (m->ain_dim) ch->opacity = 40; return; }
+        if (PM_HAS(k, "p0322_audioinputbpm")) return;                             /* the label stays (cap2_pop_dinmidi) */
+        if (PM_HAS(k, "p0323_set") || !strcmp(k, "bt_4_p0001_genbtn")) {
             if (!strcmp(k, "bt_4_p0001_genbtn") && m->ain_set_lit) ch->state = "2slc";
             if (ain10 < 0 || m->ain_dim) ch->opacity = 40;                    /* SET (body + text) dim while unavailable (stock) */
             return;
         }
     }
-    if (has(k, "p0173_reset") && (!m->nudge_active || m->ext == 1)) { ch->opacity = 40; return; }   /* not available: grey */
+    if (PM_HAS(k, "p0173_reset") && (!m->nudge_active || m->ext == 1)) { ch->opacity = 40; return; }   /* not available: grey */
     if (p->kind == P_TEXT) {                                                   /* title */
         ch->text = "BPM/QUANTIZE"; ch->text_size = BPMQ_TITLE_SIZE; ch->text_xscale = 90; ch->text_base = BPMQ_TITLE_BASE;
         ch->text_align = 1; ch->text_color = TEXT_011;
         return;
     }
-    if (p->kind == P_F && has(k, "_p0375_bpmnum0")) {                          /* BPM 3 digits + SWING 3 digits */
+    if (p->kind == P_F && PM_HAS(k, "_p0375_bpmnum0")) {                          /* BPM 3 digits + SWING 3 digits */
         int i = p->index - 1, bpm10 = (int)(m->bpm * 10 + 0.5), d;
         if (i < 3) {
             d = i == 0 ? bpm10 / 1000 % 10 : i == 1 ? bpm10 / 100 % 10 : bpm10 / 10 % 10;
@@ -327,30 +330,30 @@ static void bq_decide(void *vctx, const char *path, const part_t *p, choice_t *c
         ch->pic = bpmnum(d);
         return;
     }
-    if (has(k, "f_1_p0385_bpmnums0")) { ch->pic = bpmnums((int)(m->bpm * 10 + 0.5) % 10); return; }
-    if (has(k, "selectcursor") || has(k, "guidev") || has(k, "guidebase")) {   /* white frame + guide on the focused box */
+    if (PM_HAS(k, "f_1_p0385_bpmnums0")) { ch->pic = bpmnums((int)(m->bpm * 10 + 0.5) % 10); return; }
+    if (PM_HAS(k, "selectcursor") || PM_HAS(k, "guidev") || PM_HAS(k, "guidebase")) {   /* white frame + guide on the focused box */
         if (m->focus != p->index - 1) ch->show = 0;                          /* [bpmkey] KEY focused: neither */
         return;
     }
-    if (p->kind == P_OT && (has(k, "p0022_indicatorl") || has(k, "p0023_indicatorc") || has(k, "p0024_indicatorr")) && p->y > 300) {
+    if (p->kind == P_OT && (PM_HAS(k, "p0022_indicatorl") || PM_HAS(k, "p0023_indicatorc") || PM_HAS(k, "p0024_indicatorr")) && p->y > 300) {
         /* QUANTIZE: indicator lit over the chosen value (OFF=l, 1/32..1/8T = c 1..4, 1/8 = r) */
-        int which = has(k, "p0022") ? 0 : has(k, "p0024") ? 5 : p->index;
+        int which = PM_HAS(k, "p0022") ? 0 : PM_HAS(k, "p0024") ? 5 : p->index;
         ch->state = which == m->quantize ? "on" : "off";
         return;
     }
-    if (p->kind == P_OT && has(k, "p0021_indicator")) { ch->state = m->metronome ? "on" : "off"; return; }   /* [system] metronome */
+    if (p->kind == P_OT && PM_HAS(k, "p0021_indicator")) { ch->state = m->metronome ? "on" : "off"; return; }   /* [system] metronome */
     if (p->kind == P_BT && p->y > 340) {                                       /* QUANTIZE buttons */
-        int which = has(k, "p0002") ? 0 : has(k, "p0004") ? 5 : p->index;
+        int which = PM_HAS(k, "p0002") ? 0 : PM_HAS(k, "p0004") ? 5 : p->index;
         ch->state = "1nrm";                                                    /* stock: only the indicator shows the choice */
         (void)which;
         return;
     }
     if (p->kind == P_BT && p->y > 250 && p->x >= 313 && p->x < 620) {         /* NUDGE < RESET > */
-        int which = has(k, "p0002") ? -1 : has(k, "p0004") ? 1 : 0;
+        int which = PM_HAS(k, "p0002") ? -1 : PM_HAS(k, "p0004") ? 1 : 0;
         ch->state = m->nudge && which == m->nudge ? "2slc" : "1nrm";
         return;                                                                /* (DIN / USB MIDI: arrows + RESET dim) */
     }
-    if (has(k, "bt_5_p0001_genbtn")) { ch->state = m->tap_lit ? "2slc" : "1nrm"; return; }   /* (DIN / USB MIDI: label dim) */
+    if (PM_HAS(k, "bt_5_p0001_genbtn")) { ch->state = m->tap_lit ? "2slc" : "1nrm"; return; }   /* (DIN / USB MIDI: label dim) */
 }
 
 static void bq_text(emit_fn emit, void *ectx, const char *s, int x, int y, int w, int h, int size, uint32_t argb)
@@ -532,17 +535,21 @@ static const image_t *gen_dot(float rad)                              /* a fille
 static const image_t *gen_glow_bg(void)                               /* the warm haze behind the rings */
 {
     static image_t im;
-    if (!im.px) {
-        const int n = 300;
+    static unsigned gen;                                /* [assetsday] DAY: a light warm haze (the dark one muddied the ground) */
+    if (!im.px || gen != skin_generation()) {
+        const int n = 300, had = im.px != NULL;
+        const uint32_t haze = skin_day() ? 0xffc89au : 0x2a1408u;
         int x, y;
+        gen = skin_generation();
         im.w = im.h = n;
-        im.px = calloc((size_t)n * (size_t)n, sizeof(uint32_t));
+        if (!had) im.px = calloc((size_t)n * (size_t)n, sizeof(uint32_t));
         if (!im.px) return NULL;
         for (y = 0; y < n; y++) for (x = 0; x < n; x++) {
             const float dx = (x + 0.5f - n * 0.5f) / (n * 0.5f), dy = (y + 0.5f - n * 0.5f) / (n * 0.5f);
             const float q = 1.0f - (dx * dx + dy * dy);
-            if (q > 0) im.px[y * n + x] = ((uint32_t)(q * q * 0.35f * 255.0f) << 24) | 0x2a1408u;
+            im.px[y * n + x] = q > 0 ? ((uint32_t)(q * q * 0.35f * 255.0f) << 24) | haze : 0;
         }
+        if (had) skin_image_dirty(&im);
     }
     return &im;
 }
@@ -592,6 +599,7 @@ void gen_walk_rings(gen_model_t *m, emit_fn emit, void *ectx)
         const float w = 360.0f / n, turn = rg->pos / n * 360.0f;     /* the ring turns: the current step under 12 o'clock */
         const gen_arc_t *hair = gen_arc(R, 15.5f, 1.0f, 0);
         char num[4];
+        int hot = 0;                                                 /* [assetsday] a lit hit under 12 o'clock: under the number */
         if (hair) for (k = 0; k < 24; k++) gen_xf(emit, ectx, &hair->im, GEN_CX + hair->x0, GEN_CY + hair->y0, k * 15.0f, G_RING, 100);
         for (k = 0; k < n; k++) {
             const unsigned char g = rg->cyc[k];
@@ -622,9 +630,15 @@ void gen_walk_rings(gen_model_t *m, emit_fn emit, void *ectx)
                     if (near) {
                         const gen_arc_t *gl = gen_arc(R, span, th + 3.0f, 3);   /* a soft, tight flare */
                         if (gl) gen_xf(emit, ectx, &gl->im, GEN_CX + gl->x0, GEN_CY + gl->y0, deg, G_EMBER, 45);
-                        col = G_CORE;
+                        col = G_CORE; hot = 1;
                     }
                     if (a) gen_xf(emit, ectx, &a->im, GEN_CX + a->x0, GEN_CY + a->y0, deg, col, me || near ? 100 : 75);
+                    if (me && m->sq_on) {                               /* [eucsq] the squeeze this hit gets: a bead inside, bigger = tighter */
+                        const image_t *b = gen_dot(1.0f + (m->sq[k] / 25) * 0.55f);
+                        float bx, by;
+                        gen_place(R - 10, deg, &bx, &by);
+                        if (b) gen_img(emit, ectx, b, (int)(bx - b->w * 0.5f + 0.5f), (int)(by - b->h * 0.5f + 0.5f), G_TXT, 100);
+                    }
                     if (rg->roll[k]) {                                  /* a roll: three fine radial ticks just outside */
                         const image_t *dt = gen_dot(0.8f);
                         int q, rr;
@@ -645,7 +659,13 @@ void gen_walk_rings(gen_model_t *m, emit_fn emit, void *ectx)
             }
         }
         snprintf(num, sizeof num, "%d", rg->track + 1);
-        if (!m->quiet) gen_text(emit, ectx, num, GEN_CX - 40, GEN_CY - R + 4, 31, 10, 2, me ? G_EMBER : G_DIM);
+        if (!m->quiet) {                                             /* [assetsday] it sits on the ring's glow (turned pictures) */
+            draw_op_t o;
+            memset(&o, 0, sizeof o);
+            o.kind = OP_TEXT; o.text = num; o.x = GEN_CX - 40; o.y = GEN_CY - R + 4; o.w = 31; o.h = 16; o.align = 2; o.size = 10; o.xscale = 92;
+            o.argb = me ? G_EMBER : G_DIM; o.on = hot ? (skin_day() ? skin_op_color(G_CORE, 0) : G_CORE) : 0;   /* [day2] grounds in the set's colours */
+            emit(ectx, &o);
+        }
     }
     for (k = 0; k < 17; k++) {                                       /* the strike line: ember, fading down */
         const int y = GEN_CY - 152 + k * 6;
@@ -661,7 +681,7 @@ void gen_walk_rings(gen_model_t *m, emit_fn emit, void *ectx)
 static const struct { int x, y, w, h, id; } GEN_B[] = {
     {GP_X, 110, 70, 36, 1}, {GP_X + 74, 110, 70, 36, 2}, {GP_X + 152, 110, 190, 36, 3},
     {GP_X, 341, 61, 44, 4}, {GP_X + 65, 341, 61, 44, 5}, {GP_X + 130, 341, 61, 44, 6},
-    {GP_X + 203, 341, 61, 44, 7}, {GP_X + 268, 341, 74, 44, 8}, {18, 36, 71, 50, 10}};
+    {GP_X + 203, 341, 61, 44, 7}, {GP_X + 268, 341, 74, 44, 8}, {GP_X + 246, 184, 96, 36, 9}, {GP_X + 258, 286, 82, 48, 11}, {18, 36, 71, 50, 10}};
 #define GEN_NB ((int)(sizeof GEN_B / sizeof GEN_B[0]))
 static void gen_button(emit_fn emit, void *ectx, int i, const char *l1, const char *l2, int lit, int pressed, int dim)
 {
@@ -722,6 +742,20 @@ void gen_walk(gen_model_t *m, emit_fn emit, void *ectx)
             } else if (g == 3) fill(emit, ectx, x - 1, 260, 2, 10, 0x73ff7a1au);
             else fill(emit, ectx, x, 264, 1, 6, G_ASH);
         }
+        if (m->sq_on) {                                            /* [eucsq] the arm: held from strong hit to strong hit */
+            int at = -1, yy = 0;
+            for (i = 0; i <= n; i++) {
+                const int hit = i < n && (rg->cyc[i] == 1 || rg->cyc[i] == 2) && !(m->combine == 2 && !m->own[i]);
+                const int x = i < n ? GP_X + (int)(i * st + st * 0.5f) : GP_X + 342;
+                if (!hit && i < n) continue;
+                if (at >= 0) fill(emit, ectx, at, yy, x - at, 2, G_TXT);
+                if (hit) {
+                    const int y1 = 268 - m->sq[i] * 28 / 100;
+                    if (at >= 0 && y1 != yy) fill(emit, ectx, x, y1 < yy ? y1 : yy, 2, (y1 < yy ? yy - y1 : y1 - yy) + 2, G_TXT);
+                    at = x; yy = y1;
+                }
+            }
+        }
         fill(emit, ectx, GP_X, 276, 342, 1, G_RING);
     }
     for (i = 0; i < 4; i++) {   /* the value boxes (header style) */
@@ -731,6 +765,12 @@ void gen_walk(gen_model_t *m, emit_fn emit, void *ectx)
         gen_text(emit, ectx, m->val_label[i], x, y + 14, 82, 11, 1, 0xffa7b0b6u);
         fill(emit, ectx, x + 5, y + 19, 72, 24, 0xff050607u);
         gen_text(emit, ectx, m->val[i], x + 5, y + 37, 72, 16, 1, 0xffffffffu);
+    }
+    gen_button(emit, ectx, 8, "SQUEEZE", NULL, m->sq_on, m->pressed == 9, 0);   /* [eucsq] */
+    if (m->sq_open) {                                              /* its settings are on the knobs: an ember frame */
+        const int x = GEN_B[8].x, y = GEN_B[8].y, w = GEN_B[8].w, h = GEN_B[8].h;
+        fill(emit, ectx, x, y, w, 1, G_EMBER); fill(emit, ectx, x, y + h - 1, w, 1, G_EMBER);
+        fill(emit, ectx, x, y, 1, h, G_EMBER); fill(emit, ectx, x + w - 1, y, 1, h, G_EMBER);
     }
     gen_button(emit, ectx, 3, "REPLACE", NULL, m->combine == 0, m->pressed == 4, 0);
     gen_button(emit, ectx, 4, "ADD", NULL, m->combine == 1, m->pressed == 5, 0);
@@ -743,7 +783,8 @@ int gen_hit(const gen_model_t *m, int x, int y)
     int i;
     for (i = 0; i < GEN_NB; i++)
         if (sp16_in(x, y, GEN_B[i].x, GEN_B[i].y, GEN_B[i].w, GEN_B[i].h)) {
-            if (GEN_B[i].id >= 3 && GEN_B[i].id <= 8 && GEN_B[i].id != 3 && m->sel < 0) return 0;
+            if (GEN_B[i].id >= 4 && GEN_B[i].id != 10 && m->sel < 0) return 0;
+            if (GEN_B[i].id == 11 && !m->sq_open) return 0;
             if (GEN_B[i].id == 3 && (m->sel < 0 || m->source != 1)) return 0;
             return GEN_B[i].id;
         }
@@ -759,10 +800,11 @@ int gen_boxes(const gen_model_t *m, int box[][5], int max)
 {
     int n = 0, i;
     for (i = GEN_NB - 1; i >= 0 && n < max; i = i == GEN_NB - 1 ? 0 : i + 1) {
-        if (GEN_B[i].id == 3 && (m->sel < 0 || m->source != 1)) { if (i == GEN_NB - 2) break; continue; }
+        if ((GEN_B[i].id == 3 && (m->sel < 0 || m->source != 1)) || (GEN_B[i].id == 11 && (m->sel < 0 || !m->sq_open))) { if (i == GEN_NB - 2) break; continue; }
         box[n][0] = GEN_B[i].x; box[n][1] = GEN_B[i].y; box[n][2] = GEN_B[i].w; box[n][3] = GEN_B[i].h; box[n][4] = GEN_B[i].id;
         n++;
         if (i == GEN_NB - 2) break;
     }
     return n;
 }
+PM_CHECK(PM_WORDS * 32);                                              /* [optui] */

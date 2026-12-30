@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // [songx] BANKS at the file boundary. In memory the project tree holds scenes 0..63 as SceneData0..63 and patterns
 // 0..63 of each scene as PatternData0..63 (so every "SceneData" + n lookup in the app works for any bank). On disk only
 // bank A keeps stock's names; banks B-D are stored under our own names, which stock 1.60 ignores:

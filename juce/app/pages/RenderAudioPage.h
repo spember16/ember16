@@ -1,14 +1,19 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // RENDERED TARGET = MIX (OUT1-2 MASTER, OUT3-4, OUT5-6, OUT7-8) and INDIVIDUAL TRACKS (1..16, toggles), RENDER MODE
 // PATTERN / ARRANGEMENT, REMAINDER CUT / WRAP / LEAVE, DESTINATION INTERNAL / EXTERNAL, RENDER (bottom right).
 // Ours renders in real time (RenderTap.h): PLAY from the start, the master and the chosen tracks recorded, the sequencer
 // stops exactly at the end (PATTERN: the current pattern once; ARRANGEMENT: until the arrangement ends), then the tail
 // (voices + FX ring on) until it is silent (-80 dB for 0.3 s, at most 10 s): CUT drops it, LEAVE keeps it, WRAP adds it
 // onto the start. Files as stock (emulator): PIONEER DJ SAMPLER/RenderedAudio/<project>/Pattern/S01P01_Out1_2_Master.wav
-// / S01P01_TrackNN.wav, 24-bit 44.1 kHz stereo (ARRANGEMENT folder / names UNVERIFIED). [tidy3] OUT3-4 / 5-6 / 7-8
+// / S01P01_TrackNN.wav, 24-bit 44.1 kHz stereo (ARRANGEMENT folder / names UNVERIFIED); [renderdir] ours puts each
+// render in its own take folder there (Pattern/2026-12-19_1432/..., Render_0007/ while the time is estimated). [tidy3] OUT3-4 / 5-6 / 7-8
 // selectable as stock: the tracks whose OUT ASSIGN is that pair (or one of its mono outputs) summed post volume / pan
 // (S01P01_Out3_4.wav ... UNVERIFIED names); our live engine still plays them on the master too. Breadcrumb
 // HOME > PROJECT > RENDER AUDIO; RENDERING popup with the percentage and CANCEL; CANCEL keeps the partial WAVs and
 // shows no message (stock S_r16 / S_r17).
+// [jamrec] REC JAM (ours, left of RENDER, the free place of LS_L_273): records the master to the USB drive until it is
+// tapped again, whatever page is open; it never touches the transport (JamRec.h). The shell shows the running time.
 #pragma once
 #include "../Page.h"
 #include "../Log.h"
@@ -28,6 +33,7 @@ public:
     using Page::Page;
     const char* title() const override { return "PROJECT > RENDER AUDIO"; }
     void enter() override { repaintAll(); }
+    bool saysSomething() const { return pop.kind != POP_NONE; }             // (tests)
     void leave() override { if (tap != nullptr) finishRender (true); }   // HOME etc. during a render = cancel
 
     void paint (JuceRenderer& r, juce::Graphics& g) override
@@ -38,6 +44,7 @@ public:
             o.kind = OP_FILL; o.w = SCREEN_W; o.h = SCREEN_H; o.argb = 0xff000000u; e (c, &o);
             header_walk2 (&app.model, "p0058_titleproject", "p0060_titleexportaudio", e, c);   // [tidy3] > RENDER AUDIO
             skin_walk ("273", 0, 0, &RenderAudioPage::decide, this, e, c);
+            jamButton (e, c);                                              // [jamrec]
             if (pop.kind != POP_NONE) popup_walk (&pop, e, c);
         });
     }
@@ -65,6 +72,7 @@ public:
             return true;
         }
         if (juce::Rectangle<int> (18, 36, 71, 50).contains (x, y)) { app.go (PageId::Project); return true; }   // back icon
+        if (jamRect().contains (x, y)) { tapJam(); return true; }            // [jamrec]
         char key[96];
         if (! skin_hit ("273", 0, 0, x, y, key, sizeof key)) return false;
         const juce::String k (key);
@@ -87,7 +95,7 @@ public:
         repaintAll();
         return true;
     }
-    TouchTarget touchTarget (int, int) override { return TouchTarget::button ({ 0, 0, SCREEN_W, SCREEN_H }); }
+    TouchTarget touchTarget (int x, int y) override { if (pop.kind == POP_NONE && jamRect().contains (x, y)) return TouchTarget::button (jamRect()); return TouchTarget::button ({ 0, 0, SCREEN_W, SCREEN_H }); }
 
     // every LS_L_273 button below the header in reading order (28: the MIX / TRACK / mode / RENDER buttons), push = a tap
     // (the popups keep the selector)
@@ -98,12 +106,14 @@ public:
         const int n = skin_buttons ("273", 0, 0, b, 40);
         l.add (18, 36, 71, 50, 0);
         for (int i = 0; i < n; ++i) if (b[i][1] >= 100) l.add (b[i][0], b[i][1], b[i][2], b[i][3], i + 1);   // header parts: ours above
+        l.add (jamRect().getX(), jamRect().getY(), jamRect().getWidth(), jamRect().getHeight(), n + 1);   // [jamrec]
         l.sortReading();
         return true;
     }
 
     void tick() override
     {
+        if (const int s = jamState(); s != jamShown) { jamShown = s; repaint (jamRect()); }   // [jamrec] once a second
         if (tap == nullptr) return;
         const auto f = tap->frames.load();
         float l = 0, r = 0;
@@ -178,10 +188,56 @@ private:
         juce::ignoreUnused (path);
     }
 
+    // ---------------------------------------------------------------- [jamrec] REC JAM
+    static juce::Rectangle<int> jamRect() { return { 504, 392, 131, 64 }; }
+    int jamShown = -2;
+    char jamText[16] {};
+    int jamState() const                                                    // -1 idle, -2 no drive, -3 closing, else seconds
+    {
+        if (app.jam != nullptr && app.jam->running()) return (int) (app.jam->length() / jam::kRate);
+        return app.jam != nullptr && app.jam->busy() ? -3 : usbThere() ? -1 : -2;
+    }
+    void jamButton (emit_fn e, void* c)
+    {
+        const auto b = jamRect();
+        const int st = jamState();
+        const bool on = st >= 0;
+        skin_sliced ("p0001_genbtn", "1nrm", b.getX(), b.getY(), b.getWidth(), b.getHeight(), e, c);
+        draw_op_t o {};
+        o.kind = OP_TEXT; o.x = b.getX(); o.w = b.getWidth(); o.align = 1; o.xscale = PJ_TEXT_XSCALE;
+        if (on)
+        {
+            draw_op_t f {};
+            f.kind = OP_FILL; f.x = b.getX() + 8; f.y = b.getY() + 5; f.w = b.getWidth() - 16; f.h = 4; f.argb = 0xffe0322bu; e (c, &f);
+            std::snprintf (jamText, sizeof jamText, "%s", jam::timeText (app.jam->length()).toRawUTF8());
+            o.text = "STOP JAM"; o.y = b.getY() + 31; o.h = 20; o.size = PJ_TEXT_SIZE; o.argb = 0xffced3deu; e (c, &o);
+            o.text = jamText; o.y = b.getY() + 52; o.argb = 0xffff5a50u; e (c, &o);
+        }
+        else
+        {
+            skin_sliced ("p0021_indicator", "off", b.getX() + 8, b.getY() + 5, b.getWidth() - 16, 4, e, c);
+            o.text = st == -3 ? "SAVING" : "REC JAM"; o.y = b.getY() + 31; o.h = 20; o.size = PJ_TEXT_SIZE; o.argb = st == -1 ? 0xffced3deu : 0xff4a5057u; e (c, &o);
+            o.text = "TO USB"; o.y = b.getY() + 50; o.size = 13; o.argb = st == -1 ? 0xff8a949cu : 0xff3a4047u; e (c, &o);
+        }
+    }
+    void tapJam()
+    {
+        if (app.jam == nullptr) return;
+        if (app.jam->running()) { app.jam->stop(); repaintAll(); return; }     // the shell says where the file is
+        if (app.jam->busy()) return;
+        if (! usbThere()) { popup ("REC JAM", "USB storage is not connected."); return; }
+        const auto name = fops::fatName (app.project == nullptr || app.project->file == juce::File() ? juce::String ("UNTITLED") : app.project->file.getFileNameWithoutExtension());
+        const auto dir = juce::File (prj::usbRoot()).getChildFile ("RenderedAudio").getChildFile (name).getChildFile ("Jam");
+        if (const auto err = app.jam->start (dir); err.isNotEmpty()) { popup ("REC JAM", err); return; }
+        logLine ("jam: recording to " + dir.getFullPathName());
+        repaintAll();
+    }
+
     // ---------------------------------------------------------------- render
     void startRender()
     {
         if (app.project == nullptr || app.seq == nullptr) { message ("No project is loaded."); return; }
+        if (app.jam != nullptr && app.jam->busy()) { message ("Stop the jam recording first."); return; }   // [jamrec] RENDER stops the song
         if (! master && tracks == 0 && outs == 0) { message ("Select what to render."); return; }
         if (dest == 1 && ! usbThere()) { message ("USB storage is not connected."); return; }
         if (app.engine.isPlaying()) app.setPlaying (false);
@@ -199,8 +255,16 @@ private:
         const auto root = juce::File (dest ? prj::usbRoot() : prj::internalRoot());
         // stock (emulator): RenderedAudio/<project>/Pattern/S01P01_Out1_2_Master.wav, S01P01_Track01.wav (same name
         // again = overwritten); ARRANGEMENT folder / names UNVERIFIED (stock greys it without an arrangement)
+        // [renderdir] ours keeps every render: one folder per take inside Pattern / Arrangement (file names as stock),
+        // "2026-12-19_1432" (+ _2, _3 in the same minute) with network time, "Render_0007" while the time is estimated.
+        // Not created here: toWav makes it, so a refused render leaves no empty folder and uses no take number.
         const auto base = fops::fatName (app.project->file == juce::File() ? juce::String ("UNTITLED") : app.project->file.getFileNameWithoutExtension());
-        const auto dir = root.getChildFile ("RenderedAudio").getChildFile (base).getChildFile (arr ? "Arrangement" : "Pattern");
+        const auto modeDir = root.getChildFile ("RenderedAudio").getChildFile (base).getChildFile (arr ? "Arrangement" : "Pattern");
+        std::vector<std::string> taken;
+        for (const auto& e : juce::RangedDirectoryIterator (modeDir, false, "*", juce::File::findFilesAndDirectories))
+            taken.push_back (e.getFile().getFileName().toStdString());
+        auto& clk = nettime::Clock::get();
+        const auto dir = modeDir.getChildFile (juce::String (timecore::renderFolder (clk.synced(), clk.localNow(), taken)));
         const auto stamp = arr ? juce::String ("Arrangement")
                                : "S" + juce::String (app.seq->currentScene() + 1).paddedLeft ('0', 2) + "P" + juce::String (app.seq->currentPattern() + 1).paddedLeft ('0', 2);
         uint32_t stems = master ? 1u : 0u;
@@ -225,6 +289,7 @@ private:
         for (int t = 0; t < 16; ++t)                                                              // [tidy3] OUT ASSIGN
             tap->route[t] = (uint8_t) trackmix::assign (app, t);                       // [testerfix] stock's TrackRoutingData
         tap->stopAt = length;
+        tap->startMono = nettime::monoNow();                                                      // [clock]
         phase = 0; cancel = false;
         app.engine.setRenderTap (tap.get());
         setPop (POP_PROGRESS, "RENDERING", "");                          // stock: percent, bar, CANCEL
@@ -263,6 +328,7 @@ private:
 
         repaintAll();
     }
+    void popup (const juce::String& t, const juce::String& l) { setPop (POP_MESSAGE, t, l); pop.buttons[0] = "OK"; logLine (t + ": " + l); }   // [jamrec]
     void message (const juce::String& l) { setPop (POP_MESSAGE, "RENDERING", l); pop.buttons[0] = "OK"; logLine ("RENDER AUDIO: " + l); }   // stock title
     void closePop() { pop.kind = POP_NONE; repaintAll(); }
 };

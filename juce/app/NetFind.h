@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // [vban] NETWORK AUDIO > SEND TO: find the computers that can receive the SP-16, so the user picks one by name (the
 // unit has no keyboard to type an address). It uses VBAN's own identification service (VBANProtocol_Specifications
 // rev 13, "SERVICE" sub-protocol 0x60, PING0): a ping request goes to the subnet broadcast on UDP 6980 every 2 s and
@@ -62,6 +64,7 @@ inline juce::String appLabel (const std::string& app, const std::string& device)
     const juce::String a (app.empty() ? device : app);
     if (a.containsIgnoreCase ("voicemeeter")) return "VOICEMEETER";
     if (a.containsIgnoreCase ("matrix")) return "VB-MATRIX";                   // VB-Audio Matrix (the user's setup)
+    if (a.containsIgnoreCase ("emberline phone")) return "PHONE";             // EMBERLINE for Android (ember16-bridge/android)
     if (a.containsIgnoreCase ("emberline") || a.containsIgnoreCase ("bridge")) return "BRIDGE";   // EMBERLINE Bridge (and older EMBER16 Bridge builds)
     if (a.containsIgnoreCase ("vban")) return "VBAN";
     return a.upToFirstOccurrenceOf (" ", false, false).toUpperCase().substring (0, 12);

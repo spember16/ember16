@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+/* Copyright (C) 2026 the EMBER16 authors */
 #ifndef HOME_H
 #define HOME_H
 #include "sp16.h"
@@ -5,7 +7,7 @@ typedef struct {
     uint32_t color;
     char name[48];                /* sample name shown in the tile ("" = none) */
     int type;                     /* 0 sample, 1 thru, 2 midi */
-    int plugin;                   /* [uipolish] A4: a PLUGIN track (type stays 0): "PLUGIN" badge, no sample badges */
+    int plugin;                   /* [uipolish] A4: a PLUGIN track (type stays 0): "PLUGIN" badge, no sample badges; [instruments] 2 = INSTRUMENT ("INST") */
     int ts;                       /* time stretch: 0 OFF, 1 RSMPL, 2 M.TMP, [grain] 3 GRAIN, [wave] 4 WAVE */
     int loop, gate;               /* trigger icon: loop arrow / gate */
     int muted;                    /* [pads] muted: the tile's header strip is drawn dimmed (stock, mute_track1_screen.png) */
@@ -64,6 +66,11 @@ uint32_t meter_theme_col(int theme, float t);                      /* t 0..1 bel
 void home_motion_badge(int x, int y, int w, int h, int size, int st, emit_fn emit, void *ectx);
 float meter_px(float mdb);                                     /* stock level (milli-dB) -> meter pixels 0..238 */
 void meter_step(float *bar, float *peak, float target_px, float dt);   /* the meter's movement, one frame */
+/* [optui] the lower n rows of an h-row colour ramp (a level bar) as one picture op, w (<= 8) wide, its foot at `bottom` (exclusive).
+ * col(row, h, theme): row 0 = the foot. `kind`: 0 the master meter, 1 the strip meters, 2 / 3 SAMPLING / LIVE SAMPLING (one picture per kind and theme, made once) */
+const image_t *ramp_picture(int kind, int theme, uint32_t (*col)(int row, int h, int theme), int w, int h);
+const image_t *home_meter_picture(int theme);          /* the master meter's, theme 0..2: for the GPU's start-up atlas */
+void ramp_bar(int kind, int theme, uint32_t (*col)(int row, int h, int theme), int x, int bottom, int w, int n, int h, emit_fn emit, void *ectx);
 #define METER_X0 759
 #define METER_X1 770
 #define METER_W 6

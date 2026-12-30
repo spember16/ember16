@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // [mixtile] One track's mixer values, shared by the MIXER page (MixerPage.h), OUTPUT SETTING (OutputPage.h) and the
 // TRACK MENU MIXER tile's dock (TmMixerPage.h): the same tree properties, value ranges, engine pushes (so the same
 // laws / ramps: Voice.h volumeGain + pan, the engine's send / mute ramps) and the same step locks. One source of truth

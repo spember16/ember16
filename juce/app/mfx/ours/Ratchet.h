@@ -1,10 +1,11 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // [midifx] RATCHET: a note becomes REPEATS (2..8) hits inside its own length (SPAN NOTE) or inside one step (SPAN STEP;
 // a held note always uses one step), velocity RAMP DOWN / FLAT / UP, PROBABILITY per note (a note that does not
 // ratchet plays as it is), GATE = each hit's share of its slot. A ratcheted held note's release is swallowed (its hits
 // have their own lengths). uid 6.
 #pragma once
 #include "../Core.h"
-#include "../../fx/IconShapes.h"
 
 namespace mfx { namespace ratchetfx {
 enum { Repeats, Span, Ramp, Prob, Gate, kParams };
@@ -55,14 +56,6 @@ inline void format (char* o, int k, int v, const int32_t*)
         default: std::snprintf (o, 16, "%d", v); break;
     }
 }
-inline int icon (float x, float y)
-{   // [uipolish] a step (dark) split into quick repeats (light); filled, inside stock's 42 x 37 icon box (x 7.5 .. 49.5, y 10 .. 47)
-    using namespace fx::icon;
-    if (rbox (x, y, 8.0f, 12.0f, 49.0f, 21.0f, 2.0f)) return 2;          // the step
-    for (int i = 0; i < 4; ++i)                                           // split into quick repeats
-        if (rbox (x, y, 8.0f + i * 10.5f, 28.0f, 17.0f + i * 10.5f, 45.0f, 2.0f)) return 1;
-    return 0;
-}
 inline const Def& def()
 {
     static const Def d = []
@@ -76,7 +69,7 @@ inline const Def& def()
         x.params[Prob] = { "PROBABILITY", 0, 100, 100, nullptr };
         x.params[Gate] = { "GATE", 10, 100, 50, nullptr };
         x.stateBytes = (int) sizeof (State);
-        x.init = init; x.process = process; x.stop = stop; x.format = format; x.icon = icon;
+        x.init = init; x.process = process; x.stop = stop; x.format = format;
         x.summary = [] (char* o, const int32_t* v) { std::snprintf (o, 16, "x%d", (int) v[Repeats]); };
         return x;
     }();

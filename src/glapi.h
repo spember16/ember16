@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+/* Copyright (C) 2026 the EMBER16 authors */
 /* [gpu] The GL ES 2 calls our GPU back end (gles.c) uses, as a table of function pointers. Filled either by our own
  * loader of the unit's Vivante framebuffer libraries (gpufb.c, dlopen of one driver flavour) or, on the Mac, from the
  * system's desktop OpenGL (tools/gpu_mac.c). No GL headers are needed: the few enum values are defined here. */
@@ -58,6 +60,7 @@ typedef struct gl_api {
     void (*UseProgram)(unsigned);
     void (*VertexAttribPointer)(unsigned, int, unsigned, unsigned char, int, const void *);
     void (*Viewport)(int, int, int, int);
+    void (*BufferSubData)(unsigned, long, long, const void *);   /* [gpu612] optional (NULL = BufferData only) */
     int desktop;                 /* 1 = desktop GL (GLSL 1.20 prefix instead of the ES precision lines) */
 } gl_api_t;
 
@@ -96,6 +99,7 @@ typedef struct gl_api {
 #define GLV_ARRAY_BUFFER 0x8892
 #define GLV_ELEMENT_ARRAY_BUFFER 0x8893
 #define GLV_STREAM_DRAW 0x88E0
+#define GLV_DYNAMIC_DRAW 0x88E8
 #define GLV_STATIC_DRAW 0x88E4
 #define GLV_FRAGMENT_SHADER 0x8B30
 #define GLV_VERTEX_SHADER 0x8B31

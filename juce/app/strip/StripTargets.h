@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // [tracktypes] Stock 1.60 TOUCH STRIP SETTING parameter picker (USER1 / USER2), GENERATED - do not edit by hand.
 // ranges.json) plus that work's map to the LFO destination codes our mod system uses (atmap.json; 0 = no LFO code).
 // Row: header (1 = group title row), label (group title or "GROUP > LABEL"), target (RibbonData Item target, 255 =

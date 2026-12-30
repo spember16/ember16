@@ -1,4 +1,6 @@
-/* [fxframe] OUR 1.62/1.63 insert REVERB DSP (our djs_reverb.c from the handoff notes, our own C code: Dattorro's published
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
+/* [fxframe] OUR 1.62/1.63 insert REVERB DSP (our djs_reverb.c, our own C code: Dattorro's published
  * 1997 plate with our hardening; no Pioneer code). Included inside a C++ namespace by fx/ours/Reverb.h. Changes for the
  * app: the idle gate counts samples (LOW_BLOCKS*64) since the host hands 1..256-frame pieces; `stale` is never
  * incremented here (the app host keeps rendering a slot while it is committed, so the stale clear never fires).
@@ -137,11 +139,12 @@ static inline __attribute__((always_inline)) void rv_clear(Reverb* r)
     for(unsigned i=0;i<n;i++){ p[i]=0; __asm__ volatile("" ::: "memory"); }
 }
 
-void rv_init(Reverb* r, float fs)
+/* [stopkill] rv_init; zero = 0: the struct is already zero (ALL SOUND OFF cleared it in steps) */
+void rv_init_n(Reverb* r, float fs, int zero)
 {
     if (fs < 22050.f || fs > 96256.f) fs = 44100.f;
     unsigned* p=(unsigned*)r;
-    for(unsigned i=0;i<sizeof(Reverb)/4;i++){ p[i]=0; __asm__ volatile("" ::: "memory"); }
+    if (zero) for(unsigned i=0;i<sizeof(Reverb)/4;i++){ p[i]=0; __asm__ volatile("" ::: "memory"); }
     r->fs=fs; r->size=0.5f; r->mix=0.5f; r->decay=0.5f;
     r->damping=0.3f; r->tone=0.8f; r->predelay=0.0f;   /* DJS plate knob defaults */
     r->k = fs * (1.f/29761.f);
@@ -151,6 +154,7 @@ void rv_init(Reverb* r, float fs)
     set_lengths(r, r->s_cur);
     rv_tune(r);
 }
+void rv_init(Reverb* r, float fs) { rv_init_n(r, fs, 1); }
 
 static float clamp01(float v){ if(v<0.f)v=0.f; if(v>1.f)v=1.f; return v; }
 
@@ -199,6 +203,10 @@ static inline float apf(float* buf, int* w, float len, int mask, float g, float 
 static inline float tapr(const float* buf, int w, int off, int mask){ return buf[(w - off) & mask]; }
 static inline float fabs_(float v){ return v<0.f ? -v : v; }
 
+#ifndef RV_WETONLY
+#include "plate_block.inc"
+#endif
+
 void rv_process(Reverb* r, const float* inL, const float* inR, float* outL, float* outR, int n)
 {
 #ifdef RV_PROBE
@@ -241,7 +249,14 @@ void rv_process(Reverb* r, const float* inL, const float* inR, float* outL, floa
 
     float dampc=r->dampc, bw=r->bw, hpc=r->hpc;
     float pwet = 0.f;
-    for (int s=0;s<n;s++){
+    int s = 0;
+#ifndef RV_WETONLY
+#ifndef RV_SCALAR
+    if (! mv && rv_blockable(r))                 /* [optaudio] the size stands still: block by block, the same bits */
+        for (; s < n;) { const int m = n - s < RV_B ? n - s : RV_B; pwet = rv_block(r, inL + s, inR + s, outL + s, outR + s, m, &mix, dmix, &fb, dfb, pwet); s += m; }
+#endif
+#endif
+    for (;s<n;s++){
         float xl=inL[s], xr=inR[s];
         float in=0.5f*(xl+xr);
         /* PRE DELAY: delay the reverb feed (dry path xl/xr is untouched) */

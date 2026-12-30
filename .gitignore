@@ -3,3 +3,4 @@ private/
 __pycache__/
 *.pyc
 toolchain/*.log
+!juce/app/plugin/clap/clap/private/

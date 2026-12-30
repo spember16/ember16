@@ -1,8 +1,11 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // [dsfprobe] Opt-in panel RX probe (src/panelprobe.h): an empty file named sp16_panelprobe at the root of the boot stick
 // turns it on for that session. The RX thread only records; this UI-thread side prints at most two lines a second (only
 // when something moved): the three analog words, and every watched (undecoded) RX byte that changed. Plus, once, the
 // known / watched ranges and the baseline of the watched bytes. Delete the file to turn it off.
 #pragma once
+#include "../../src/plat/plat_storage.h"        // [plat] the data / internal / stick paths
 #include <cstdlib>
 #include <JuceHeader.h>
 #include "Log.h"
@@ -18,7 +21,7 @@ inline State& state() { static State s; return s; }
 inline juce::File flagFile()
 {
     const char* stick = std::getenv ("BOOTMENU_STICK");
-    const juce::File root (stick != nullptr && *stick ? stick : "/media/usb1/sda1");
+    const juce::File root (stick != nullptr && *stick ? stick : PLAT_STICK_DIR);
     const auto f = root.getChildFile ("sp16_panelprobe");                  // an empty file; a ".txt" a Mac editor adds is fine
     return f.existsAsFile() ? f : root.getChildFile ("sp16_panelprobe.txt");
 }

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // [plugintrack] Crash-safe scan of a .clap file: a child process (our own executable with --clap-probe <path>) opens it,
 // lists its plug-ins and tries each (create, init, activate, 64 blocks of 64 frames with a note, destroy), printing as
 // it goes, so a plug-in that crashes or hangs takes down only the child. The parent (vfork + exec: no copy-on-write
@@ -69,6 +71,7 @@ inline int probeChild (const char* path)
     }
     std::printf ("PROBE ok\n");
     std::fflush (stdout);
+    closeLibraries();                                       // [sp16conf] SPEC 10.1: init / deinit pairs in the probe too
     return 0;
 }
 

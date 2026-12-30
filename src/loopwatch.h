@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+/* Copyright (C) 2026 the EMBER16 authors */
 /* [audiopass] Restart policy of the analog filter loop streams (hw:ak4452audio,1 playback = send, capture = return)
  * and PHONES, run by the audio watch thread (src/audio.c watch_aux). Pure C, no ALSA: tools/loopwatch_test.c drives it
  * with a fake clock.

@@ -1,19 +1,25 @@
-// [midifx] NOTE ECHO (MIDI delay): the note plays, then REPEATS more times, each TIME later (synced 1/32 .. 1/2 with
-// triplets / dotted, or ms on the SHIFT layer with SYNC OFF), FEEDBACK = velocity lost per repeat (%), PITCH = steps
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
+// [midifx] NOTE ECHO (MIDI delay): the note plays, then REPEATS more times, each TIME later (synced: the 16 lengths of
+// fx/EchoTimes.h, 1/8 .. 8/1 of a beat with triplets and dotted [echotimes]: rows 0..12 are 1.1.x's 1/32 .. 1/2, the same
+// stored numbers; or ms on the SHIFT layer with SYNC OFF), FEEDBACK = velocity lost per repeat (%), PITCH = steps
 // per repeat (semitones, or MASTER KEY scale degrees with SCALE ON), GATE = repeat length (% of the note's length; a
 // held note: % of the echo time). A repeat that would fall under velocity 1 or outside 0..127 ends the echo. uid 4.
 #pragma once
 #include "../Core.h"
-#include "../../fx/IconShapes.h"
+#include "../../fx/EchoTimes.h"
 
 namespace mfx { namespace echofx {
 enum { Repeats, Time, Feedback, Pitch, Gate, Scale, Sync, Ms, kParams };
 static const char* const kOnOff[] = { "OFF", "ON" };
 
+inline const fx::EchoTime& entry (int i) { return fx::kEchoTimes[i < 0 ? 0 : i >= fx::kEchoRows ? fx::kEchoRows - 1 : i]; }
+inline double timeSteps (int i) { return entry (i).beats * 4.0; }        // steps = 16ths
+
 inline void process (void*, const int32_t* p, const Ctx& c, Rng&, const Ev* in, int nin, Emit& em)
 {
     const bool sync = p[Sync] != 0;
-    const double tSteps = sync ? syncSteps (p[Time]) : p[Ms] * 44.1 / c.sps;
+    const double tSteps = sync ? timeSteps (p[Time]) : p[Ms] * 44.1 / c.sps;
     const double tSamples = tSteps * c.sps;
     const int reps = p[Repeats] < 1 ? 1 : p[Repeats] > 16 ? 16 : p[Repeats];
     const double keep = 1.0 - (p[Feedback] < 0 ? 0 : p[Feedback] > 100 ? 100 : p[Feedback]) / 100.0;
@@ -44,22 +50,13 @@ inline void format (char* o, int k, int v, const int32_t*)
 {
     switch (k)
     {
-        case Time: std::snprintf (o, 16, "%s", syncName (v)); break;
+        case Time: std::snprintf (o, 16, "%s", entry (v).text); break;
         case Feedback: case Gate: std::snprintf (o, 16, "%d%%", v); break;
         case Pitch: std::snprintf (o, 16, "%+d", v); break;
         case Scale: case Sync: std::snprintf (o, 16, "%s", kOnOff[v ? 1 : 0]); break;
         case Ms: std::snprintf (o, 16, "%dms", v); break;
         default: std::snprintf (o, 16, "%d", v); break;
     }
-}
-inline int icon (float x, float y)
-{   // [uipolish] a note and three fading copies; filled, inside stock's 42 x 37 icon box (x 7.5 .. 49.5, y 10 .. 47)
-    using namespace fx::icon;
-    if (disc (x, y, 16.5f, 34.0f, 8.5f)) return 1;
-    if (disc (x, y, 30.0f, 27.5f, 6.5f)) return 1;
-    if (disc (x, y, 40.5f, 22.5f, 5.0f)) return 2;
-    if (disc (x, y, 46.5f, 19.0f, 3.0f)) return 2;
-    return 0;
 }
 inline const Def& def()
 {
@@ -69,14 +66,14 @@ inline const Def& def()
         x.uid = 4; x.treeName = "NoteEcho"; x.name = "NOTE ECHO"; x.rowName = "ECHO";
         x.numParams = kParams;
         x.params[Repeats] = { "REPEATS", 1, 16, 3, nullptr };
-        x.params[Time] = { "TIME", 0, kSyncN - 1, 6, nullptr };
+        x.params[Time] = { "TIME", 0, fx::kEchoRows - 1, 6, nullptr };   // default 1/2 beat (an 1/8 note)
         x.params[Feedback] = { "FEEDBACK", 0, 100, 25, nullptr };
         x.params[Pitch] = { "PITCH", -12, 12, 0, nullptr };
         x.params[Gate] = { "GATE", 10, 200, 100, nullptr };
         x.params[Scale] = { "SCALE", 0, 1, 0, kOnOff };
         x.params[Sync] = { "SYNC", 0, 1, 1, kOnOff };
         x.params[Ms] = { "TIME MS", 10, 2000, 250, nullptr };
-        x.process = process; x.format = format; x.icon = icon; x.shown = shown;
+        x.process = process; x.format = format; x.shown = shown;
         x.summary = [] (char* o, const int32_t* v) { std::snprintf (o, 16, "x%d", (int) v[Repeats]); };
         return x;
     }();

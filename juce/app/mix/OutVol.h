@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // [phonesknob] The output-volume pot (src/potfilt.h gives its calibrated level 0..1023) applied as stock 1.60 does.
 // Plain C++ (no JUCE): tools/mixbus_test.cpp checks it.
 //
@@ -52,6 +54,13 @@ struct PhonesDelay
     int pos = 0;
     void apply (float* l, float* r, int n)
     {
+        if (pos == 0 && n == kLen)                       // [optaudio] the usual block: a swap
+        {
+            float t[kLen];
+            std::memcpy (t, bl, sizeof t); std::memcpy (bl, l, sizeof t); std::memcpy (l, t, sizeof t);
+            std::memcpy (t, br, sizeof t); std::memcpy (br, r, sizeof t); std::memcpy (r, t, sizeof t);
+            return;
+        }
         for (int i = 0; i < n; ++i)
         {
             const float a = bl[pos], b = br[pos];

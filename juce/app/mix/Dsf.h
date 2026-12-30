@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // [mixout] The analog filter (Dave Smith "DSF" board): its digital controls. HARDWARE ONLY - the emulator has no DAC,
 // GPIO or filter loop (the shim answers /dev/dac_spi4.0 silently). Plain C++: tools/mixbus_test.cpp checks the laws.
 //
@@ -69,6 +71,7 @@
 #include <cstdio>
 #include <fcntl.h>
 #include <unistd.h>
+#include "../../../src/plat/plat_dsf.h"          // [plat] the DAC and the board lines (stock: /dev/dac_spi4.0, /dev/gpiodrv)
 
 namespace dsf
 {
@@ -148,7 +151,7 @@ struct HpGlide
 class Writer
 {
 public:
-    ~Writer() { if (dac >= 0) ::close (dac); if (gpio >= 0) ::close (gpio); }
+    ~Writer() { if (dac >= 0) plat_dsf_dac_close (dac); if (gpio >= 0) plat_gpio_close (gpio); }
     std::atomic<bool> enabled { false };            // [potfeel] set by the UI thread, read by the RX thread
     unsigned hpWord (int v) const { return hpDacCode (v); }
     // once per panel frame (3 ms, RX thread): HP CUTOFF value 0..1023 (inverted + 5-tap mean, src/potfilt.h); returns
@@ -164,12 +167,11 @@ public:
         if (! en) return false;
         if (dac < 0 && ! dacFailed)
         {
-            dac = ::open ("/dev/dac_spi4.0", O_WRONLY);
-            if (dac < 0) { dacFailed = true; std::fprintf (stderr, "[sp16-mod] app: ANALOG FILTER: /dev/dac_spi4.0 does not open\n"); }
+            dac = plat_dsf_dac_open();
+            if (dac < 0) { dacFailed = true; std::fprintf (stderr, "[sp16-mod] app: ANALOG FILTER: " PLAT_DSF_DAC_DEV " does not open\n"); }
         }
         if (dac < 0) return false;
-        unsigned char f[2]; frame (w, f);
-        return ::write (dac, f, 2) >= 0;
+        return plat_dsf_dac_write (dac, w) >= 0;      // [plat] stock: the code as u16 LE (= frame() below)
     }
     // [dsfprobe] the board's SEL line (133), as stock: 1 = the filter in the MAIN path (MASTER + ACTIVE only), 0 = the
     // filter on the loop / MAIN direct (TRACK, ACTIVE off). See the header.
@@ -178,7 +180,7 @@ public:
         const int lv = master ? kLine133MainPath : 1 - kLine133MainPath;      // [dsffix] the polarity constant
         if (! enabled || lv == lastIn) return;
         lastIn = lv;
-        line (133, (unsigned char) lastIn);
+        line (PLAT_GPIO_LINE_DSF_SEL, (unsigned char) lastIn);
         std::fprintf (stderr, "[sp16-mod] app: ANALOG FILTER: board line 133 <- %d (%s; polarity: %d = filter in MAIN path)\n", lastIn,
                       master ? "filter in series with MAIN" : "MAIN direct, filter on the loop", kLine133MainPath);
     }
@@ -189,19 +191,23 @@ public:
     void limitTick (double ms, bool on, bool hw, Mute&& mute)
     {
         lim.set (on);
-        lim.tick (ms, [&] (unsigned char lv) { if (hw) line (134, lv); }, mute);
+        lim.tick (ms, [&] (unsigned char lv) { if (hw) line (PLAT_GPIO_LINE_LIMITER, lv); }, mute);
     }
     unsigned lastWord() const { return last.load (std::memory_order_relaxed); }
+    // [hwpins] clean exit (6.12, Main.cpp shutdown): lines 133 / 134 <- 0 and released now, logged while the app log is
+    // still open. Before, only the destructor / atexit released them, after the stick log had closed: the "released" line
+    // reached the 6.12 init log but never sp16app.log. No line write reopens them afterwards.
+    void releaseLines() { if (gpio >= 0) plat_gpio_close (gpio); gpio = -1; gpioFailed = true; }
 private:
     void line (int n, unsigned char level)
     {
         if (gpio < 0 && ! gpioFailed)
         {
-            gpio = ::open ("/dev/gpiodrv", O_WRONLY);
-            if (gpio < 0) { gpioFailed = true; std::fprintf (stderr, "[sp16-mod] app: ANALOG FILTER: /dev/gpiodrv does not open\n"); }
+            gpio = plat_gpio_open();
+            if (gpio < 0) { gpioFailed = true; std::fprintf (stderr, "[sp16-mod] app: ANALOG FILTER: " PLAT_GPIO_DEV " does not open\n"); }
         }
         if (gpio < 0) return;
-        if (::lseek (gpio, n, SEEK_SET) < 0 || ::write (gpio, &level, 1) < 0)
+        if (plat_gpio_write (gpio, n, level) < 0)
             std::fprintf (stderr, "[sp16-mod] app: ANALOG FILTER: gpio line %d write failed\n", n);
     }
     int dac = -1, gpio = -1, lastIn = -1;

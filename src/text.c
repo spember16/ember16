@@ -1,4 +1,6 @@
-/* Text through FreeType with the unit's own font (/root/gui/pdj/fontdata/decker.ttf), unhinted like JUCE.
+/* SPDX-License-Identifier: AGPL-3.0-only */
+/* Copyright (C) 2026 the EMBER16 authors */
+/* Text through FreeType with Ember16 Sans (skin_font_path(): our set's font/ember16.ttf), unhinted like JUCE.
  * Glyph bitmaps are cached per (size, character). Our own code. */
 #include <ft2build.h>
 #include FT_FREETYPE_H
@@ -13,6 +15,12 @@ static FT_Library g_lib;
 static FT_Face g_face;
 static glyph_t *g_cache;
 static int g_n, g_cap;
+static int *g_tab; static unsigned g_tcap;                 /* [optui] (size, xscale, character) -> index + 1; <= half full */
+static unsigned glyph_hash(unsigned ch, int size, int xs)
+{
+    unsigned h = ch * 2654435761u ^ (unsigned)size * 40503u ^ (unsigned)xs * 2246822519u;
+    return h ^ h >> 15;
+}
 
 int text_init(const char *ttf)
 {
@@ -36,8 +44,22 @@ static const glyph_t *glyph(unsigned ch, int size)
     glyph_t *g;
     FT_GlyphSlot s;
     int i;
-    for (i = 0; i < g_n; i++)
-        if (g_cache[i].ch == ch && g_cache[i].size == size && g_cache[i].xs == g_xscale) return &g_cache[i];
+    if (g_tcap)
+        for (i = (int)(glyph_hash(ch, size, g_xscale) & (g_tcap - 1)); g_tab[i]; i = (int)(((unsigned)i + 1) & (g_tcap - 1))) {
+            g = &g_cache[g_tab[i] - 1];
+            if (g->ch == ch && g->size == size && g->xs == g_xscale) return g;
+        }
+    if ((unsigned)(g_n + 1) * 2 > g_tcap) {                 /* room in the table first */
+        const unsigned nc = g_tcap ? g_tcap * 2 : 2048;
+        int *t = calloc(nc, sizeof *t), k;
+        if (!t) return NULL;
+        for (k = 0; k < g_n; k++) {
+            i = (int)(glyph_hash(g_cache[k].ch, g_cache[k].size, g_cache[k].xs) & (nc - 1));
+            while (t[i]) i = (int)(((unsigned)i + 1) & (nc - 1));
+            t[i] = k + 1;
+        }
+        free(g_tab); g_tab = t; g_tcap = nc;
+    }
     if (!g_face) return NULL;
     if (g_n == g_cap) {
         glyph_t *t = realloc(g_cache, sizeof *t * (g_cap ? g_cap * 2 : 128));
@@ -69,6 +91,9 @@ static const glyph_t *glyph(unsigned ch, int size)
         }
     }
     g_n++;
+    i = (int)(glyph_hash(ch, size, g_xscale) & (g_tcap - 1));
+    while (g_tab[i]) i = (int)(((unsigned)i + 1) & (g_tcap - 1));
+    g_tab[i] = g_n;
     return g;
 }
 
@@ -81,10 +106,34 @@ int text_glyph(unsigned ch, int size, text_glyph_t *out)
     return 0;
 }
 
+/* [utf8] our strings are UTF-8 (JUCE): read byte by byte the dot of UTILITY's buttons came out as an A with a hat and a dot, and
+ * so did every accented letter (user 2026-12-22: "the menu has weird characters") */
+unsigned text_next(const char **str)
+{
+    const unsigned char *s = (const unsigned char *)*str;
+    const int k = s[0] >= 0xf0 && s[0] < 0xf5 ? 3 : s[0] >= 0xe0 && s[0] < 0xf0 ? 2 : s[0] >= 0xc2 && s[0] < 0xe0 ? 1 : 0;
+    unsigned c = k == 3 ? s[0] & 7u : k == 2 ? s[0] & 15u : k == 1 ? s[0] & 31u : s[0];
+    int i;
+    for (i = 1; i <= k; i++) {
+        if ((s[i] & 0xc0) != 0x80) { (*str)++; return s[0]; }        /* also at the closing 0 */
+        c = c << 6 | (s[i] & 0x3fu);
+    }
+    *str += k + 1;
+    return c;
+}
+size_t text_cut(const char *str, size_t n)
+{
+    size_t k = n;
+    const size_t len = strlen(str);
+    if (n >= len) return len;
+    while (k > 0 && n - k < 3 && ((unsigned char)str[k] & 0xc0) == 0x80) k--;
+    return ((unsigned char)str[k] & 0xc0) == 0x80 ? n : k;
+}
+
 int text_width(const char *str, int size)
 {
     long x26 = 0;
-    for (; *str; str++) { const glyph_t *g = glyph((unsigned char)*str, size); if (g) x26 += g->adv26; }
+    while (*str) { const glyph_t *g = glyph(text_next(&str), size); if (g) x26 += g->adv26; }
     return (int)((x26 + 32) >> 6);
 }
 
@@ -96,8 +145,8 @@ void text_draw(canvas_t *c, const char *str, int x, int y, int w, int align, int
     if (align == 1) x0 = x + (w - tw) / 2;
     else if (align == 2) x0 = x + w - tw;
     pen26 = (long)x0 << 6;
-    for (; *str; str++) {
-        const glyph_t *g = glyph((unsigned char)*str, size);
+    while (*str) {
+        const glyph_t *g = glyph(text_next(&str), size);
         int gx, gy, i, j;
         if (!g) continue;
         gx = (int)((pen26 + 32) >> 6) + g->left;

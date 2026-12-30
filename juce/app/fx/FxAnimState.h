@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // [fxanim] The TRACK MENU FX icon animation's inputs per effect type (fxanim.c's table): from the values the audio
 // thread last sent to the slot + live state the driver (FxAnim.h) collects. Plain C++, no JUCE: tools/fxanim_test.cpp
 // runs it on the Mac. Rates / times follow the DSP (fx/stock/*.h, fx/ours/*); shown rates are clamped to
@@ -28,17 +30,19 @@ inline bool needsGr (const fx::TypeInfo& ty) { return ! std::strcmp (ty.treeName
 // fx_own_picture (src/fxpage.c), set by the app (Shell): programs that only refresh the model need not link fxpage.c
 using OwnPictureFn = const image_t* (*) (const char*);
 inline OwnPictureFn& ownPicture() { static OwnPictureFn f = nullptr; return f; }
+// [fxicons3] tree name -> its 57 px icon (src/fxicons.h), nullptr = none; set by the app too (skin.c need not be linked)
+inline OwnPictureFn& iconPicture() { static OwnPictureFn f = nullptr; return f; }
 
 // the still picture's source of a slot's type (TrackShared's refreshTrackMenu): our own picture / code-drawn icon,
-// TAPE ECHO's reels, else (nullptr, nullptr, FXA_STILL) = stock's tile picture of the Track Menu index
+// else (nullptr, nullptr, FXA_STILL) = stock's tile picture of the Track Menu index
 inline void baseFor (const char* treeName, const image_t*& src, fxa_iconfn& fn, int& kind)
 {
     src = nullptr; fn = nullptr; kind = FXA_STILL;
     if (treeName == nullptr || ! treeName[0]) return;
-    if (! std::strcmp (treeName, "TapeEcho")) { kind = FXA_TAPE; return; }
     const fx::Def* d = fx::defs().byTree (treeName);
     if (d == nullptr || (d->tmIndex >= 0 && d->icon == nullptr)) return;   // stock picture (stock types, REVERB, extras);
                                                                         // [uipolish] a Def::icon wins (AUTO WAH, TREMOLO)
+    if (iconPicture() != nullptr && (src = iconPicture() (treeName)) != nullptr) return;                  // [fxicons3]
     if (d->iconFile != nullptr && ownPicture() != nullptr) src = ownPicture() (d->iconFile);
     if (src == nullptr || src->w != 57 || src->h != 57) { src = nullptr; fn = d->icon; }
 }
@@ -61,15 +65,14 @@ inline bool state (const fx::TypeInfo& ty, const int* v, Live& L, const Inputs& 
     if (is ("FxType_InsertDelay"))
     {
         S.kind = FXA_DELAY;
-        S.a[0] = (v[6] != 0 ? syncBeats ({ kDelaySync, 6 }, nrm (ty, v, 0)) * beat : v[0] * 0.001f);
+        S.a[0] = (v[6] != 0 ? echoBeats (ty.params[0], v[0]) * beat : v[0] * 0.001f);
         S.a[1] = v[1] / 100.0f;
     }
     else if (is ("TapeEcho"))
     {
         S.kind = FXA_TAPE;
         const float tn = nrm (ty, v, 0);
-        static const float div[8] = { 0.125f, 0.25f, 0.375f, 0.5f, 0.75f, 1.0f, 1.5f, 2.0f };   // display only
-        S.a[0] = v[6] != 0 ? div[lim (0, 7, (int) (tn * 8))] * beat : 0.01f * std::pow (295.0f, tn);
+        S.a[0] = v[6] != 0 ? (float) fx::echoEntry (fx::kTapeTimes, syncIndex (&ty, 0, v[0])).beats * beat : 0.01f * std::pow (295.0f, tn);   // [echotimes] as the DSP
         S.a[1] = v[1] / 100.0f; S.a[2] = v[4] / 100.0f; S.a[3] = v[3] / 100.0f;
     }
     else if (is ("Reverb")) { S.kind = FXA_REVERB; S.a[0] = v[1] / 100.0f; S.a[1] = v[2] / 100.0f; }

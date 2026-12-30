@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // [system] PROJECT > CREATE NEW: stock's blank project, built in code. The tree below is the structure and defaults of
 // the project stock 1.60 writes for CREATE NEW (captured in the emulator 2026-11-26: CREATE NEW "xxblank" with no
 // project loaded -> /mnt/emmc/PIONEER DJ SAMPLER/Projects/xxblank.prj, 20530 bytes; the file holds structure and

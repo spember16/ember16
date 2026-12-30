@@ -1,0 +1,11 @@
+# EMBER16 layout 201_1: one HOME pad tile (number, type / stretch / trigger badges, sample name)
+bt_1_p0005_padbtn           0  0 170 64
+ft_1_p1051_padindicator     8  9  18 17
+ft_1_p1052_padindicatorl   30  9  44 17
+ft_1_p1053_padindicatorc   75  9  42 17
+ft_1_p1054_padindicatorr  118  9  44 17
+f_1_p1011_padno1            9 10  16 15
+f_1_p1031_smpl             31 10  42 15
+f_1_p1038_tsoff            75 10  42 15
+f_1_p1034_trigger         120 10  40 15
+*bl_1_text_001              8 35 154 24

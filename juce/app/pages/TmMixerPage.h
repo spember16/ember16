@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // [mixtile] TRACK MENU > MIXER (PageId::TmMixer): ours. Stock's MIXER picture in the Track Menu block is dead
 // (f_1_p2520_mixer: no button, no handler, not in the hub's knob walk, on every track type; research scratchpad
 // mixertile). Ours makes it a tile like the others (user 2026-11-27, OPTIMIZATION_NOTES item 14):

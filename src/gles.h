@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+/* Copyright (C) 2026 the EMBER16 authors */
 /* [gpu] GL ES 2 back end for our draw operations (sp16.h draw_op_t). Our own code.
  *
  * Two halves, so the GL work can live on its own thread:
@@ -49,7 +51,16 @@ void gles_frame_free(gles_frame_t *f);
 /* ---- builder ---- */
 void gles_begin(gles_t *g, gles_frame_t *f, const rect_t *damage, int n);   /* n = 0: the whole screen */
 void gles_emit(void *gles, const draw_op_t *op);                            /* an emit_fn */
+int gles_hit(const gles_t *g, int x0, int y0, int x1, int y1);   /* [optui] does the box meet this frame's damage? */
 void gles_dynamic(gles_t *g, const image_t *im);         /* its pixels changed: upload again on its next use */
+/* [plaits-wide] only this part of it changed (more than one before it is drawn: their box) */
+void gles_dynamic_part(gles_t *g, const image_t *im, int x, int y, int w, int h);
+/* [picture] the box of an engine's picture (screen pixels): shown in its own colours when a theme recolours the frame;
+ * x1 <= x0 = none. Builder side; the caller repaints the box when it changes */
+void gles_raw(gles_t *g, int x0, int y0, int x1, int y1);
+/* [optui] the start-up pictures are in (before that frame's gles_end): later ones get small textures, not the big page (gles.c page_t) */
+void gles_seal(gles_t *g);
+int gles_reserve_glyph(gles_t *g, unsigned ch, int size, int xscale);   /* a character that will be drawn: made and uploaded now; 0 ok */
 int gles_reserve(gles_t *g, const image_t *im);          /* pack (and stage the upload) now; 0 ok, -1 no room */
 void gles_end(gles_t *g);
 const gles_stats_t *gles_frame_stats(const gles_frame_t *f);
@@ -65,8 +76,14 @@ enum { GLES_FBO = 1, GLES_NO_WINDOW = 2 };
 int gles_gl_init(gles_t *g, const gl_api_t *gl, int w, int h, int flags, gles_caps_t *caps, char *err, int errn);
 /* buffer_age: the window buffer's age (EGL_EXT_buffer_age), 0 = unknown = copy the whole frame */
 int gles_gl_draw(gles_t *g, gles_frame_t *f, int buffer_age);   /* 0 ok, else the GL error */
+long gles_copied(const gles_t *g);           /* [smooth] px the last frame copied to the window */
 int gles_gl_readback(gles_t *g, uint32_t *rgb);           /* the kept frame -> 0x00RRGGBB, screen order (fbo only) */
 void gles_gl_release(gles_t *g);
+#if SP16_GPU_GBM
+/* [gpu612] the GL side's time split since the last take (GL thread only): ms summed over frames */
+typedef struct { long frames, quads, batches, rects, draws, copy_px; double upload_ms, vbo_ms, fbo_ms, copy_ms, finish_ms; } gles_glprof_t;
+void gles_glprof_take(gles_t *g, gles_glprof_t *out);
+#endif
 
 #ifdef __cplusplus
 }

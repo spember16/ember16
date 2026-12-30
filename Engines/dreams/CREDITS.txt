@@ -1,0 +1,11 @@
+DREAMS (EMBER16 engine org.ember16.dreams)
+
+Mutable Dreams: generative ambient firmware for the M-VAVE FM-1 by Kid Bunka (kidbee85-beep) and the Mutable Dreams
+contributors: Biomes, Tones, the six parts and their sequencer, the original voices (CHOIR, BASS, MELLOW, SATIN,
+VELVET KEYS, SPECTRAL, BREATH, CEDAR, REED, SKIN, BOWED, AERO, FELT, SILK, COPPER, VOWEL), the grains, echo and room.
+  https://github.com/kidbee85-beep/mutable-dreams
+Plaits, Rings and Elements (the KICK / SNARE / HAT / FM / VA / HARMONIC, RINGS and ELEMENTS models) and stmlib:
+Emilie Gillet, Mutable Instruments (MIT). Grids' drum map: Emilie Gillet.
+The six-window screen and its living scenes: the Mutable Dreams CLAP port (after Mutable Dreams' own Biome art);
+its type: fm1-base (Charles Vestal, Leo Kuroshita / Huegelton Instruments), fonts Barlow Semi Condensed and Nunito (OFL).
+Port: EMBER16 (the CLAP port's CPU work, the engine split, host voices, the transport generator, ONBOARD FX).

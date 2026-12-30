@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // MIDI clock follower (MIDI 1.0 real-time messages): 24 clocks a beat, START (0xFA) / CONTINUE (0xFB) / STOP (0xFC),
 // SONG POSITION POINTER (0xF2, in 16th notes = our steps). Plain C++ so it can be tested on the Mac.
 //

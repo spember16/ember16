@@ -1,0 +1,19 @@
+# EMBER16 layout 100: the status bar (every page). part  x y w h
+# Geometry matches the SP-16 screen so pages keep the stock look; part keys = the names the page code asks for.
+f_1_p0121_titlebase        0   0 800 26
+# breadcrumb: page titles and the ">" joints between them
+o_1_p0082_titlehome       13  10  52 12
+o_1_p0062_titletrackmenu  74  10 101 12
+o_1_p0064_titleplayback  184  10  83 12
+o_1_p0065_titlesetslice  276  10  80 12
+f_1_p0051_titlejoint      65  13   9  8
+f_2_p0051_titlejoint     175  13   9  8
+f_3_p0051_titlejoint     267  13   9  8
+# right side: MIDI in / out, record, play, sync source
+o_1_p0104_ccin           606  12  23 10
+o_1_p0105_ccout          645  12  36 10
+o_1_p0101_recicon        697  12  10 10
+o_1_p0102_playicon       723  12  10 10
+o_1_p0103_syncicon       749  12  32 10
+o_1_p0111_midi           749  12  32 10
+o_1_p0110_link           749  12  32 10

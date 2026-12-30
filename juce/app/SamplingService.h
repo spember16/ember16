@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // [sampling] The UI side of sampling: owns the input stage the engine runs (smp::InputTap: LINE IN capture, input
 // meter, recorder, monitor), the one 32 s record buffer, the unsaved LIVE SAMPLING takes, and a background writer
 // thread for WAV files. UI thread only (except the writer thread's own job).
@@ -14,6 +16,7 @@
 #include "Project.h"
 #include "Sampler.h"
 #include "Log.h"
+#include "NetTime.h"                            // [clock] recording stamps
 extern "C" {
 #include "../../src/sp16.h"
 }
@@ -98,6 +101,7 @@ public:
         s->audio.allocate (pcm::F32, 2, b - a);                    // [pcm] a recording stays float (+ the spare frame)
         for (int c = 0; c < 2; ++c) s->audio.put (c, 0, rec.getReadPointer (c) + a, b - a);
         s->sampleRate = smp::kRate;
+        s->recMono = nettime::monoNow() - (double) (b - a) / smp::kRate;   // [clock] called as the take ends: its first frame
         return s;
     }
 
@@ -132,15 +136,17 @@ public:
         return dir.getChildFile (base + "_x.wav");
     }
 
-    // Write frames [a, b) of `s` as a WAV (bits 16 / 24; header as stock: JUNK + fmt + data) on the writer thread.
+    // Write frames [a, b) of `s` as a WAV (bits 16 / 24; JUNK + fmt + [clock] bext + LIST INFO + data) on the writer thread.
     // bars >= 0: also stock's sidecar "<name>.wav.dat" = JUCE binary ValueTree SampleAdjunctData { bar (double),
     // bpm (double), sampleNum (int) } (emulator: stock wrote REC00000.wav.dat with bar 1.0, bpm 0, sampleNum 87834).
     // (LIVE SAMPLING too: emulator, bar 0, bpm = the take's tempo). bars < 0: no sidecar. done(error) on the UI thread.
+    // [clock] + the recording stamp (NetTime.h wavMeta: BWF bext + RIFF INFO ICRD): a recording's first frame, else the
+    // save time; `what` heads the bext description ("SAMPLING", "LIVE SAMPLING")
     void writeWav (const juce::File& f, std::shared_ptr<SampleData> s, int a, int b, int bits, double bpm, double bars,
-                   std::function<void (juce::String)> done)
+                   std::function<void (juce::String)> done, const juce::String& what = "EMBER16")
     {
         const juce::ScopedLock sl (lock);
-        jobs.push_back ([f, s, a, b, bits, bpm, bars, done]
+        jobs.push_back ([f, s, a, b, bits, bpm, bars, done, what]
         {
             juce::String err;
             const auto t0 = juce::Time::getMillisecondCounterHiRes();
@@ -152,7 +158,10 @@ public:
             {
                 const auto tmp = f.getSiblingFile ("." + f.getFileName() + ".part");
                 tmp.deleteFile();
-                const auto opts = juce::AudioFormatWriterOptions().withSampleRate (s->sampleRate > 0 ? s->sampleRate : smp::kRate).withNumChannels (2).withBitsPerSample (bits);
+                const double rate = s->sampleRate > 0 ? s->sampleRate : smp::kRate;
+                const double start = s->recMono > 0.0 ? nettime::wallAt (s->recMono) + a / rate : nettime::wallNow();   // [clock]
+                const auto opts = juce::AudioFormatWriterOptions().withSampleRate (rate).withNumChannels (2).withBitsPerSample (bits)
+                                      .withMetadataValues (nettime::Clock::get().wavMeta (start, rate, what + " " + f.getFileNameWithoutExtension()));
                 std::unique_ptr<juce::OutputStream> os (tmp.createOutputStream().release());
                 juce::WavAudioFormat wav;
                 std::unique_ptr<juce::AudioFormatWriter> w;

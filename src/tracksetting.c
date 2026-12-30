@@ -1,9 +1,13 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+/* Copyright (C) 2026 the EMBER16 authors */
 /* TRACK SETTING drawing (stock 1.60 look, LS_L_200 + LS_L_201_5). The selected tile gets the white frame
  * p1064_selectcursor (stock screen); badges: velocity p1191 OFF / p1192 VEL, choke p1201..p1208 (p1209 = "--"
  * none), colour p1211_padclrno1..p1226 (#01..#16) on the track colour. */
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
+#define PM_BASE 64                                           /* [optui] partmemo.h: the numbers of this file's questions */
+#include "partmemo.h"
 #include "sp16.h"
 #include "tracksetting.h"
 #include "trackmenu.h"
@@ -50,16 +54,16 @@ static void decide(void *vctx, const char *path, const part_t *p, choice_t *ch)
     tracksetting_model_t *m = vctx;
     home_model_t *h = m->home;
     const char *k = p->key;
-    const int t = track_of(path);
-    if (strstr(path, "/ref_1_L_100/")) {
-        if (strstr(k, "titlehome")) { ch->state = "off"; return; }
+    const int t = PM_NUM(1, track_of(path));
+    if (PM_HAS(path, "/ref_1_L_100/")) {
+        if (PM_HAS(k, "titlehome")) { ch->state = "off"; return; }
         if (!strcmp(k, "f_1_p0051_titlejoint")) return;
         home_decide(h, path, p, ch);
         return;
     }
-    if (strstr(path, "/ref_1_L_110_1/")) {
+    if (PM_HAS(path, "/ref_1_L_110_1/")) {
         home_decide(h, path, p, ch);
-        if (strstr(k, "tracksettingicon")) ch->state = "on";
+        if (PM_HAS(k, "tracksettingicon")) ch->state = "on";
         if (!strcmp(k, "bt_2_p0016_trsptbtn")) ch->state = "2slc";
         return;
     }
@@ -73,22 +77,22 @@ static void decide(void *vctx, const char *path, const part_t *p, choice_t *ch)
             ch->text_inset = NAME_INSET; ch->text_align = 0; ch->text_color = h->selected == i ? 0xffffffffu : 0xffcfd3de;
             return;
         }
-        if (strstr(k, "_p1011_padno1")) { snprintf(b[0][i], 24, "p%04d_padno%d", 1010 + t, t); ch->pic = b[0][i]; return; }
-        if (strstr(k, "p1192_velocityon")) { ch->pic = m->velocity[i] ? "p1192_velocityon" : "p1191_velocityoff"; return; }
-        if (strstr(k, "p1201_chokeno1")) {
+        if (PM_HAS(k, "_p1011_padno1")) { snprintf(b[0][i], 24, "p%04d_padno%d", 1010 + t, t); ch->pic = b[0][i]; return; }
+        if (PM_HAS(k, "p1192_velocityon")) { ch->pic = m->velocity[i] ? "p1192_velocityon" : "p1191_velocityoff"; return; }
+        if (PM_HAS(k, "p1201_chokeno1")) {
             if (m->choke[i] < 0 || m->choke[i] >= TS_CHOKE_MAX) { ch->pic = "p1209_chokeno9"; return; }   /* "--" */
             snprintf(b[1][i], 24, "p%04d_chokeno%d", 1201 + m->choke[i], m->choke[i] + 1); ch->pic = b[1][i]; return;
         }
-        if (strstr(k, "p1211_padclrno1")) {
+        if (PM_HAS(k, "p1211_padclrno1")) {
             const int c = m->colour[i] >= 0 && m->colour[i] < 16 ? m->colour[i] : i;
             snprintf(b[2][i], 24, "p%04d_padclrno%d", 1211 + c, c + 1); ch->pic = b[2][i]; return;
         }
-        if (strstr(k, "padindicatorl")) { ch->tint = m->velocity[i] ? tv->color : 0xff5a616b; return; }
-        if (strstr(k, "padindicatorc")) { ch->tint = m->choke[i] >= 0 ? tv->color : 0xff5a616b; return; }
-        if (strstr(k, "padindicator")) { ch->tint = tv->color; return; }
+        if (PM_HAS(k, "padindicatorl")) { ch->tint = m->velocity[i] ? tv->color : 0xff5a616b; return; }
+        if (PM_HAS(k, "padindicatorc")) { ch->tint = m->choke[i] >= 0 ? tv->color : 0xff5a616b; return; }
+        if (PM_HAS(k, "padindicator")) { ch->tint = tv->color; return; }
         return;
     }
-    if (strstr(path, "/ref_1_L_120/")) { ch->show = 0; return; }
+    if (PM_HAS(path, "/ref_1_L_120/")) { ch->show = 0; return; }
     if (p->kind == P_DS && p->color == 7) { ch->show = 0; return; }
 }
 
@@ -142,3 +146,4 @@ void tracksetting_model_default(tracksetting_model_t *m, home_model_t *home)
     m->swap_from = m->swap_to = -1;
     tracksetting_update_dock(m);
 }
+PM_CHECK(PM_WORDS * 32);                                              /* [optui] */

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // [chords] a chord progression from a MIDI file (Scaler's MIDI export, any DAW clip, a chord tool): the file's notes via
 // midiimp::readHits (the MIDI FILE IMPORT reader, every track / channel), grouped into chords by ChordCore::groupHits.
 // Files live in <USB>/EMBER16/CHORDS/*.mid (also listed: the stick's MIDI folder).

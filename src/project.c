@@ -1,8 +1,12 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+/* Copyright (C) 2026 the EMBER16 authors */
 /* PROJECT pages drawing (see project.h). Geometry from the stock 1.60 screens private/ref/stock_pages/project_button.png
  * and project_open.png (emulator, 2026-11-25) and the skin layouts LS_L_130 / 152 / 153 / 154. Our own code. */
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
+#define PM_BASE 64                                           /* [optui] partmemo.h: the numbers of this file's questions */
+#include "partmemo.h"
 #include "sp16.h"
 #include "project.h"
 #include "listwin.h"
@@ -32,20 +36,21 @@ static void image(emit_fn emit, void *ectx, const char *name, int x, int y)
 }
 
 /* ---------------------------------------------------------------- header */
-typedef struct { home_model_t *home; int keep_project; } hdr_ctx;   /* [modmatrix] keep_project */
+typedef struct { home_model_t *home; int keep_project; int mixer_lit; } hdr_ctx;   /* [modmatrix] keep_project; [masterpage] mixer_lit */
 
 static void hdr_decide(void *ctx, const char *path, const part_t *p, choice_t *ch)
 {
     hdr_ctx *h = ctx;
-    const int in_bar = strstr(path, "/ref_1_L_100/") != NULL, in_head = strstr(path, "/ref_1_L_110_1/") != NULL;
+    const int in_bar = PM_HAS(path, "/ref_1_L_100/"), in_head = PM_HAS(path, "/ref_1_L_110_1/");
     if (!in_bar && !in_head) {
         if (p->kind == P_REF && (!strcmp(p->pic, "100") || !strcmp(p->pic, "110_1"))) return;
         ch->show = 0;                                         /* tiles, master meter, dock */
         return;
     }
     home_decide(h->home, path, p, ch);
-    if (in_bar && strstr(p->key, "f_1_p0051_titlejoint")) ch->show = 1;
-    if (in_head && strstr(p->key, "p0202_projecticon") && !h->keep_project) ch->pic = "p0201_backicon";   /* stock: back replaces it */
+    if (in_bar && PM_HAS(p->key, "f_1_p0051_titlejoint")) ch->show = 1;
+    if (in_head && PM_HAS(p->key, "p0202_projecticon") && !h->keep_project) ch->pic = "p0201_backicon";   /* stock: back replaces it */
+    if (in_head && h->mixer_lit && PM_HAS(p->key, "mixericon")) ch->state = "on";                     /* [masterpage] as the MIXER */
 }
 
 void title_walk(const char *crumb1, const char *crumb2, emit_fn emit, void *ectx)
@@ -78,7 +83,17 @@ void header_walk_icon_page(home_model_t *h, const char *crumb_text, emit_fn emit
     home_walk_header(h, emit, ectx);
 }
 /* [modmatrix] HOME > crumb1 > crumb2, both as text: crumb1 dimmed like a stock "_off" crumb picture */
+static void icon_page2(home_model_t *h, const char *crumb1, const char *crumb2, int mixer_lit, emit_fn emit, void *ectx);
 void header_walk_icon_page2(home_model_t *h, const char *crumb1, const char *crumb2, emit_fn emit, void *ectx)
+{
+    icon_page2(h, crumb1, crumb2, 0, emit, ectx);
+}
+/* [masterpage] HOME > MIXER > MASTER: the same, with the mixer icon lit (the MIXER's header) */
+void header_walk_mixer_page2(home_model_t *h, const char *crumb1, const char *crumb2, emit_fn emit, void *ectx)
+{
+    icon_page2(h, crumb1, crumb2, 1, emit, ectx);
+}
+static void icon_page2(home_model_t *h, const char *crumb1, const char *crumb2, int mixer_lit, emit_fn emit, void *ectx)
 {
     extern int CRUMB_TEXT_SIZE, CRUMB_TEXT_XSCALE;
     hdr_ctx c;
@@ -86,7 +101,7 @@ void header_walk_icon_page2(home_model_t *h, const char *crumb1, const char *cru
     draw_op_t o;
     int x, x2;
     memset(&c, 0, sizeof c);
-    c.home = h; c.keep_project = 1;
+    c.home = h; c.keep_project = 1; c.mixer_lit = mixer_lit;
     skin_walk("200", 0, 0, hdr_decide, &c, emit, ectx);
     x = crumb_tail("p0082_titlehome", 13, "", emit, ectx) - 220;      /* HOME picture + joint; x = where crumb1 starts */
     x2 = x + (text_width(crumb1, CRUMB_TEXT_SIZE) * CRUMB_TEXT_XSCALE + 50) / 100 + 6;
@@ -108,7 +123,7 @@ void header_walk_icon_page2(home_model_t *h, const char *crumb1, const char *cru
 void header_walk2(home_model_t *h, const char *crumb, const char *crumb2, emit_fn emit, void *ectx)   /* [tidy3] */
 {
     hdr_ctx c;
-    c.home = h; c.keep_project = 0;
+    c.home = h; c.keep_project = 0; c.mixer_lit = 0;
     skin_walk("200", 0, 0, hdr_decide, &c, emit, ectx);
     title_walk(crumb, crumb2, emit, ectx);
     home_walk_header(h, emit, ectx);
@@ -251,7 +266,7 @@ static void kbd_decide(void *ctx, const char *path, const part_t *p, choice_t *c
         else ch->show = 0;
         return;
     }
-    if (p->kind == P_BT && strstr(k, "p0005_padbtn") && kbd_key_hidden(pp->layer, p->index)) ch->show = 0;   /* [ui] */
+    if (p->kind == P_BT && PM_HAS(k, "p0005_padbtn") && kbd_key_hidden(pp->layer, p->index)) ch->show = 0;   /* [ui] */
 }
 
 void kbd_walk(popup_t *p, int ox, int oy, emit_fn emit, void *ectx)   /* [ui] the keyboard alone (BROWSE TEXT) */
@@ -312,7 +327,7 @@ static void pop_decide(void *ctx, const char *path, const part_t *p, choice_t *c
     const char *k = p->key;
     const int d = popup_shift(pp);                            /* [sys] */
     int i;
-    if (strstr(path, "/ref_1_L_130")) { kbd_decide(ctx, path, p, ch); return; }   /* keyboard */
+    if (PM_HAS(path, "/ref_1_L_130")) { kbd_decide(ctx, path, p, ch); return; }   /* keyboard */
     if (p->kind == P_TEXT) {
         if ((i = nth(k, "_text_011")) == 1 && strncmp(k, "c_", 2) == 0) { pop_text(ch, pp->title, 1, WHITE); ch->dy = d; return; }
         if (i == 2) { pop_text(ch, pp->text, 0, WHITE); ch->text_align = 0; return; }        /* LS_L_154 name field */
@@ -326,7 +341,7 @@ static void pop_decide(void *ctx, const char *path, const part_t *p, choice_t *c
         ch->show = 0;
         return;
     }
-    if (p->kind == P_BT && strstr(k, "p0001_genbtn")) {
+    if (p->kind == P_BT && PM_HAS(k, "p0001_genbtn")) {
         i = p->index;
         if (pp->kind == POP_PROGRESS && (i != 1 || !pp->buttons[0])) { ch->show = 0; return; }   /* [tidy3] stock RENDERING: CANCEL */
         if (pp->kind == POP_MESSAGE && i != 1) { ch->show = 0; return; }
@@ -336,9 +351,9 @@ static void pop_decide(void *ctx, const char *path, const part_t *p, choice_t *c
         if (!popup_button_enabled(pp, i)) ch->opacity = 30;   /* [sys] greyed: stock body 16 -> 4, edge 41 -> 12 */
         return;
     }
-    if (d && strstr(k, "p0352_popupbasetitle")) { ch->dy = d; ch->dh = -2 * d; return; }   /* [sys] the frame */
-    if (strstr(k, "p0356_framebase") && pp->kind == POP_MESSAGE) { ch->show = 0; return; }
-    if (strstr(k, "p0355_textcaret")) {                       /* after the typed text */
+    if (d && PM_HAS(k, "p0352_popupbasetitle")) { ch->dy = d; ch->dh = -2 * d; return; }   /* [sys] the frame */
+    if (PM_HAS(k, "p0356_framebase") && pp->kind == POP_MESSAGE) { ch->show = 0; return; }
+    if (PM_HAS(k, "p0355_textcaret")) {                       /* after the typed text */
         ch->show = 0;
         return;
     }
@@ -433,3 +448,4 @@ int skin_hit(const char *layout_id, int ox, int oy, int x, int y, char *key, int
     if (keylen > 0) key[0] = 0;
     return hit_rec(layout_id, ox, oy, x, y, key, keylen, 0);
 }
+PM_CHECK(PM_WORDS * 32);                                              /* [optui] */

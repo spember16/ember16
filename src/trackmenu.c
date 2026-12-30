@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+/* Copyright (C) 2026 the EMBER16 authors */
 /* TRACK MENU hub drawing (stock 1.60 look: LS_L_300 block + LS_L_112 header, private/ref/stock_pages/track_menu.png).
  *  - LS_L_300 bt_1..bt_8 = BROWSE, SAMPLING/EDIT, PLAYBACK, AMP ENVELOPE, FX1, FX2, LFO, SEQUENCE (onFunction1..8).
  *    A tap on a tile selects it (focus frame p0005_padbtn_3fcs + its parameters in the dock); a tap on the already
@@ -6,6 +8,8 @@
  *  - MIXER (f_1_p2520_mixer) is a plain picture, no button and no handler: a signal-flow marker, dim by design.
  *    [mixtile] ours: a tile (TM_MIXER, walk_mixer_tile): tap = this track's mixer dock, again = the MIXER page.
  *  - The FX tile label pictures come from TrackMenuFxImageParts (17 types, p2101.. FX1 / p2118.. FX2). */
+#define PM_BASE 64                                           /* [optui] partmemo.h: the numbers of this file's questions */
+#include "partmemo.h"
 #include "home.h"
 #include <stdio.h>
 #include <string.h>
@@ -13,6 +17,7 @@
 #include <math.h>
 #include "sp16.h"
 #include "trackmenu.h"
+#include "fxicons.h"
 
 extern int NAME_SIZE, NAME_XSCALE, NAME_BASE, NAME_INSET;     /* home.c: tile sample-name text */
 void home_walk_grn(int x, int y, emit_fn emit, void *ectx);   /* [grain] home.c: the GRN badge of a GRAIN track */
@@ -182,6 +187,19 @@ int trackmenu_tile_bounds_m(const trackmenu_model_t *m, int f, int *x, int *y, i
     return trackmenu_tile_bounds(f, x, y, w, h);
 }
 
+/* [bugfix] was tracks::tileBox (TrackShared.h): it fell through to trackmenu_tile_bounds for TM_LFO, the unsplit 96 px
+ * tile, whose centre is the 4 px gap between the LFO and MOD halves, so a selector push hit nothing */
+int trackmenu_focus_box(const trackmenu_model_t *m, int f, int *x, int *y, int *w, int *h)
+{
+    *x = *y = *w = *h = 0;
+    if (m->plugin_track) return trackmenu_tile_bounds_m(m, f, x, y, w, h);                                   /* [plugintype] */
+    if (trackmenu_mfx_slot(f) >= 0) return trackmenu_mfx_row_bounds(trackmenu_mfx_slot(f), x, y, w, h);      /* [midifx] */
+    if (m->kind >= 2 && trackmenu_cc_page(f)) return trackmenu_cc_row_bounds(trackmenu_cc_page(f), x, y, w, h);
+    if (m->nfx >= 3 && m->kind < 2 && trackmenu_fx_slot(f) >= 0) return trackmenu_fx_row_bounds(trackmenu_fx_slot(f), x, y, w, h);
+    if (f == TM_LFO && m->mod_split) return trackmenu_tile_bounds_m(m, f, x, y, w, h);                       /* [modmatrix] */
+    return trackmenu_tile_bounds(f, x, y, w, h);
+}
+
 int trackmenu_hit(const trackmenu_model_t *m, int x, int y)
 {
     int f;
@@ -221,6 +239,9 @@ int trackmenu_hit(const trackmenu_model_t *m, int x, int y)
 }
 int trackmenu_hit_back(int x, int y) { return in(x, y, 18, 36, 71, 50); }
 int trackmenu_hit_tracktype(int x, int y) { return in(x, y, 18 + 486, 36, 136, 50); }
+/* [motionswitch] the free strip between the tiles and SEQUENCE, the same place on every track type; the touch zone takes
+ * the right end of SEQUENCE's title too (a finger is wider than the button; the tile's picture stays the tile's) */
+int trackmenu_hit_motionrec(const trackmenu_model_t *m, int x, int y) { return m->motion_rec && x >= 622 && x < 790 && y >= 284 && y < 324; }
 int trackmenu_hit_bypass(int x, int y) { return in(x, y, 18 + 628, 36, 136, 50); }
 int trackmenu_hit_typebtn(const trackmenu_model_t *m, int x, int y)      /* [tracktypes] */
 {
@@ -230,6 +251,7 @@ int trackmenu_hit_typebtn(const trackmenu_model_t *m, int x, int y)      /* [tra
         if (in(x, y, 566, 118, 100, 50)) return 3;
         if (in(x, y, 672, 118, 100, 50)) return 5;          /* [miditracks] SET SCALE (stock: opens the MIDI SET SCALE) */
         if (m->kind == 2 && m->synth && in(x, y, 248, 118, 100, 50)) return 7;   /* [synthpick] SYNTH */
+        if (m->kind == 2 && m->notes_to && in(x, y, 142, 118, 100, 50)) return 8;   /* [multitrack] NOTES TO */
     }
     if (m->kind == 1 && in(x, y, 566, 118, 100, 50)) return 4;
     if (m->plugin_track && in(x, y, TM_SELPLUG_X, TM_SELPLUG_Y, TM_SELPLUG_W, TM_SELPLUG_H)) return 6;   /* [plugintype] */
@@ -269,33 +291,34 @@ static uint32_t track_color(const trackmenu_model_t *m) { return m->home->track[
 static int hide_for_kind(trackmenu_model_t *m, const part_t *p, choice_t *ch)
 {
     const char *k = p->key;
-    if (strstr(k, "p1038_tsoff") || strstr(k, "p1034_trigger") || strstr(k, "padindicatorc") || strstr(k, "padindicatorr"))
+    if (PM_HAS(k, "p1038_tsoff") || PM_HAS(k, "p1034_trigger") || PM_HAS(k, "padindicatorc") || PM_HAS(k, "padindicatorr"))
         return 1;
-    if (strstr(k, "tmbrowse") || strstr(k, "lfoarrow") || !strcmp(k, "bt_1_p0005_padbtn")) return 1;
+    if (PM_HAS(k, "tmbrowse") || PM_HAS(k, "lfoarrow") || !strcmp(k, "bt_1_p0005_padbtn")) return 1;
     if (p->kind == P_TEXT) {
         static char b[64];
         if (m->kind >= 2) {
             if (m->midi_ch > 0) snprintf(b, sizeof b, "MIDI CH.%d", m->midi_ch); else snprintf(b, sizeof b, "MIDI CH.OFF");
             if (m->kind == 3 && m->preset && m->preset[0])                  /* [miditracks] "MIDI CH.2 LD JustifiedAncient" */
                 snprintf(b + strlen(b), sizeof b - strlen(b), " %s", m->preset);
+            if (m->kind == 2 && m->route[0]) snprintf(b, sizeof b, "%s", m->route);   /* [multitrack] "T1 CH.2" */
             /* [uipolish] stock tt_midi / tt_as1: ink 148..162 (was 3 px low at 20 / base 21) */
             ch->text = b; ch->text_size = 21; ch->text_xscale = 86; ch->text_base = 19; ch->text_inset = 5;
-            ch->text_align = 0; ch->text_color = 0xffced3deu;
+            ch->text_align = 0; ch->text_color = m->kind == 2 && m->route[0] && m->notes_to_dead ? 0xff5a6973u : 0xffced3deu;
             return 0;
         }
         return 1;                                         /* THRU: walk_thru draws SOURCE : LINE IN */
     }
     if (m->kind == 1) {
-        if (strstr(k, "tmplayback") || strstr(k, "tmampenvelope") || strstr(k, "tmsequence") || strstr(k, "scalenum")
-            || strstr(k, "seqarrow")) return 1;
-        if (strstr(k, "p0025_parambase") && (p->index == 1 || p->index == 2 || p->index == 6)) return 1;
+        if (PM_HAS(k, "tmplayback") || PM_HAS(k, "tmampenvelope") || PM_HAS(k, "tmsequence") || PM_HAS(k, "scalenum")
+            || PM_HAS(k, "seqarrow")) return 1;
+        if (PM_HAS(k, "p0025_parambase") && (p->index == 1 || p->index == 2 || p->index == 6)) return 1;
         if (p->kind == P_DS && (p->color == 111 || p->color == 112)) return 1;
         return 0;
     }
     /* MIDI / AS-1 */
-    if (strstr(k, "tmsamplingedit") || strstr(k, "tmplayback") || strstr(k, "tmampenvelope") || strstr(k, "chorusfx1")
-        || strstr(k, "cohrusfx2") || strstr(k, "fxicon1")) return 1;
-    if (strstr(k, "p0025_parambase") && (p->index == 2 || p->index == 3 || p->index == 4)) return 1;   /* [ccrows] 2 / 3 */
+    if (PM_HAS(k, "tmsamplingedit") || PM_HAS(k, "tmplayback") || PM_HAS(k, "tmampenvelope") || PM_HAS(k, "chorusfx1")
+        || PM_HAS(k, "cohrusfx2") || PM_HAS(k, "fxicon1")) return 1;
+    if (PM_HAS(k, "p0025_parambase") && (p->index == 2 || p->index == 3 || p->index == 4)) return 1;   /* [ccrows] 2 / 3 */
     if (!strcmp(k, "bt_4_p0005_padbtn") || !strcmp(k, "bt_5_p0005_padbtn")) return 1;   /* [ccrows] CC1 / CC2 tiles: rows */
     if (p->kind == P_DS && p->color == 41 && p->x == 435) return 1;
     return 0;
@@ -312,30 +335,31 @@ static void decide(void *vctx, const char *path, const part_t *p, choice_t *ch)
     const int t = h->selected + 1;
 
     /* status bar: HOME > TRACK MENU */
-    if (strstr(path, "/ref_1_L_100/")) {
+    if (PM_HAS(path, "/ref_1_L_100/")) {
         if (!w->header) { ch->show = 0; return; }
-        if (strstr(k, "titlehome")) { ch->state = "off"; return; }
+        if (PM_HAS(k, "titlehome")) { ch->state = "off"; return; }
         if (!strcmp(k, "f_1_p0051_titlejoint")) return;
-        if (strstr(k, "titletrackmenu")) { if (m->title_pic) ch->show = 0; else ch->state = "on"; return; }
-        if (strstr(k, "_title") && !strstr(k, "titlebase")) { ch->show = 0; return; }
+        if (PM_HAS(k, "titletrackmenu")) { if (m->title_pic) ch->show = 0; else ch->state = m->crumb_text ? "off" : "on"; return; }
+        if (PM_HAS(k, "_title") && !PM_HAS(k, "titlebase")) { ch->show = 0; return; }
         home_decide(h, path, p, ch);
         return;
     }
-    if (strstr(path, "/ref_1_L_112/")) {
+    if (PM_HAS(path, "/ref_1_L_112/")) {
         if (!w->header) { ch->show = 0; return; }
-        if (strstr(path, "/ref_1_L_110_1/")) {                 /* the BPM .. BAR:BEAT:STEP part of the HOME header */
-            if (strstr(k, "projecticon") || strstr(k, "tracksettingicon") || strstr(k, "mixericon") || strstr(k, "songicon")
-                || strstr(k, "utilityicon") || (strstr(k, "p0016_trsptbtn") && strncmp(k, "bt_1_", 5))) { ch->show = 0; return; }
+        if (PM_HAS(path, "/ref_1_L_110_1/")) {                 /* the BPM .. BAR:BEAT:STEP part of the HOME header */
+            if (PM_HAS(k, "projecticon") || PM_HAS(k, "tracksettingicon") || PM_HAS(k, "mixericon") || PM_HAS(k, "songicon")
+                || PM_HAS(k, "utilityicon") || (PM_HAS(k, "p0016_trsptbtn") && strncmp(k, "bt_1_", 5))) { ch->show = 0; return; }
             home_decide(h, path, p, ch);
             return;
         }
-        if (strstr(k, "p0169_sample")) { ch->show = 0; return; }   /* [tracktypes] walk_typename (centred, + AS-1) */
-        if (strstr(k, "p0021_indicator")) { ch->state = m->bypass_mode ? "on" : "off"; return; }
+        if (m->hide_tracktype && (!strcmp(k, "bt_2_p0001_genbtn") || PM_HAS(k, "p0025_parambase") || PM_HAS(k, "p0187_tracktype"))) { ch->show = 0; return; }   /* [plughdr] */
+        if (PM_HAS(k, "p0169_sample")) { ch->show = 0; return; }   /* [tracktypes] walk_typename (centred, + AS-1) */
+        if (PM_HAS(k, "p0021_indicator")) { ch->state = m->bypass_mode ? "on" : "off"; return; }
         return;
     }
-    if (strstr(path, "/ref_1_L_120/")) {                       /* hub dock: the empty base only */
+    if (PM_HAS(path, "/ref_1_L_120/")) {                       /* hub dock: the empty base only */
         if (!w->dock) { ch->show = 0; return; }
-        if (!strstr(k, "parameterbase_2")) ch->show = 0;
+        if (!PM_HAS(k, "parameterbase_2")) ch->show = 0;
         return;
     }
     if (p->kind == P_REF) {
@@ -348,16 +372,16 @@ static void decide(void *vctx, const char *path, const part_t *p, choice_t *ch)
     /* stock draws the button / box backgrounds first, everything else over them (list order alone would hide the
      * FX icons and the SEQUENCE numbers under their boxes); the 描画 lines are drawn by walk_lines() */
     {
-        const int bg = p->kind == P_BT || strstr(k, "p0025_parambase") != NULL;
+        const int bg = p->kind == P_BT || PM_HAS(k, "p0025_parambase");
         if (bg != (w->pass == 0)) { ch->show = 0; return; }
         if (p->kind == P_DS || p->kind == P_DF) { ch->show = 0; return; }
     }
-    if (strstr(k, "p0221_trackframe")) { ch->tint = track_color(m); return; }
-    if (strstr(k, "p2520_mixer")) { ch->show = 0; return; }       /* [mixtile] walk_mixer_tile draws the tile */
+    if (PM_HAS(k, "p0221_trackframe")) { ch->tint = track_color(m); return; }
+    if (PM_HAS(k, "p2520_mixer")) { ch->show = 0; return; }       /* [mixtile] walk_mixer_tile draws the tile */
     if (m->kind && hide_for_kind(m, p, ch)) { ch->show = 0; return; }       /* [tracktypes] THRU / MIDI blocks */
     if (m->plugin_track) {                       /* [plugintype] no sample tiles: walk_plugin draws the name row and tiles */
-        if (p->kind == P_TEXT || strstr(k, "tmbrowse") || strstr(k, "tmsamplingedit") || strstr(k, "tmplayback")
-            || strstr(k, "tmampenvelope") || !strcmp(k, "bt_1_p0005_padbtn") || !strcmp(k, "bt_2_p0005_padbtn")) { ch->show = 0; return; }
+        if (p->kind == P_TEXT || PM_HAS(k, "tmbrowse") || PM_HAS(k, "tmsamplingedit") || PM_HAS(k, "tmplayback")
+            || PM_HAS(k, "tmampenvelope") || !strcmp(k, "bt_1_p0005_padbtn") || !strcmp(k, "bt_2_p0005_padbtn")) { ch->show = 0; return; }
     }
     if (m->kind >= 2 && p->kind == P_TEXT) return;     /* [miditracks] hide_for_kind's "MIDI CH.n [AS-1 program]" stays */
 
@@ -367,31 +391,31 @@ static void decide(void *vctx, const char *path, const part_t *p, choice_t *ch)
         ch->text_inset = NAME_INSET; ch->text_align = 0; ch->text_color = 0xffffffffu;
         return;
     }
-    if (strstr(k, "_p1011_padno1")) { static char b[24]; snprintf(b, sizeof b, "p%04d_padno%d", 1010 + t, t); ch->pic = b; return; }
-    if (m->plugin_track && (strstr(k, "_p1031_smpl") || strstr(k, "p1038_tsoff") || strstr(k, "p1034_trigger")
-                            || strstr(k, "padindicatorc") || strstr(k, "padindicatorr"))) {
+    if (PM_HAS(k, "_p1011_padno1")) { static char b[24]; snprintf(b, sizeof b, "p%04d_padno%d", 1010 + t, t); ch->pic = b; return; }
+    if (m->plugin_track && (PM_HAS(k, "_p1031_smpl") || PM_HAS(k, "p1038_tsoff") || PM_HAS(k, "p1034_trigger")
+                            || PM_HAS(k, "padindicatorc") || PM_HAS(k, "padindicatorr"))) {
         ch->show = 0; return;                    /* [uipolish] A4: a PLUGIN track has no sample badges (walk_plugin_badge) */
     }
-    if (strstr(k, "_p1031_smpl")) { ch->pic = tv->type == 1 ? "p1032_thru" : tv->type == 2 ? "p1033_midi" : "p1031_smpl"; return; }
-    if (strstr(k, "_p1038_tsoff")) {
+    if (PM_HAS(k, "_p1031_smpl")) { ch->pic = tv->type == 1 ? "p1032_thru" : tv->type == 2 ? "p1033_midi" : "p1031_smpl"; return; }
+    if (PM_HAS(k, "_p1038_tsoff")) {
         if (tv->ts >= 3) { ch->show = 0; return; }            /* [grain] GRN / [wave] WAV: home_walk_ts after the walk */
         ch->pic = tv->ts == 1 ? "p1039_tsrsmpl" : tv->ts == 2 ? "p1040_tsmtmp" : "p1038_tsoff"; return;
     }
-    if (strstr(k, "_p1034_trigger")) {
+    if (PM_HAS(k, "_p1034_trigger")) {
         ch->pic = tv->gate ? (tv->loop ? "p1037_gateloop" : "p1035_gate") : (tv->loop ? "p1036_triggerloop" : "p1034_trigger");
         return;
     }
-    if (strstr(k, "padindicatorc")) { ch->tint = tv->ts ? tv->color : 0xff818181; return; }   /* stock screen: 102 grey */
-    if (strstr(k, "padindicator")) { ch->tint = tv->color; return; }
-    if (strstr(k, "p0242_trackborder")) { ch->tint = scale(tv->color, 50); return; }   /* [uipolish] stock: half (91,20,15 red, after the veil) */
-    if (strstr(k, "scalenum")) { ch->tint = 0xff738592; return; }  /* measured grey-blue */
+    if (PM_HAS(k, "padindicatorc")) { ch->tint = tv->ts ? tv->color : 0xff818181; return; }   /* stock screen: 102 grey */
+    if (PM_HAS(k, "padindicator")) { ch->tint = tv->color; return; }
+    if (PM_HAS(k, "p0242_trackborder")) { ch->tint = scale(tv->color, 50); return; }   /* [uipolish] stock: half (91,20,15 red, after the veil) */
+    if (PM_HAS(k, "scalenum")) { ch->tint = 0xff738592; return; }  /* measured grey-blue */
 
     /* [modmatrix] split LFO cell: its stock tile, label and picture box are drawn by walk_mod_split */
-    if (m->mod_split && (!strcmp(k, "bt_7_p0005_padbtn") || strstr(k, "o_1_p2005_tmlfo") || !strcmp(k, "ft_5_p0025_parambase"))) {
+    if (m->mod_split && (!strcmp(k, "bt_7_p0005_padbtn") || PM_HAS(k, "o_1_p2005_tmlfo") || !strcmp(k, "ft_5_p0025_parambase"))) {
         ch->show = 0; return;
     }
     /* chain tiles */
-    if (strstr(k, "p0005_padbtn")) {
+    if (PM_HAS(k, "p0005_padbtn")) {
         const int f = p->index - 1;
         if (f == TM_FX2 && m->nfx < 2) { ch->show = 0; return; }
         if (m->nfx >= 3 && (f == TM_FX1 || f == TM_FX2)) { ch->show = 0; return; }   /* [fxframe] rows instead */
@@ -400,24 +424,24 @@ static void decide(void *vctx, const char *path, const part_t *p, choice_t *ch)
         if (m->kind >= 2 && f == TM_FX2 && m->mfx_rows) ch->show = 0;   /* [midifx] the MIDI FX rows instead */
         return;
     }
-    if (m->nfx >= 3 && (strstr(k, "p2102_chorusfx1") || strstr(k, "p2119_cohrusfx2") || strstr(k, "p5119_fxicon1"))) { ch->show = 0; return; }   /* [fxframe] */
-    if (strstr(k, "p2102_chorusfx1")) { ch->pic = trackmenu_fx_label(0, m->fx_type[0], 1); ch->state = NULL; return; }
-    if (strstr(k, "p2119_cohrusfx2")) {
+    if (m->nfx >= 3 && (PM_HAS(k, "p2102_chorusfx1") || PM_HAS(k, "p2119_cohrusfx2") || PM_HAS(k, "p5119_fxicon1"))) { ch->show = 0; return; }   /* [fxframe] */
+    if (PM_HAS(k, "p2102_chorusfx1")) { ch->pic = trackmenu_fx_label(0, m->fx_type[0], 1); ch->state = NULL; return; }
+    if (PM_HAS(k, "p2119_cohrusfx2")) {
         if (m->nfx < 2) { ch->show = 0; return; }
         ch->pic = trackmenu_fx_label(1, m->fx_type[1], 1); ch->state = NULL; return;
     }
-    if (strstr(k, "p5119_fxicon1")) {
+    if (PM_HAS(k, "p5119_fxicon1")) {
         const int s = p->index - 1;
         if (s >= m->nfx) { ch->show = 0; return; }
         ch->pic = fx_icon(m->fx_type[s], &ch->state);
         if (m->bypass_fx[s]) ch->opacity = 35;
         return;
     }
-    if (p->kind == P_O && (strstr(k, "p2001_") || strstr(k, "p2002_") || strstr(k, "p2005_") || strstr(k, "p2007_")
-                           || strstr(k, "p2008_") || strstr(k, "p2012_"))) { ch->state = "on"; return; }
-    /* not in stock's idle screen: LFO routing lines/arrows (shown when the LFO has a destination), sequence shift
-     * arrows and the step-number boxes */
-    if (strstr(k, "p2051_lfoarrow") || (p->kind == P_DS && p->color == 42) || strstr(k, "seqarrow")
+    if (p->kind == P_O && (PM_HAS(k, "p2001_") || PM_HAS(k, "p2002_") || PM_HAS(k, "p2005_") || PM_HAS(k, "p2007_")
+                           || PM_HAS(k, "p2008_") || PM_HAS(k, "p2012_"))) { ch->state = "on"; return; }
+    /* not in stock's idle screen: LFO routing lines/arrows (shown when the LFO has a destination: walk_lfo_arrows), sequence
+     * shift arrows and the step-number boxes */
+    if (PM_HAS(k, "p2051_lfoarrow") || (p->kind == P_DS && p->color == 42) || PM_HAS(k, "seqarrow")
         || (p->kind == P_DF && p->color == 131)) { ch->show = 0; return; }
 }
 
@@ -585,6 +609,41 @@ static void walk_lines(const trackmenu_model_t *m, emit_fn emit, void *ectx)
     }
 }
 
+/* [fix163] LFO destination -> tile: a line from the LFO tile, along y 299 between the tiles and SEQUENCE, up to an arrow
+ * under every tile a destination acts on (LS_L_300 ds c042 + p2051_lfoarrow; stock has one target, ours DEST 2 as well).
+ * With the split LFO / MOD cell the line leaves the LFO half on its left, so it does not seem to come from MOD. Where FX1 -
+ * FX3 are rows (THRU, MOD MATRIX off) only the lowest has free space below: the line goes up the gap beside the rows and
+ * the arrow points at the row from the right. */
+static void walk_lfo_arrows(const trackmenu_model_t *m, emit_fn emit, void *ectx)
+{
+    const int cx[6] = {90, 230, g_tiles ? 343 : 370, g_tiles ? 419 : 510, g_tiles ? 495 : 0, g_tiles ? 568 : 614};
+    const int rows = m->nfx >= 3 && !g_tiles, from = g_tiles ? 600 : 722, gap = 581, y = 299;
+    const uint32_t col = skin_color(42);
+    int i, x0 = from, top = y;
+    if (!m->lfo_to || m->kind >= 2 || m->plugin_track) return;
+    if (g_tiles) { fill(emit, ectx, from, 211, 6, 1, col); fill(emit, ectx, from, 211, 1, y - 211, col); }
+    else fill(emit, ectx, from, 285, 1, y - 285, col);
+    for (i = 0; i < 6; i++) {
+        if (!(m->lfo_to >> i & 1)) continue;
+        if (rows && i >= 2 && i <= 4) {
+            int k, x, ry, w, h;
+            trackmenu_fx_row_bounds(i - 2, &x, &ry, &w, &h);
+            ry += h / 2;
+            for (k = 0; k < 4; k++) fill(emit, ectx, x + w + 1 + k, ry - k, 1, 2 * k + 1, 0xffbec5cau);   /* p2051's grey */
+            fill(emit, ectx, x + w + 5, ry, gap - (x + w + 5), 1, col);
+            if (ry < top) top = ry;
+            if (gap < x0) x0 = gap;
+            continue;
+        }
+        if (!cx[i]) continue;
+        fill(emit, ectx, cx[i], 295, 1, y - 295, col);
+        image(emit, ectx, "p2051_lfoarrow", cx[i] - 4, 285);
+        if (cx[i] < x0) x0 = cx[i];
+    }
+    if (top < y) fill(emit, ectx, gap, top, 1, y - top, col);
+    fill(emit, ectx, x0, y, from - x0 + 1, 1, col);
+}
+
 /* [fxframe] the three FX rows: tile frame (focus = 3fcs), "FXn : NAME" label, bypassed rows dimmed (stock dims a
  * bypassed FX tile to ~30 %).
  * [fxanim] each row has its 22x22 icon left of the label (our 1.63 rows: icon at x 314, label from 344), and the label
@@ -697,12 +756,27 @@ static void walk_fx_rows(trackmenu_model_t *m, emit_fn emit, void *ectx)
 
 /* [uipolish] A4: a PLUGIN track's type badge: "PLUGIN" over the type box (51,119 42x15, tinted by the walk), in the
  * badge pictures' dark text; the TS / trigger badges are hidden (no sample) */
-static void walk_plugin_badge(emit_fn emit, void *ectx)
+/* [assetsday] a colour as it ends up under the block's 21 % veil (below): the ground the OWN skins' contrast check needs
+ * for text inside the block (the veil comes after it). DAY: the veil and the colour in the light palette. */
+static uint32_t tm_veiled(uint32_t c)
+{
+    const uint32_t v = skin_day() ? skin_op_color(0x36000000u, 0) : 0x36000000u, a = v >> 24;
+    int k;
+    uint32_t o = 0xff000000u;
+    if (skin_day()) c = skin_op_color(c, 0);
+    for (k = 0; k < 3; k++) {
+        const int sh = 16 - 8 * k;
+        o |= (((c >> sh & 255) * (255 - a) + (v >> sh & 255) * a + 127) / 255) << sh;
+    }
+    return o;
+}
+static void walk_plugin_badge(emit_fn emit, void *ectx, uint32_t tint, int inst)
 {
     draw_op_t o;
     memset(&o, 0, sizeof o);
-    o.kind = OP_TEXT; o.text = "PLUGIN"; o.x = 51; o.y = 132; o.w = 42; o.h = 15; o.clip_y = 119; o.size = 13; o.xscale = 74;
+    o.kind = OP_TEXT; o.text = inst ? "INST" : "PLUGIN"; o.x = 51; o.y = 132; o.w = 42;   /* [instruments] INST */ o.h = 15; o.clip_y = 119; o.size = 13; o.xscale = 74;
     o.align = 1; o.argb = 0xff101010u;
+    if (tint) o.on = tm_veiled(tint);                  /* [assetsday] the tinted type box, veiled */
     emit(ectx, &o);
 }
 
@@ -731,12 +805,17 @@ static int pwidth(const char *t, int size, int xs)          /* the text's width 
 static const image_t *small_icon(const image_t *src)
 {
     static struct { const image_t *src; image_t im; uint32_t px[16 * 16]; } c[64];
-    static int n;
+    static int n, used;
+    static unsigned gen;                                /* [assetsday] a live set change: new source pictures, start over */
     int i, x, y;
     if (!src || !src->px || src->w <= 0 || src->h <= 0) return NULL;
+    if (fxicon_of(src) >= 0) return fxicon_picture(fxicon_of(src), PICON_S, 0);   /* [fxicons3] drawn for 16 px */
+    if (gen != skin_generation()) { gen = skin_generation(); n = 0; }
     for (i = 0; i < n; i++) if (c[i].src == src) return &c[i].im;
     if (n >= 64) return NULL;
     i = n++;
+    if (i < used) skin_image_dirty(&c[i].im);           /* an entry rewritten: the renderers drop their copy */
+    else used = i + 1;
     c[i].src = src; c[i].im.w = PICON_S; c[i].im.h = PICON_S; c[i].im.px = c[i].px;
     for (y = 0; y < PICON_S; y++)
         for (x = 0; x < PICON_S; x++) {
@@ -758,8 +837,11 @@ static const image_t *plug_icon(void)
 {
     static image_t im;
     static uint32_t px[16 * 16];
-    int x, y;
-    if (im.px) return &im;
+    static unsigned gen;                                /* [assetsday] the set's icon grey; rebuilt on a live set change */
+    const uint32_t ic = skin_code_rgb(0xbdbec6u, 1);
+    int x, y, had = im.px != NULL;
+    if (im.px && gen == skin_generation()) return &im;
+    gen = skin_generation();
     for (y = 0; y < 16; y++)
         for (x = 0; x < 16; x++) {
             int n = 0, i, j;
@@ -771,22 +853,24 @@ static const image_t *plug_icon(void)
                     const int cable = sy > 11.0f && sy <= 15.0f && sx >= 7.0f && sx <= 9.0f;
                     if (body || prong || cable) n++;
                 }
-            px[y * 16 + x] = n ? (uint32_t)(n * 255 / 16) << 24 | 0xbdbec6u : 0;
+            px[y * 16 + x] = n ? (uint32_t)(n * 255 / 16) << 24 | ic : 0;
         }
     im.w = 16; im.h = 16; im.px = px;
+    if (had) skin_image_dirty(&im);
     return &im;
 }
 static void walk_plugin(trackmenu_model_t *m, emit_fn emit, void *ectx)
 {
     static const char *const BADGE[] = {NULL, NULL, "LOADING", "NOT FOUND", "BLOCKED", "FAILED"};
+    const int inst = m->plugin_track == 2;                   /* [instruments] an INSTRUMENT track: engine words */
     const uint32_t col = track_color(m), BRIGHT = 0xffced3deu, GREY = 0xff84868cu, DIM = 0xff5a6973u;
     const int st = m->plug_state >= 0 && m->plug_state <= TM_PLUG_FAILED ? m->plug_state : TM_PLUG_NONE;
-    const char *badge = BADGE[st];
+    const char *badge = inst && st == TM_PLUG_NOTFOUND ? "ENGINE MISSING" : BADGE[st];
     const int none = !m->plug_name[0];
     int s;
     /* name row: name, maker (small grey), state badge; all left of SELECT PLUGIN (x 556) */
     {
-        const char *nm = none ? "NO PLUGIN" : m->plug_name;
+        const char *nm = none ? (inst ? "NO INSTRUMENT" : "NO PLUGIN") : m->plug_name;
         const int bw = badge ? pwidth(badge, 12, 90) + 12 : 0, mw = m->plug_maker[0] ? pwidth(m->plug_maker, 13, 90) : 0;
         int room = 556 - 33 - (mw ? mw + 10 : 0) - (bw ? bw + 10 : 0), nw = pwidth(nm, 21, 86), x;
         if (room < 120) room = 120;
@@ -796,13 +880,20 @@ static void walk_plugin(trackmenu_model_t *m, emit_fn emit, void *ectx)
         if (mw) { ptext(emit, ectx, m->plug_maker, x, 163, 556 - x, 13, 90, 0, GREY); x += mw + 10; }
         if (bw && x + bw <= 556) {
             fill(emit, ectx, x, 149, bw, 16, st == TM_PLUG_LOADING ? 0xff3a8fd9u : 0xffc99a2eu);
-            ptext(emit, ectx, badge, x, 162, bw, 12, 90, 1, 0xff101010u);
+            {                                                /* [assetsday] its ground for the contrast check: veiled */
+                draw_op_t o;
+                memset(&o, 0, sizeof o);
+                o.kind = OP_TEXT; o.text = badge; o.x = x; o.y = 162; o.w = bw; o.h = 16; o.clip_y = 162 - 14;
+                o.size = 12; o.xscale = 90; o.align = 1; o.argb = 0xff101010u; o.ellipsis = 1;
+                o.on = tm_veiled(st == TM_PLUG_LOADING ? 0xff3a8fd9u : 0xffc99a2eu);
+                emit(ectx, &o);
+            }
         }
     }
     /* SELECT PLUGIN: the skin's button, lamp lit while nothing is chosen (the next thing to do) */
     skin_sliced("p0001_genbtn", "1nrm", TM_SELPLUG_X, TM_SELPLUG_Y, TM_SELPLUG_W, TM_SELPLUG_H, emit, ectx);
     if (none) skin_sliced("p0021_indicator", "on", TM_SELPLUG_X + 6, TM_SELPLUG_Y + 5, TM_SELPLUG_W - 12, 4, emit, ectx);
-    ptext(emit, ectx, "SELECT PLUGIN", TM_SELPLUG_X, 147, TM_SELPLUG_W, 13, 100, 1, 0xffffffffu);
+    ptext(emit, ectx, inst ? "SELECT INSTRUMENT" : "SELECT PLUGIN", TM_SELPLUG_X, 147, TM_SELPLUG_W, 13, 100, 1, 0xffffffffu);
     /* SCREEN / KNOBS titles (the tile title pictures' 9 px caps, white: the block veil dims them as stock's) */
     ptext(emit, ectx, "SCREEN", 35, 209, 112, 13, 100, 1, 0xffffffffu);
     ptext(emit, ectx, "KNOBS", 175, 209, 112, 13, 100, 1, 0xffffffffu);
@@ -840,6 +931,9 @@ static void walk_plugin(trackmenu_model_t *m, emit_fn emit, void *ectx)
     if (m->plug_inert) {                                      /* dimmed + inert: THRU's 70 % veil over the two tiles */
         fill(emit, ectx, TILE[TM_PLAYBACK][0], TILE[TM_PLAYBACK][1], TILE[TM_PLAYBACK][2], TILE[TM_PLAYBACK][3], 0xb3000000u);
         fill(emit, ectx, TILE[TM_AMP][0], TILE[TM_AMP][1], TILE[TM_AMP][2], TILE[TM_AMP][3], 0xb3000000u);
+    } else if (m->plug_bypass) {                              /* [sp16conf] bypassed: dimmed as a bypassed FX row (~35 %) */
+        fill(emit, ectx, TILE[TM_PLAYBACK][0], TILE[TM_PLAYBACK][1], TILE[TM_PLAYBACK][2], TILE[TM_PLAYBACK][3], 0xa6000000u);
+        fill(emit, ectx, TILE[TM_AMP][0], TILE[TM_AMP][1], TILE[TM_AMP][2], TILE[TM_AMP][3], 0xa6000000u);
     }
     if (st == TM_PLUG_LOADING) {                              /* over the veil: a running bar, 30 px sliding across 97 */
         const int x0 = 42, w0 = 97, seg = 30, p = ((m->plug_anim + 24) & 63) * (w0 + seg) / 64 - seg;
@@ -884,7 +978,7 @@ static void walk_typename(trackmenu_model_t *m, emit_fn emit, void *ectx)
     if (m->plugin_track) {                                    /* [plugintrack] no stock picture: text in its place */
         memset(&o, 0, sizeof o);
         /* [uipolish] the type pictures' grey (189,190,198) and cap height (ink y 65..74) */
-        o.kind = OP_TEXT; o.text = "PLUGIN"; o.x = 516; o.y = 75; o.w = 112; o.h = 16; o.size = 14; o.xscale = 90;
+        o.kind = OP_TEXT; o.text = m->plugin_track == 2 ? "INSTRUMENT" : "PLUGIN"; o.x = 516; o.y = 75; o.w = 112;   /* [instruments] */ o.h = 16; o.size = 14; o.xscale = 90;
         o.align = 1; o.argb = 0xffbdbec6u;
         emit(ectx, &o);
         return;
@@ -914,11 +1008,13 @@ static const image_t *cc_icon(int page)
         {0x1e, 0x01, 0x01, 0x0e, 0x01, 0x01, 0x1e}, {0x02, 0x06, 0x0a, 0x12, 0x1f, 0x02, 0x02}};
     static image_t im[4];
     static uint32_t px[4][CCICON_S * CCICON_S];
-    const uint32_t light = 0xbdbec6u, hole = 0x1d2223u;
-    int x, y, k;
+    static unsigned gen[4];                             /* [assetsday] the set's colours; rebuilt on a live set change */
+    const uint32_t light = skin_code_rgb(0xbdbec6u, 1), hole = skin_code_rgb(0x1d2223u, 0);
+    int x, y, k, had;
     if (page < 1 || page > 4) return NULL;
     k = page - 1;
-    if (im[k].px) return &im[k];
+    if (im[k].px && gen[k] == skin_generation()) return &im[k];
+    had = im[k].px != NULL; gen[k] = skin_generation();
     for (y = 0; y < CCICON_S; y++)
         for (x = 0; x < CCICON_S; x++) {
             int n = 0, i, j;
@@ -934,6 +1030,7 @@ static const image_t *cc_icon(int page)
             if (DIG[k][y] >> (4 - x) & 1) px[k][(4 + y) * CCICON_S + 6 + x] = 0xff000000u | hole;
     px[k][7 * CCICON_S + 2] = px[k][7 * CCICON_S + 13] = 0xff000000u | hole;   /* the outer pins */
     im[k].w = CCICON_S; im[k].h = CCICON_S; im[k].px = px[k];
+    if (had) skin_image_dirty(&im[k]);
     return &im[k];
 }
 
@@ -998,6 +1095,19 @@ static void walk_midi(trackmenu_model_t *m, emit_fn emit, void *ectx)
         o.size = 13; o.xscale = 85; o.argb = 0xffced3deu; o.ellipsis = 1;
         emit(ectx, &o);
     }
+    if (m->kind == 2 && m->notes_to) {                    /* [multitrack] NOTES TO: SYNTH's look, left of it */
+        draw_op_t o;
+        skin_sliced("p0001_genbtn", "1nrm", 142, 118, 100, 50, emit, ectx);
+        memset(&o, 0, sizeof o);
+        o.kind = OP_TEXT; o.text = "NOTES TO"; o.x = 142; o.y = 135; o.w = 100; o.h = 16; o.clip_y = 122; o.align = 1;
+        o.size = 12; o.xscale = 90; o.argb = 0xff84868cu;
+        emit(ectx, &o);
+        skin_sliced("p0025_parambase", NULL, 147, 140, 90, 24, emit, ectx);
+        memset(&o, 0, sizeof o);
+        o.kind = OP_TEXT; o.text = m->notes_to; o.x = 151; o.y = 157; o.w = 82; o.h = 20; o.clip_y = 141; o.align = 1;
+        o.size = 13; o.xscale = 85; o.argb = m->notes_to_dead ? 0xff5a6973u : 0xffced3deu; o.ellipsis = 1;
+        emit(ectx, &o);
+    }
     if (m->kind == 3) {                                   /* AS-1: U1..U5 / F1..F5, P01..P99 */
         skin_sliced("p0025_parambase", NULL, 465, 140, 90, 24, emit, ectx);
         skin_sliced("p0025_parambase", NULL, 571, 140, 90, 24, emit, ectx);
@@ -1032,7 +1142,8 @@ static void walk_midi(trackmenu_model_t *m, emit_fn emit, void *ectx)
             draw_op_t o;
             trackmenu_mfx_row_bounds(s, &x, &y, &w, &h);
             skin_sliced("p0005_padbtn", trackmenu_mfx_focus(s) == m->focus ? "3fcs" : "1nrm", x, y, w, h, emit, ectx);
-            const image_t *ic = m->mfx_fn[s] ? fxanim_rest(NULL, m->mfx_fn[s], FXA_STILL)
+            const int known = fxicon_mfx(m->mfx_uid[s]);
+            const image_t *ic = known >= 0 ? fxicon_picture(known, 22, 0) : m->mfx_fn[s] ? fxanim_rest(NULL, m->mfx_fn[s], FXA_STILL)
                               : m->mfx_none[s] ? fxanim_rest(fxanim_stock_pic(0), NULL, FXA_STILL) : NULL;
             memset(&o, 0, sizeof o);
             if (ic) {                                    /* [uipolish] icon left, as the FX rows (22x22 at +6) */
@@ -1091,9 +1202,10 @@ static const image_t *mixer_live_pic(void)
     static int tried;
     const image_t *src, *ref;
     uint32_t tr = 0xffced3deu, sm = 1;
-    int i, x, y;
-    if (im.px || tried) return im.px ? &im : NULL;
-    tried = 1;
+    static unsigned gen;                                /* [assetsday] rebuilt on a live set change (DAY / dark) */
+    int i, x, y, had = im.px != NULL;
+    if (gen == skin_generation() && (im.px || tried)) return im.px ? &im : NULL;
+    gen = skin_generation(); tried = 1; im.px = NULL;
     src = skin_picture("p2520_mixer");
     if (!src || src->w != 52 || src->h != 96) return NULL;
     ref = skin_picture("p2005_tmlfo_on");
@@ -1114,6 +1226,7 @@ static const image_t *mixer_live_pic(void)
             px[y * 52 + x] = a << 24 | ((tr >> 16 & 255) * k / 255) << 16 | ((tr >> 8 & 255) * k / 255) << 8 | (tr & 255) * k / 255;
         }
     im.w = 52; im.h = 96; im.px = px;
+    if (had) skin_image_dirty(&im);
     return &im;
 }
 void trackmenu_mixer_meter_box(int *x, int *y, int *w, int *h) { *x = MIXT_X + 11; *y = MIXT_Y + 74; *w = MIXT_MW; *h = 8; }
@@ -1393,6 +1506,7 @@ static void walk(trackmenu_model_t *m, int header, int block, int dock, emit_fn 
     skin_walk("300", 0, 0, decide, &w, emit, ectx);
     if (block) {
         walk_lines(m, emit, ectx);
+        walk_lfo_arrows(m, emit, ectx);                                /* [fix163] */
         walk_thumbs(m, emit, ectx);
         if (m->mod_split) walk_mod_split(m, emit, ectx);               /* [modmatrix] LFO over MOD */
         if (m->plugin_track) walk_plugin(m, emit, ectx);               /* [plugintype] the PLUGIN block */
@@ -1406,7 +1520,7 @@ static void walk(trackmenu_model_t *m, int header, int block, int dock, emit_fn 
             for (b = 0; b < 3; b++) fill(emit, ectx, TILE[B[b]][0], TILE[B[b]][1], TILE[B[b]][2], TILE[B[b]][3], 0xb3000000u);
         }
         walk_mixer_tile(m, emit, ectx);                                /* [mixtile] */
-        if (m->plugin_track) walk_plugin_badge(emit, ectx);            /* [uipolish] A4 */
+        if (m->plugin_track) walk_plugin_badge(emit, ectx, m->home ? m->home->track[m->home->selected].color : 0, m->plugin_track == 2);   /* [uipolish] A4 */
         if (m->seq_lock && m->focus == TM_SEQUENCE && m->kind == 0) {   /* [tidy3] blue tile keeps stock's 2 px focus edge */
             fill(emit, ectx, 28, 310, 744, 2, 0xffffffffu); fill(emit, ectx, 28, 370, 744, 2, 0xffffffffu);
             fill(emit, ectx, 28, 312, 2, 58, 0xffffffffu); fill(emit, ectx, 770, 312, 2, 58, 0xffffffffu);
@@ -1417,25 +1531,46 @@ static void walk(trackmenu_model_t *m, int header, int block, int dock, emit_fn 
         fill(emit, ectx, 18, 108, 764, 274, 0x36000000u);
     }
     if (header) {
-        walk_typename(m, emit, ectx);                                   /* [tracktypes] */
+        if (!m->hide_tracktype) walk_typename(m, emit, ectx);           /* [tracktypes] */
         home_walk_header(m->home, emit, ectx);
         if (m->title_pic) image(emit, ectx, m->title_pic, 74 + 5, 10);
+        else if (m->crumb_text) {                                       /* [sp16conf] > NAME as the FX pages' text crumbs */
+            image(emit, ectx, "p0051_titlejoint", 175, 13);
+            ptext(emit, ectx, m->crumb_text, 190, 21, 205, 14, 100, 0, 0xffb5bebdu);   /* ends at 395: KEY / clock / CPU meter from 399 */
+        }
     }
 }
 
-void trackmenu_walk_header(trackmenu_model_t *m, emit_fn emit, void *ectx) { walk(m, 1, 0, 0, emit, ectx); }
-void trackmenu_walk_block(trackmenu_model_t *m, emit_fn emit, void *ectx) { walk(m, 0, 1, 0, emit, ectx); }
+static void motionrec_button(const trackmenu_model_t *m, emit_fn emit, void *ectx)      /* [motionswitch] */
+{
+    draw_op_t o;
+    const int on = m->motion_rec == 2, x = TM_MREC_X, y = TM_MREC_Y;
+    if (!m->motion_rec) return;
+    fill(emit, ectx, x, y, TM_MREC_W, TM_MREC_H, on ? 0xffb53839u : 0xff2c363cu);
+    fill(emit, ectx, x + 1, y + 1, TM_MREC_W - 2, TM_MREC_H - 2, on ? 0xff3a1416u : 0xff10161au);
+    memset(&o, 0, sizeof o);
+    o.kind = OP_TEXT; o.x = x + 10; o.y = y + 15; o.w = 84; o.h = 16; o.clip_y = y; o.size = 13; o.xscale = 85;
+    o.text = "MOTION REC"; o.argb = on ? 0xffced3deu : 0xff8a949cu;
+    emit(ectx, &o);
+    o.text = on ? "ON" : "OFF"; o.x = x + 94; o.w = TM_MREC_W - 104; o.align = 2; o.argb = on ? 0xffff5a50u : 0xffced3deu;
+    emit(ectx, &o);
+}
+void trackmenu_walk_header(trackmenu_model_t *m, emit_fn emit, void *ectx) { if (!sp16_offscreen) walk(m, 1, 0, 0, emit, ectx); }
+void trackmenu_walk_block(trackmenu_model_t *m, emit_fn emit, void *ectx) { if (!sp16_offscreen) { walk(m, 0, 1, 0, emit, ectx); motionrec_button(m, emit, ectx); } }
 
 void trackmenu_walk_frame(trackmenu_model_t *m, emit_fn emit, void *ectx)
 {
+    if (sp16_offscreen) return;                                                 /* [pushpage] */
     fill(emit, ectx, 0, 0, SCREEN_W, SCREEN_H, 0xff000000u);
     walk(m, 1, 1, 0, emit, ectx);
+    motionrec_button(m, emit, ectx);
 }
 
 void trackmenu_walk(trackmenu_model_t *m, emit_fn emit, void *ectx)
 {
     fill(emit, ectx, 0, 0, SCREEN_W, SCREEN_H, 0xff000000u);
-    walk(m, 1, 1, 1, emit, ectx);
+    walk(m, !sp16_offscreen, !sp16_offscreen, 1, emit, ectx);
+    if (!sp16_offscreen) motionrec_button(m, emit, ectx);                   /* [pushpage] */
 }
 
 void trackmenu_model_default(trackmenu_model_t *m, home_model_t *home)
@@ -1457,9 +1592,8 @@ static void dock_decide(void *vctx, const char *path, const part_t *p, choice_t 
     dock_ctx *d = vctx;
     const char *k = p->key;
     if (p->kind == P_DS && p->color == 4) { ch->show = 0; return; }
-    if (strstr(k, "parametername")) {
-        const char *r = strstr(path, "/ref_");
-        int n = r ? atoi(r + 5) : 0;
+    if (PM_HAS(k, "parametername")) {
+        const int n = PM_NUM(1, ref_num(path, 1));
         if (n >= 1 && n <= 6 && d->k[n - 1].label) {
             const image_t *lp = skin_picture(d->k[n - 1].label);
             ch->pic = d->k[n - 1].label;
@@ -1471,8 +1605,8 @@ static void dock_decide(void *vctx, const char *path, const part_t *p, choice_t 
         }
         ch->show = 0; return;
     }
-    if (strstr(k, "p0502_headt1")) { if (d->head) ch->pic = d->head; else ch->show = 0; return; }
-    if (strstr(k, "parameterbase_2") || strstr(k, "recordframe")) ch->show = 0;
+    if (PM_HAS(k, "p0502_headt1")) { if (d->head) ch->pic = d->head; else ch->show = 0; return; }
+    if (PM_HAS(k, "parameterbase_2") || PM_HAS(k, "recordframe")) ch->show = 0;
 }
 
 void trackmenu_walk_dock(const knob_view_t knob[6], const char *head_pic, emit_fn emit, void *ectx)
@@ -1507,3 +1641,4 @@ void trackmenu_walk_dock(const knob_view_t knob[6], const char *head_pic, emit_f
         }
     }
 }
+PM_CHECK(PM_WORDS * 32);                                              /* [optui] */

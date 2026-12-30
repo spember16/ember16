@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="50" height="32" viewBox="0 0 50 32">
+  <g fill="none" stroke="{{fg}}" stroke-width="1.6" stroke-linejoin="round">
+    <path d="M18.5 6.5 H28.5 L32.5 10.5 V26 H18.5 Z"/>
+    <path d="M28.5 6.5 V10.5 H32.5"/>
+  </g>
+  <g fill="{{fg}}"><rect x="21.5" y="14" width="8" height="1.6" rx="0.8"/><rect x="21.5" y="18" width="8" height="1.6" rx="0.8"/><rect x="21.5" y="22" width="5" height="1.6" rx="0.8"/></g>
+</svg>

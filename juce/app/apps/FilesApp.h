@@ -1,4 +1,6 @@
-// [files] UTILITY > APPS > FILES: the file manager (OPTIMIZATION_NOTES.md FILE MANAGEMENT / FOLDERS). Work is done by
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
+// [files] UTILITY > SYSTEM > APPS > FILES: the file manager (OPTIMIZATION_NOTES.md FILE MANAGEMENT / FOLDERS). Work is done by
 // FileOps.h (fops) on its own thread with a progress popup (BACK = cancel); only inside PIONEER DJ SAMPLER.
 // Look: the UTILITY list (src/utility.c) with our title; stock's popups (message / confirm / keyboard / progress) and
 // the small list popup for the action menu.
@@ -54,7 +56,7 @@ public:
     static FilesApp*& live() { static FilesApp* p = nullptr; return p; }  // [uipolish] the shown FILES, for the harness
     ~FilesApp() override { if (live() == this) live() = nullptr; }
    #endif
-    const char* title() const override { return "UTILITY > APPS > FILES"; }
+    const char* title() const override { return "UTILITY > SYSTEM > APPS > FILES"; }
 
     void enter() override
     {
@@ -76,7 +78,7 @@ public:
         r.run (g, [this] (emit_fn e, void* c)
         {
             utility_walk (&u, e, c);
-            utility_walk_crumb ("APPS > FILES", e, c);                   // [uipolish] F6, as CHOP's crumbs
+            utility_walk_crumb ("SYSTEM > APPS > FILES", e, c);                   // [uipolish] F6, as CHOP's crumbs
             walkTitle (e, c);                                             // [uipolish] path cut from the left + SORT
             if ((int) rows.size() > kVis)                                 // our own thumb: the model holds only the window
             {
@@ -588,7 +590,7 @@ private:
     }
     void runMenu (int i) { dircount::shared().invalidate(); repaintAll(); if (i >= 0 && i < (int) menuDo.size()) { auto f = menuDo[(size_t) i]; f(); } }
 
-    // [chop] UTILITY > APPS > CHOP on f; its BACK returns here. Deferred (this app is destroyed on the way) and through
+    // [chop] UTILITY > SYSTEM > APPS > CHOP on f; its BACK returns here. Deferred (this app is destroyed on the way) and through
     // UTILITY: the App page is already the shown one, so going "to" it again would not rebuild it
     void openInChop (const juce::File& f)
     {
@@ -1188,7 +1190,7 @@ private:
     {
         static juce::Typeface::Ptr tf = [] {
             juce::MemoryBlock mb;
-            return juce::File ("/root/gui/pdj/fontdata/decker.ttf").loadFileAsData (mb)
+            return juce::File (skin_font_path()).loadFileAsData (mb)
                        ? juce::Typeface::createSystemTypefaceFor (mb.getData(), mb.getSize()) : juce::Typeface::Ptr();
         }();
         return tf;

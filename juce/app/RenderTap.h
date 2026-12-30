@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // [files] PROJECT > RENDER AUDIO capture. Stock switches its audio system to a renderer mode and renders offline
 // (AudioRenderingManager, HexaTrackAudioSystem::switchToRendererMode); ours records IN REAL TIME what the engine plays:
 // the audio thread pushes the master (stem 0) and the chosen tracks (stems 1..16, post volume / pan / mute, pre master)
@@ -8,6 +10,7 @@
 #pragma once
 #include <JuceHeader.h>
 #include "../../src/threads.h"   // [pretest] thread_role
+#include "NetTime.h"             // [clock] the files' recording stamp
 #include <atomic>
 #include <memory>
 
@@ -43,10 +46,11 @@ public:
     uint32_t stems() const { return mask; }
 
     // audio thread. zero: push silence of n frames (a track that did not render this piece)
-    void push (int stem, const float* L, const float* R, int n, bool zero = false)
+    // [dsfline] owed: the master frames a deferMaster pushBlock booked while open (they go in even if open just fell)
+    void push (int stem, const float* L, const float* R, int n, bool zero = false, bool owed = false)
     {
         auto& s = st[stem];
-        if (s.fifo == nullptr || ! open.load (std::memory_order_relaxed)) return;   // (stem 0 counts frames)
+        if (s.fifo == nullptr || (! owed && ! open.load (std::memory_order_relaxed))) return;   // (stem 0 counts frames)
         int a, as, b, bs;
         s.fifo->prepareToWrite (n, a, as, b, bs);
         if (as + bs < n) { dropped.fetch_add (n, std::memory_order_relaxed); return; }
@@ -70,12 +74,14 @@ public:
         if ((! wants (1 + t) && (os < 0 || ! wants (os))) || at + n > kBlock) return;
         for (int i = 0; i < n; ++i) { tb[t][0][at + i] = L == nullptr ? 0.0f : L[i] * g; tb[t][1][at + i] = R == nullptr ? 0.0f : R[i] * g; }
     }
-    void pushBlock (const float* L, const float* R, int n)
+    // [dsfline] deferMaster (analog filter on MASTER): the frames count and the track / OUT stems go now, the master
+    // (stem 0) is left to pushMaster for the same frames (Engine::aux, after the filter); returns true when it is owed
+    bool pushBlock (const float* L, const float* R, int n, bool deferMaster = false)
     {
         n = juce::jmin (n, kBlock);
-        if (! open.load (std::memory_order_relaxed)) return;
+        if (! open.load (std::memory_order_relaxed)) return false;
         frames.fetch_add (n, std::memory_order_relaxed);
-        push (0, L, R, n);
+        if (! deferMaster) push (0, L, R, n);
         for (int t = 0; t < 16; ++t) if (wants (1 + t)) push (1 + t, tb[t][0], tb[t][1], n);
         for (int o = 17; o < kStems; ++o)                                     // [tidy3] OUT3-4 / 5-6 / 7-8
         {
@@ -93,11 +99,14 @@ public:
             }
             push (o, ob[0], ob[1], n);
         }
+        return deferMaster;
     }
+    void pushMaster (const float* L, const float* R, int n) { push (0, L, R, juce::jmin (n, kBlock), false, true); }   // [dsfline]
     std::atomic<bool> open { true };          // false = the audio thread stops pushing (UI)
     std::atomic<bool> started { false };      // the transport was seen playing (audio thread): frames count from there
     juce::int64 stopAt = 0;                   // > 0: the sequencer stops after this many frames (set before arming)
     std::atomic<juce::int64> frames { 0 };    // master frames pushed
+    double startMono = 0.0;                   // [clock] RENDER started (monotonic s): the files' bext / ICRD time
     std::atomic<int> dropped { 0 };
 
     // after open = false and two audio blocks: drain, then the WAV files. remainder 0 CUT, 1 WRAP, 2 LEAVE.
@@ -111,7 +120,7 @@ public:
         for (int s = 0; s < kStems; ++s)
         {
             if (! wants (s)) continue;
-            if (auto e = toWav (st[s].raw, names[s], length, remainder); e.isNotEmpty()) err += names[s].getFileName() + ": " + e + " ";
+            if (auto e = toWav (st[s].raw, names[s], length, remainder, startMono); e.isNotEmpty()) err += names[s].getFileName() + ": " + e + " ";
             st[s].raw.deleteFile();
         }
         dir.deleteRecursively();
@@ -119,7 +128,8 @@ public:
     }
 
     // raw float stereo -> 24-bit 44.1 kHz WAV (UNVERIFIED: stock's bit depth), REMAINDER applied
-    static juce::String toWav (const juce::File& raw, const juce::File& wav, juce::int64 length, int remainder)
+    // [clock] startMono: monotonic seconds when RENDER started (0 = unknown: the write time); stamped into bext / ICRD
+    static juce::String toWav (const juce::File& raw, const juce::File& wav, juce::int64 length, int remainder, double startMono = 0.0)
     {
         const juce::int64 have = raw.getSize() / 8;
         const juce::int64 outLen = remainder == 2 ? have : juce::jmin (length, have);
@@ -138,7 +148,10 @@ public:
         tmp.deleteFile();
         {
             juce::WavAudioFormat fmt;
-            std::unique_ptr<juce::AudioFormatWriter> w (fmt.createWriterFor (new juce::FileOutputStream (tmp), 44100.0, 2, 24, {}, 0));
+            std::unique_ptr<juce::OutputStream> os (std::make_unique<juce::FileOutputStream> (tmp));
+            const double start = startMono > 0.0 ? nettime::wallAt (startMono) : nettime::wallNow();     // [clock]
+            std::unique_ptr<juce::AudioFormatWriter> w (fmt.createWriterFor (os, juce::AudioFormatWriterOptions().withSampleRate (44100.0).withNumChannels (2).withBitsPerSample (24)
+                                                                                      .withMetadataValues (nettime::Clock::get().wavMeta (start, 44100.0, "RENDER AUDIO " + wav.getFileNameWithoutExtension()))));
             if (w == nullptr) return "cannot write";
             constexpr int B = 4096;
             std::vector<float> il ((size_t) B * 2), l (B), r (B);

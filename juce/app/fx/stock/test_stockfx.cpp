@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // [fxstock] Mac test harness (not part of the app build): clang++ -std=c++17 -O2 -I juce/app juce/app/fx/stock/test_stockfx.cpp -o /tmp/fxt && /tmp/fxt
 #include "fx/stock/StockFx.h"
 #include <cstdio>

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // [songx] FOLLOW ACTIONS and BANKS: the rules, plain C++ (no JUCE), shared by the sequencer (UI thread) and the Mac
 // tests (tools/follow_test.cpp). Not in stock 1.60: our own feature (OPTIMIZATION_NOTES.md "Next after Wave 3").
 //

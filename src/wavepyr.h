@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+/* Copyright (C) 2026 the EMBER16 authors */
 /* [wavelook] the pyramid and the TWO TONE columns (see wavelook.h for the look). Header-only (static inline) so the
  * C++ pages (juce/app/WaveLook.h) and the Mac tests use it without another object file. Our own code. */
 #ifndef WAVEPYR_H
@@ -9,7 +11,9 @@
 #include "pcmfmt.h"     /* [pcm] samples in their native format: the *_fmt forms; the float forms = PCM_F32 */
 
 /* one column: min / max in -1..1 (mn > mx = no audio there), rms 0..1 (bright band half-height, already faded) */
-typedef struct { float mn, mx, rms; } wl_col_t;
+typedef struct { float mn, mx, rms; uint8_t lo, mi, hi, bands; } wl_col_t;
+/* [wavebands] lo / mi / hi: how much bass / middle / treble the column has against its strongest (255), bands = 1 when
+ * known (3 BAND, and the bands are built); else the views draw it in the track colour */
 
 /* ---- pyramid: blocks of 64 << k frames, per channel min, max (float) and sum of squares (double) ---- */
 #define WPYR_SHIFT 6
@@ -21,6 +25,8 @@ typedef struct {
     int64_t len[WPYR_LEVELS];                /* blocks at level k */
     float *mn[2][WPYR_LEVELS], *mx[2][WPYR_LEVELS];
     double *ss[2][WPYR_LEVELS];
+    float *be[3][WPYR_LEVELS];               /* [wavebands] energy of L + R below / between / above the splits (NULL: not built) */
+    int bands;
     size_t bytes;
 } wpyr_t;
 /* build from the sample's channels (ch[1] may equal ch[0]); *cancel != 0 stops it (returns NULL) */
@@ -37,6 +43,7 @@ static inline void wpyr_free(wpyr_t *p)
     if (!p) return;
     for (c = 0; c < 2; c++)
         for (k = 0; k < WPYR_LEVELS; k++) { free(p->mn[c][k]); free(p->mx[c][k]); free(p->ss[c][k]); }
+    for (c = 0; c < 3; c++) for (k = 0; k < WPYR_LEVELS; k++) free(p->be[c][k]);
     free(p);
 }
 
@@ -90,6 +97,67 @@ static inline wpyr_t *wpyr_build_fmt(const void *const *ch, int fmt, int nch, in
             }
     }
     return p;
+}
+/* [wavebands] the three bands of a built pyramid: a 2-pole Butterworth split at 200 Hz (below = bass), what is above it
+ * split again at 2.5 kHz (middle / treble), on L + R. 0 = no memory or cancelled (the pyramid stays good without them) */
+#define WPYR_LOW_HZ 200.0
+#define WPYR_HIGH_HZ 2500.0
+static inline int wpyr_add_bands(wpyr_t *p, const void *const *ch, int fmt, double rate, const volatile int *cancel)
+{
+    const double fs = rate > 8000.0 ? rate : 44100.0;
+    const float g1 = (float)tan(3.14159265 * WPYR_LOW_HZ / fs), g2 = (float)tan(3.14159265 * WPYR_HIGH_HZ / fs), K = 1.41421356f;
+    const float d1 = 1.0f / (1.0f + g1 * (g1 + K)), d2 = 1.0f / (1.0f + g2 * (g2 + K));
+    float s1 = 0.0f, s2 = 0.0f, t1 = 0.0f, t2 = 0.0f;         /* the two state-variable filters */
+    int64_t j;
+    int c, k;
+    p->bands = 1;                                             /* (tried: not again for this sample) */
+    for (c = 0; c < 3; c++)
+        for (k = 0; k < p->nlev; k++) {
+            if (!(p->be[c][k] = (float *)malloc((size_t)p->len[k] * sizeof(float)))) goto no;
+            p->bytes += (size_t)p->len[k] * sizeof(float);
+        }
+    for (j = 0; p->nlev > 0 && j < p->len[0]; j++) {
+        float q[1 << WPYR_SHIFT], r[1 << WPYR_SHIFT], el = 0.0f, em = 0.0f, eh = 0.0f;
+        int i;
+        pcm_read(ch[0], fmt, j << WPYR_SHIFT, 1 << WPYR_SHIFT, q);
+        if (p->nch > 1) { pcm_read(ch[1], fmt, j << WPYR_SHIFT, 1 << WPYR_SHIFT, r); for (i = 0; i < (1 << WPYR_SHIFT); i++) q[i] = 0.5f * (q[i] + r[i]); }
+        for (i = 0; i < (1 << WPYR_SHIFT); i++) {
+            const float x = q[i] + 1.0e-20f;                  /* (no denormals) */
+            const float h = (x - (g1 + K) * s1 - s2) * d1, b = g1 * h + s1, lo = g1 * b + s2;
+            const float t = (h - (g2 + K) * t1 - t2) * d2, u = g2 * t + t1, mi = g2 * u + t2;
+            s1 = g1 * h + b; s2 = g1 * b + lo; t1 = g2 * t + u; t2 = g2 * u + mi;
+            el += lo * lo; em += mi * mi; eh += t * t;
+        }
+        p->be[0][0][j] = el; p->be[1][0][j] = em; p->be[2][0][j] = eh;
+        if ((j & 4095) == 0 && cancel && *cancel) goto no;
+    }
+    for (c = 0; c < 3; c++)
+        for (k = 1; k < p->nlev; k++)
+            for (j = 0; j < p->len[k]; j++) p->be[c][k][j] = p->be[c][k - 1][2 * j] + p->be[c][k - 1][2 * j + 1];
+    return 1;
+no:
+    for (c = 0; c < 3; c++) for (k = 0; k < WPYR_LEVELS; k++) { free(p->be[c][k]); p->be[c][k] = NULL; }
+    return 0;
+}
+/* the bands of the blocks over frames [a, b) into the column; the ear's balance: treble carries far less energy */
+static inline void wpyr_bands(const wpyr_t *p, double a, double b, wl_col_t *o)
+{
+    static const float W[3] = { 1.0f, 1.7f, 3.4f };
+    float v[3], top;
+    int64_t ja, jb, x;
+    int c, k = 0;
+    o->lo = o->mi = o->hi = o->bands = 0;
+    if (!p || p->nlev < 1 || !p->be[0][0]) return;
+    while (k + 1 < p->nlev && (double)((int64_t)2 << (WPYR_SHIFT + k)) <= b - a) k++;      /* 1 .. 3 blocks a column */
+    ja = (int64_t)floor(a) >> (WPYR_SHIFT + k); jb = ((int64_t)ceil(b) + ((int64_t)1 << (WPYR_SHIFT + k)) - 1) >> (WPYR_SHIFT + k);
+    if (ja < 0) ja = 0;
+    if (ja >= p->len[k]) ja = p->len[k] - 1;
+    if (jb > p->len[k]) jb = p->len[k];
+    if (jb <= ja) jb = ja + 1;
+    for (c = 0; c < 3; c++) { float e = 0.0f; for (x = ja; x < jb; x++) e += p->be[c][k][x]; v[c] = sqrtf(e) * W[c]; }
+    top = v[0] > v[1] ? v[0] : v[1]; if (v[2] > top) top = v[2];
+    if (top < 1.0e-5f) return;
+    o->lo = (uint8_t)(v[0] / top * 255.0f); o->mi = (uint8_t)(v[1] / top * 255.0f); o->hi = (uint8_t)(v[2] / top * 255.0f); o->bands = 1;
 }
 static inline wpyr_t *wpyr_build(const float *const *ch, int nch, int64_t n, const volatile int *cancel)
 {
@@ -175,6 +243,7 @@ static inline void wavelook_columns_fmt(const wpyr_t *p, const void *const *ch, 
         for (x = 0; x < cols; x++) {
             const double a = f0 + spp * x, b = a + spp;
             float mn, mx, rms;
+            wpyr_bands(p, a, b, &out[x]);                      /* [wavebands] */
             if (n <= 0 || a >= (double)n || b <= 0.0) { out[x].mn = 1.0f; out[x].mx = -1.0f; out[x].rms = 0.0f; continue; }
             if (spp >= 4.0) {                                  /* the peak envelope + loudness */
                 int64_t ia = (int64_t)floor(a), ib = (int64_t)b + 2;

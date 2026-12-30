@@ -1,8 +1,12 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+/* Copyright (C) 2026 the EMBER16 authors */
 /* MIDI input through the ALSA sequencer, the way stock does it (stock's own input ports are sequencer ports; on the
  * unit the DIN MIDI port is client 28 and the USB-B (gadget) port client 24 - names logged at start to confirm).
  * We create one input port, connect every readable hardware/app port to it, and follow ports that appear later
  * (USB plugged in) through the system announce port. Real-time messages are returned with a monotonic timestamp
  * taken when we read them. */
+#include "plat/plat_midi.h"                /* [ember16-612] PLAT_MIDI_RAWMIDI: 6.12 uses src/midi_raw.c */
+#if !PLAT_MIDI_RAWMIDI
 #include <alsa/asoundlib.h>
 #include <poll.h>
 #include <stdio.h>
@@ -10,6 +14,7 @@
 #include <time.h>
 #include <math.h>
 #include "midi_in.h"
+#include "plat/plat_midi.h"                /* [plat] the DIN / USB-B seq client numbers */
 
 static snd_seq_t *g_seq;
 static int g_port = -1, g_self = -1;
@@ -81,7 +86,7 @@ int midi_in_device_names(char (*out)[48], int max)
     int n = 0;
     for (int c = 16; c < 128 && n < max; c++) {
         if (!g_conn[c] || c == g_self) continue;
-        if (strcmp(midi_kind_of(c, g_names[c]), "DIN") != 0 || c == 28 || strstr(g_names[c], "din")) continue;
+        if (strcmp(midi_kind_of(c, g_names[c]), "DIN") != 0 || c == PLAT_MIDI_CLIENT_DIN || strstr(g_names[c], "din")) continue;
         snprintf(out[n++], 48, "%s", g_names[c]);
     }
     return n;
@@ -100,8 +105,8 @@ const char *midi_kind_of(int client, const char *n)
 #ifdef SP16_TEST_FAKE_CDJ
     if (client >= 128) return "DIN";           /* test builds: our internal test clock counts as DIN */
 #endif
-    if (client == 24) return "USB";            /* unit numbering seen with stock (to confirm by name on the unit) */
-    if (client == 28) return "DIN";
+    if (client == PLAT_MIDI_CLIENT_USB) return "USB";  /* unit numbering seen with stock (to confirm by name on the unit) */
+    if (client == PLAT_MIDI_CLIENT_DIN) return "DIN";
     return client >= 16 && client < 128 ? "DIN" : "APP";               /* other sound-card ports: DIN */
 }
 
@@ -283,3 +288,4 @@ int midi_test_monitor(double secs, int *counts)
     return 0;
 }
 #endif
+#endif /* !PLAT_MIDI_RAWMIDI */

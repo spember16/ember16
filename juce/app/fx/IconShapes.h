@@ -1,6 +1,9 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // [fxapps] Helpers for code-drawn effect icons (fx::Def::icon). An icon is a function of a point in the 57x57 tile
-// (x right, y down, pixel centres at +0.5) returning 0 = empty, 1 = light grey, 2 = dark grey: stock's flat icon look
-// (p61xx_fxicon*_off: 189,190,198 light / 140,146,148 dark; the picker tints the current tile blue). fx/FxIcon.h
+// (x right, y down, pixel centres at +0.5) returning 0 = empty, 1 = front, 2 = middle, 3 = back: flat shapes in our icon tones
+// (src/fxicons.h; the current tile in three blues). unknown loaded sets and new effects only: those we ship are
+// drawn in tools/fx_icons_draw.js. fx/FxIcon.h
 // rasterises it once (4x4 supersampled). Keep icons simple: a few strokes, no text, nothing animated.
 #pragma once
 #include <cmath>

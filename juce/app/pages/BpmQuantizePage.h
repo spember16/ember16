@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // BPM/QUANTIZE popup (src/tmseq.c draws it over HOME): opened by touching the BPM box. TAP = tap tempo (average of
 // the last taps, a 2 s pause starts over), touch BPM or SWING to choose what the big encoder edits ([bigknob] BPM 1.0, SHIFT 0.1 as stock; was 0.1, SHIFT
 // 0.01, locked while an outside source leads; SWING 0..100 %), NUDGE < / > held = the tempo bends -/+ 5 BPM (60..220)
@@ -19,6 +21,7 @@
 #include "../MasterKey.h"                                           // [bpmkey]
 #include "../sync/DjLinkKeyFinder.h"                                // [djkey]
 #include "../Features.h"
+#include "GlobalKeyPage.h"                                         // [globalkey]
 extern "C" {
 #include "../../../src/tmseq.h"
 }
@@ -79,6 +82,7 @@ public:
         if ((h == 1 || h == 2 || (view.ext == 1 && (h == 4 || h == 5 || h == 6)) || (view.ext == 2 && h == 9)) && view.ext != 0) {}   // [integrate] dimmed / absent under an outside source
         else if (h == 1) tap();
         else if (h == 2 || h == 3) { view.focus = h - 2; logLine (h == 2 ? "seq: popup focus BPM" : "seq: popup focus SWING"); }
+        else if (h == 16 && view.focus == 2 && feat::on (feat::GlobalKey)) { gkui::open (app, PageId::BpmQuantize); return true; }   // [globalkey] 2nd tap
         else if (h == 16) { view.focus = 2; logLine ("seq: popup focus KEY"); }   // [bpmkey]
         else if (h == 17) { if (key().on()) setKey (mkey::relative (key())); }
         else if (h == 18) setKey ({});

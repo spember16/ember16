@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // The step sequencer, UI side: the typed model of every scene x pattern x track step (raw stock StepData words, so
 // saving writes back exactly what was read), the snapshots the engine plays (SeqCore.h), and the panel workflow:
 // step keys, BAR1..4, PATTERN / SCENE / LENGTH modes, REC, SHIFT + step copy, pattern chains, step lamps and the header
@@ -8,6 +10,8 @@
 // pattern (Sequencer pattern switcher). 1.63 additions carried over (user request): SHIFT + step = copy / paste a
 // step, pattern chains (hold a pattern key + press another), SHIFT + pattern key keeps the chain.
 #pragma once
+#include "Mod163.h"                              // [mod163]
+#include "../../src/plat/plat_storage.h"        // [plat] the data / internal / stick paths
 #include <JuceHeader.h>
 #include <memory>
 #include <map>
@@ -15,11 +19,13 @@
 #include "SeqCore.h"
 #include "Engine.h"
 #include "Project.h"
+#include "TrackType.h"                                 // [instpads] ttype::isPluginLike
 #include "Log.h"
 #include "FollowCore.h"                                 // [songx] follow actions + banks
 #include "SceneOps.h"                                  // [songx] used scenes
 #include "LiveQuant.h"                                 // [quantfx3] live quantize
 #include "motion/Motion.h"                             // [motionrec]
+#include "plugin/InstLocks.h"                          // [instlocks]
 extern "C" {
 #include "../../src/sp16.h"
 #include "../../src/home.h"
@@ -47,6 +53,7 @@ public:
     // [ondemand] SAMPLE LOADING ON DEMAND: true = scene s can play now; false = its samples are being loaded first
     // (ProjectService::prepareScene). A scene key then keeps this scene playing and queues s once it is ready (tick).
     std::function<bool (int)> prepareScene;
+    std::function<void()> prepareDrop;           // [scenekeys] a scene chosen with its key is not wanted any more
     std::function<void()> repaintHeader;
     std::function<void()> repaintPosition;   // [pbplay] only BAR:BEAT:STEP changed (else repaintHeader)
     // pad mode: SCALE = the last played scale pad's pitch / note, SLICE = the last played slice)
@@ -65,6 +72,7 @@ public:
         undo.armed = false;                                             // [stockgaps] an undo point never crosses projects
         project = p;
         freezeUndo.valid = false;                                            // [freeze] never into another project
+        editUndo.valid = false;                                              // [push2w2]
         for (auto& sc : pats) for (auto& pt : sc) pt = Pat();
         std::memset (hasStepsCache, -1, sizeof hasStepsCache);              // [opt A5]
         ++editGen;
@@ -79,12 +87,15 @@ public:
         model.quantize_pic = kQuantPic[quant];
         int blobs = 0, onSteps = 0;
         for (auto& row : defs) for (auto& d : row) d.prob = 0;                       // [pads] not in the .prj
+        openMod163 (root, p->trailer);
         for (int s = 0; s < kS; ++s) readScene (root, s, blobs, onSteps);     // [scenes] shared with reloadScene ([songx] 64)
+        mutes163New = 0;
         for (int s = 0; s < kS; ++s) (void) engine.takePatternMutesDirty (s);   // [patmute] the old project's are gone
         pmSeenGen = engine.patternMutesGen();
         sceneBank = scene / 16; patBank = lastPlayBank = pattern / 16; followReset();     // [songx]
-        chainLo = chainHi = -1;
+        chainLo = chainHi = chainAt = -1;
         deferredScene = -1;                                                          // [ondemand]
+        if (waitScene >= 0) { waitScene = waitPattern = -1; waitLanded = false; setMode (Mode::Steps); }   // [scenekeys] another project
         loadTrackProbs();                                                            // [pads]
         logLine ("seq: loaded " + juce::String (blobs) + " patterns with steps (" + juce::String (onSteps) + " steps), scene "
                  + juce::String (scene + 1) + " pattern " + juce::String (pattern + 1) + ", swing " + juce::String (swing)
@@ -121,7 +132,7 @@ public:
                 {
                     pt.muteDirty = false;
                     auto pd = sd.getChildWithName ("PatternData" + juce::String (k));
-                    if (pd.isValid()) { putMutes (pd, pt.mutes); ++n; }
+                    if (pd.isValid()) { putMutes (pd, pt.mutes); keepMod163 (root, pd, s, k, pt.mutes); ++n; }
                     if (! pt.dirty && ! pt.ruleDirty) continue;
                 }
                 if (pt.ruleDirty)
@@ -146,7 +157,13 @@ public:
                     juce::MemoryOutputStream mo;
                     {
                         juce::GZIPCompressorOutputStream z (mo);           // level 6, zlib header: stock's bytes (Mac test)
-                        z.write (pt.words->w, sizeof pt.words->w);
+                        if (! echoLocks (pt)) z.write (pt.words->w, sizeof pt.words->w);
+                        else
+                        {   // [echotimes] added DELAY TIME locks: stock's nearest entry in the words, ours in sp16xTimeLocks
+                            auto c = std::make_unique<seq::PatternWords> (*pt.words);
+                            for (int t = 0; t < 16; ++t) for (int st = 0; st < seq::kStockSteps; ++st) echoLocksOut (c->step (t, st));
+                            z.write (c->w, sizeof c->w);
+                        }
                     }
                     pd.setProperty ("Steps", mo.getMemoryBlock(), nullptr);
                 }
@@ -154,6 +171,7 @@ public:
                 putLong (pd, pt);                                                        // [polylong]
                 putRule (pd, "sp16xFollow", pt.rule); putTrackRules (pd, pt);           // [songx]
                 putMutes (pd, pt.mutes);                                                 // [patmute]
+                keepMod163 (root, pd, s, k, pt.mutes);
                 ++n;
             }
             for (int t = 0; t < 16; ++t)
@@ -197,6 +215,26 @@ public:
     bool patternHasSteps (int s, int k) const { return hasSteps (s & 63, k & 63); }          // [song] SCENE MANAGER
     // [song] SCENE MANAGER pattern PASTE: the source pattern's steps + length into the target (stock: COPY marks the
     // pattern, PASTE into the focused one; UNVERIFIED whether stock also copies TrackMutes / TrackSolos)
+    // [instlocks] INSTRUMENT step locks live on the track's node (plugin/InstLocks.h): they go where their steps go
+    std::function<void (int)> instLocksChanged;                              // track of the scene shown (Shell: the rack's table)
+    void instSaid (int s, int t) { if (s == scene && instLocksChanged) instLocksChanged (t); }
+    void instClear (int s, int k, int t, int a, int n)                      // t -1 = all tracks
+    {
+        if (project == nullptr) return;
+        for (int i = t < 0 ? 0 : t; i < (t < 0 ? 16 : t + 1); ++i) if (instlocks::clear (instlocks::track (project->tree, s, i), k, a, n)) instSaid (s, i);
+    }
+    void instCopy (int ss, int sk, int st, int a, int n, int ds, int dk, int dt, int da)   // st -1 = all; dt -1 = the same tracks
+    {
+        if (project == nullptr) return;
+        for (int i = st < 0 ? 0 : st; i < (st < 0 ? 16 : st + 1); ++i)
+        {
+            const int to = st < 0 || dt < 0 ? i : dt;
+            const auto f = instlocks::track (project->tree, ss, i); auto d = instlocks::track (project->tree, ds, to);
+            // another instrument there: its parameters are others, so the locks stay behind
+            const auto what = instlocks::engine (f) == instlocks::engine (d) ? instlocks::take (f, sk, a, n) : juce::StringArray();
+            if (instlocks::put (d, what, dk, da, n)) instSaid (ds, to);
+        }
+    }
     void copyPattern (int ss, int sk, int ds, int dk)
     {
         ss &= 63; sk &= 63; ds &= 63; dk &= 63;                 // [songx] banks
@@ -214,6 +252,7 @@ public:
         dst.mfxOff = src.mfxOff;                                               // [freeze]
         dst.mlocks = src.mlocks;                                               // [midimixer]
         dst.motion = src.motion; motionMark (ds, dk);                          // [motionrec]
+        instCopy (ss, sk, -1, 0, seq::kMaxSteps, ds, dk, -1, 0);               // [instlocks]
         dst.length = src.length; dst.dirty = true;
         dst.rule = src.rule; dst.ruleDirty = true;                             // [songx] the follow actions go along
         if (src.trules != nullptr) { dst.trules.reset (new follow::Rule[16]); std::copy (src.trules.get(), src.trules.get() + 16, dst.trules.get()); }
@@ -252,6 +291,7 @@ public:
         pt.mfxOff = 0;                                         // [freeze]
         pt.mlocks.clear();                                     // [midimixer]
         pt.motion.clear(); motionMark (s, k);                  // [motionrec]
+        instClear (s, k, -1, 0, seq::kMaxSteps);               // [instlocks]
         syncMutes();                                           // [patmute] DELETE: no mute snapshot (the live mutes stay)
         if (pt.mutes != 0) { pt.mutes = 0; pt.muteDirty = true; engine.setPatternMutes (s * 64 + k, 0); }
         pt.length = 16;
@@ -308,6 +348,7 @@ public:
             const motion::Set src = sp.motion;
             pd.motion.copySteps (src, st, bar * 16, n, dt, dbar * 16);
             motionMark (ds, dk);
+            instCopy (ss, sk, st, bar * 16, n, ds, dk, dt, dbar * 16);   // [instlocks]
         }
         for (int i = 0; i < nt; ++i)
         {
@@ -333,6 +374,7 @@ public:
         for (int tr = (t < 0 ? 0 : t); tr < (t < 0 ? 16 : t + 1); ++tr)
             for (int j = bar * 16; j < juce::jmin (pt.stored(), (bar + bars) * 16); ++j) { stepReset (pt.w (tr, j)); pt.clearStepModes (tr, j); }   // [polylong] [locks]
         pt.motion.clearSteps (t, bar * 16, bars * 16);         // [motionrec]
+        instClear (s, k, t, bar * 16, bars * 16);              // [instlocks]
         patternEdited (s, k);
         sceneEdited (s);
     }
@@ -351,6 +393,26 @@ public:
         patternEdited (s, k);
     }
     void importDone (int s) { sceneEdited (s & 63); }
+    // [push2dec] Push Duplicate + Session clip (Live: a clip keeps its loop): track st's own loop / RATE / generator of
+    // pattern (s, sk) onto track dt of (s, dk), as copyTrackSteps carries them. A target pattern with no steps on any other
+    // track also takes the source pattern's Length (so a 4-bar clip copied into an empty slot plays its 4 bars); a used
+    // one keeps its own Length. The steps themselves: copySteps.
+    void copyClipMeter (int s, int sk, int st, int dk, int dt)
+    {
+        s &= 63; sk &= 63; dk &= 63; st &= 15; dt &= 15;
+        auto& sp = pats[s][sk]; auto& dp = pats[s][dk];
+        dp.tlen[dt] = sp.tlen[st]; dp.tstart[dt] = sp.tstart[st]; dp.trate[dt] = sp.trate[st];
+        dp.euc[dt] = sp.euc[st]; dp.gen[dt] = sp.gen[st]; dp.seed[dt] = sp.seed[st]; dp.mov.set (dt, sp.mov[st]);
+        dp.custCopy (dt, sp, st);
+        bool others = false;
+        for (int t = 0; t < 16 && ! others; ++t) others = t != dt && dp.anyOnTrack (t);
+        const bool grow = ! others && dp.length != sp.length;
+        if (grow) dp.length = sp.length;                           // no bar repeat (LENGTH's rule): the steps follow
+        if (grow && s == scene && dk == pattern && page * 16 >= dp.length) page = 0;
+        patternEdited (s, dk);
+        sceneEdited (s);
+        if (grow && repaintHeader) repaintHeader();
+    }
     // TRACK view with INCLUDE SEQUENCE: track st's steps of all 16 patterns of scene ss onto track dt of scene ds
     void copyTrackSteps (int ss, int st, int ds, int dt)
     {
@@ -359,7 +421,7 @@ public:
             if (pats[ss & 63][k].words == nullptr && pats[ds & 63][k].words == nullptr) continue;
             auto& sp = pats[ss & 63][k]; auto& dp = pats[ds & 63][k];             // [polylong] the track's loop / rate first:
             dp.tlen[dt & 15] = sp.tlen[st & 15]; dp.tstart[dt & 15] = sp.tstart[st & 15]; dp.trate[dt & 15] = sp.trate[st & 15];
-            dp.euc[dt & 15] = sp.euc[st & 15]; dp.gen[dt & 15] = sp.gen[st & 15]; dp.seed[dt & 15] = sp.seed[st & 15];   // [euclid]
+            dp.euc[dt & 15] = sp.euc[st & 15]; dp.gen[dt & 15] = sp.gen[st & 15]; dp.seed[dt & 15] = sp.seed[st & 15]; dp.mov.set (dt, sp.mov[st]);   // [euclid]
             dp.custCopy (dt & 15, sp, st & 15);                                                // [userrhythm]
             dp.mfxOff = (uint16_t) ((dp.mfxOff & ~(1u << (dt & 15))) | ((sp.mfxOff >> (st & 15) & 1u) << (dt & 15)));   // [freeze]
             copySteps (ss, k, st, 0, seq::kMaxSteps / 16, ds, k, dt, 0);      // the republish below carries it ([polylong] 16 bars)
@@ -368,6 +430,7 @@ public:
     // their steps in every pattern (word 0 = the track the step now belongs to) and their track PROBABILITY
     void swapTrackSteps (int s, int a, int b)
     {
+        if (s == scene && motionTrack (a) != motionTrack (b)) { const bool x = motionTrack (a); setMotionTrack (a, ! x); setMotionTrack (b, x); }   // [motionswitch]
         s &= 63; a &= 15; b &= 15;
         if (a == b) return;
         for (int k = 0; k < kS; ++k)
@@ -375,7 +438,7 @@ public:
             auto& pt = pats[s][k];
             if (pt.words == nullptr) continue;
             std::swap (pt.tlen[a], pt.tlen[b]); std::swap (pt.tstart[a], pt.tstart[b]); std::swap (pt.trate[a], pt.trate[b]);   // [polylong]
-            std::swap (pt.euc[a], pt.euc[b]); std::swap (pt.gen[a], pt.gen[b]); std::swap (pt.seed[a], pt.seed[b]);              // [euclid]
+            std::swap (pt.euc[a], pt.euc[b]); std::swap (pt.gen[a], pt.gen[b]); std::swap (pt.seed[a], pt.seed[b]); pt.mov.swap (a, b);              // [euclid]
             if (pt.cust != nullptr) { auto& c = *pt.cust; std::swap (c.hits[a], c.hits[b]); std::swap (c.acc[a], c.acc[b]); std::swap (c.ghost[a], c.ghost[b]); std::swap (c.name[a], c.name[b]); }
             if (((pt.mfxOff >> a) ^ (pt.mfxOff >> b)) & 1u) pt.mfxOff ^= (uint16_t) ((1u << a) | (1u << b));                   // [freeze]
             {   // [midimixer] the MIXER locks and the lock end modes go with their steps (re-keyed, sorted again)
@@ -464,7 +527,7 @@ public:
         for (int j = 0; j < pt.stored(); ++j) if (seq::stepOn (pt.r (t, j))) stepReset (pt.w (t, j));
         for (int j = 0; j < seq::kMaxSteps; ++j) pt.clearStepModes (t, j);
         pt.tlen[t] = 0; pt.tstart[t] = 0; pt.trate[t] = (int8_t) (r32 ? 0 : seq::kRateDefault);
-        pt.euc[t] = 0; pt.gen[t] = 0; pt.seed[t] = 0;                        // [euclid] frozen steps are plain steps
+        pt.euc[t] = 0; pt.gen[t] = 0; pt.seed[t] = 0; pt.mov.set (t, 0);                        // [euclid] frozen steps are plain steps
         if (pt.cust != nullptr) { pt.cust->hits[t] = pt.cust->acc[t] = pt.cust->ghost[t] = 0; pt.cust->name[t].clear(); }
         for (int j = 0; j < n && j < seq::kMaxSteps; ++j)
         {
@@ -539,6 +602,120 @@ public:
         if (freezeUndo.newPattern && freezeUndo.s == scene) selectPattern (freezeUndo.back);
         return true;
     }
+    // ---- [push2w2] Push edits (Duplicate / Delete / New / Double Loop / Fixed Length): one undo copy of the whole
+    // pattern (s, k) taken before the edit (steps, length, meter, locks, motion, mutes, follow actions), restored by
+    // undoEdit. Push's Undo takes the newer of this and the REC undo point. Never saved; never crosses projects.
+    bool canUndoEdit() const { return editUndo.valid; }
+    bool editUndoNewer() const { return editUndo.valid && (! undo.armed || editUndo.serial > recUndoSerial); }
+    void editUndoPoint (int s, int k, int back = -1)
+    {
+        s &= 63; k &= 63;
+        editUndo.valid = true; editUndo.s = s; editUndo.k = k; editUndo.back = back; editUndo.serial = ++undoSerial;
+        assignPatFull (editUndo.pat, pats[s][k]);
+    }
+    bool undoEdit()
+    {
+        if (! editUndo.valid) return false;
+        editUndo.valid = false;
+        motionFinishAll (motionNow(), true);
+        const int s = editUndo.s, k = editUndo.k;
+        auto& pt = pats[s][k];
+        assignPatFull (pt, editUndo.pat);
+        pt.dirty = pt.ruleDirty = pt.muteDirty = true;
+        engine.setPatternMutes (s * 64 + k, pt.mutes);
+        hasStepsCache[s][k] = -1; ++editGen; snapDirty = 0xffffu;
+        motionMark (s, k);
+        patternEdited (s, k);
+        sceneEdited (s);
+        if (s == scene) changed();
+        if (repaintHeader) repaintHeader();
+        logLine ("seq: Push edit undone (scene " + juce::String (s + 1) + " pattern " + juce::String (k + 1) + ")");
+        if (editUndo.back >= 0 && s == scene && (pattern == k || queuedPattern == k)) selectPatternNow (editUndo.back);   // also a queue not taken yet
+        return true;
+    }
+    // [push2w2] the notes of a MIDI note step (stock ids: NOTE 0 + NOTE2..4 intervals 1..3), n of them; 0 = off / none
+    int midiStepNotes (int t, int s, int* out, int max) const
+    {
+        const auto& pt = pats[scene][pattern];
+        const int32_t* w = pt.r (t & 15, s);
+        if (w == nullptr || ! seq::stepOn (w) || max <= 0) return 0;
+        const int r = seq::paramGetRaw (w, 0);
+        if (r == seq::kNoLock || r < 0 || r > 127) return 0;
+        int n = 0; out[n++] = r;
+        for (int k = 1; k < 4 && n < max; ++k)
+            if (const int iv = seq::paramGetRaw (w, k); iv != seq::kNoLock && iv != 0 && r + iv >= 0 && r + iv <= 127) out[n++] = r + iv;
+        return n;
+    }
+    // [push2w2] Push melodic sequencer: note `key` on step s of MIDI track t on / off (a chord keeps its other notes,
+    // up to 4, as MIDI IN REC builds it). Returns true = the note is on now.
+    bool toggleMidiStepNote (int t, int s, int key, int vel7)
+    {
+        if (project == nullptr || s < 0 || s >= patternLength()) return false;
+        int notes[4]; const int n = midiStepNotes (t, s, notes, 4);
+        bool had = false; for (int i = 0; i < n; ++i) had = had || notes[i] == key;
+        if (! had) { if (n >= 4) return false; captureMidiNote (t, s, 0, (uint8_t) (key & 127), vel7, 4); return true; }
+        int32_t* w = editStep (t & 15, s);
+        const int vel = seq::paramGetRaw (w, 4), len = seq::paramGetRaw (w, 6);
+        stepReset (w); pats[scene][pattern].clearStepModes (t & 15, s);
+        for (int i = 0; i < n; ++i)
+            if (notes[i] != key) captureMidiNote (t, s, 0, (uint8_t) notes[i], vel != seq::kNoLock && vel >= 1 ? vel : 100, len != seq::kNoLock && len >= 1 ? len : 4);
+        changed();
+        return false;
+    }
+    // ---- [push2lanes] Push melodic sequencer on PLUGIN and SAMPLE tracks (MIDI / AS-1: midiStepNotes above) ----
+    // PLUGIN: the notes of a note step through noteParam (root = the PITCH lock, intervals in our words, SeqCore.h
+    // kPlugIvId); an old PLUGIN step with no PITCH lock plays key 60, so it reads as 60. n of them; 0 = off.
+    int plugStepNotes (int t, int s, int* out, int max) const
+    {
+        if (! stepIsOn (t & 15, s) || max <= 0) return 0;
+        int32_t r = noteParam (t & 15, s, 0);
+        if (r == seq::kNoLock) r = 60;
+        if (r < 0 || r > 127) return 0;
+        int n = 0; out[n++] = (int) r;
+        for (int k = 1; k <= 3 && n < max; ++k)
+            if (const int32_t iv = noteParam (t & 15, s, k); iv != seq::kNoLock && iv != 0 && r + iv >= 0 && r + iv <= 127) out[n++] = (int) (r + iv);
+        return n;
+    }
+    // PLUGIN: note `key` on step s on / off (a chord keeps its other notes, up to 4; the last note off = the step off).
+    // Returns true = the note is on now.
+    bool togglePlugStepNote (int t, int s, int key, int vel7)
+    {
+        t &= 15;
+        if (project == nullptr || s < 0 || s >= patternLength() || s >= seq::kMaxSteps) return false;
+        int notes[4]; const int n = plugStepNotes (t, s, notes, 4);
+        uint8_t all[4]; int na = 0; bool had = false;
+        for (int i = 0; i < n; ++i) { if (notes[i] == key) had = true; else all[na++] = (uint8_t) notes[i]; }
+        if (! had) { if (n >= 4) return false; all[na++] = (uint8_t) (key & 127); }
+        if (na == 0) { toggleStepAt (t, s); return false; }      // the last note: the step off (its words stay, as a step key)
+        uint8_t root; int8_t iv[3] { 0, 0, 0 };
+        if (pads::buildChord (all, na, root, iv) <= 0) return false;
+        setStepChord (t, s, root, iv, n == 0 ? juce::jlimit (1, 127, vel7) : 0);
+        return ! had;
+    }
+    // SAMPLE: one pitch per step = the stock PITCH lock (id 0, cents = the track's PITCH + semitones x 100, as a SCALE
+    // pad's REC writes it, PadModes.h). Key 60 = the track's own pitch (no lock). -1 = the step is off.
+    int sampleStepNote (int t, int s) const
+    {
+        if (! stepIsOn (t & 15, s)) return -1;
+        const int32_t c = stepParam (t & 15, s, 0);
+        return c == seq::kNoLock ? 60 : 60 + (int) std::lround ((c - trackCents (t & 15)) / 100.0);
+    }
+    // SAMPLE: tap = the step on at `key` (a new step: the track's entry type, VELOCITY lock when vel7 < 127); the same
+    // key again = the step off; another key = the step's pitch moved there. Returns true = on at `key` now.
+    bool toggleSampleStepNote (int t, int s, int key, int vel7)
+    {
+        t &= 15;
+        if (project == nullptr || s < 0 || s >= patternLength() || s >= seq::kMaxSteps) return false;
+        const int was = sampleStepNote (t, s);
+        if (was == key) { toggleStepAt (t, s); return false; }
+        if (was < 0)
+        {
+            toggleStepAt (t, s);
+            if (vel7 >= 1 && vel7 < 127) setStepParam (t, s, 4, vel7);
+        }
+        setStepParam (t, s, 0, key == 60 ? seq::kNoLock : trackCents (t) + (key - 60) * 100);
+        return true;
+    }
     // one 16-step bar of track t as a bit mask per step (SCENE MANAGER SEQ. grid)
     uint64_t trackStepMask (int s, int k, int t) const
     {
@@ -557,7 +734,8 @@ public:
     {
         if (project != nullptr && s >= project->numScenes) s = scene;   // no such scene in this project: keep ours
         s &= 63; k &= 63;                                          // [songx]
-        chainLo = chainHi = chainNext = -1;
+        chainLo = chainHi = chainNext = chainAt = -1;
+        if (waitPattern >= 0) waitLanded = true;                 // [scenekeys] the pick is replaced: its step keys close
         deferredScene = -1;                                     // [ondemand] the arrangement keeps its time: tracks
         if (s != scene && prepareScene) prepareScene (s);       // still loading play silence, then join
         followCancel();                                         // [songx] the arrangement overrides follow actions
@@ -592,8 +770,17 @@ public:
     bool motionTouch (int t, int dest, float v)
     {
         if (! engine.isPlaying() || project == nullptr || t < 0 || t > 15 || dest == mod::None || ! std::isfinite (v)) return false;
-        if (! recording)
-        {   // [motionrec] user 2026-12-01: REC off, a knob turned while its lane plays takes over until the pass ends
+        const double now = motionNow();
+        if (motionHeld (now) && ! recHoldUsed && ! (recording && motionTrack (t)))
+        {   // [motionswitch] REC held + a knob: this move is recorded, REC itself stays as it was before the press
+            recHoldUsed = true;
+            if (recording != recWas) { recording = recWas; model.recording = recording; if (repaintHeader) repaintHeader(); }
+            undo.armed = false;                                // SHIFT + REC undoes the moves of this hold
+            logLine (juce::String ("seq: REC held: motion only (REC stays ") + (recording ? "on)" : "off)"));
+        }
+        if (! motionRecording (t))                             // [motionswitch] the track's MOTION REC off: take-over, as REC off
+        {
+            if (recording && ! motionHinted) { motionHinted = true; if (say) say ("MOTION REC IS OFF"); }   // [motionrec] user 2026-12-01: REC off, a knob turned while its lane plays takes over until the pass ends
             // (heard, not recorded); the lane plays again from the next pass
             const auto* l = pats[scene][pattern].motion.find (t, dest);
             if (l == nullptr || l->off) return false;
@@ -603,7 +790,6 @@ public:
             logLine ("seq: motion lane track " + juce::String (t + 1) + " dest " + juce::String (dest) + " taken over by the knob until the pass ends");
             return false;
         }
-        const double now = motionNow();
         MTouch* m = nullptr;
         for (auto& x : mtouch) if (x.state != 0 && x.t == t && x.dest == dest) m = &x;   // also one just ending: it goes on
         if (m != nullptr && (m->s != scene || m->k != pattern)) { motionFinish (*m, now); m = nullptr; }
@@ -624,7 +810,32 @@ public:
         m->state = 1; m->v = v; m->moved = now;
         return motionWrite (*m, now);
     }
-    bool motionRecording() const { return recording && engine.isPlaying(); }
+    // ---- [motionswitch] user 2026-12-27: REC recorded pad hits AND knobs, always. Now each track has MOTION REC (TRACK MENU,
+    // MOTION page, Push Automate; off at first, hdslave's DriftOS showed the idea of a switch per track): off = REC records
+    // hits / notes, a knob moved meanwhile is heard (take-over, as REC off) and not written. And REC held (kRecHold) while a
+    // knob moves = that move is recorded, whatever the switch says. Kept in the project (ProjectData sp16xMotionRec, a bit
+    // per track, every scene). Lanes already recorded play as before.
+    static constexpr const char* kMotionRecProp = "sp16xMotionRec";
+    static constexpr double kRecHold = 0.25, kRecHoldMax = 60.0;   // s; (max: a lost release never records for ever)
+    bool motionAll = false;                                     // tests of the lanes themselves: every track on
+    uint32_t motionTracks() const
+    {
+        static const juce::Identifier id (kMotionRecProp);
+        return motionAll ? 0xffffu : project != nullptr ? (uint32_t) (int) project->tree.getProperty (id, 0) & 0xffffu : 0u;
+    }
+    bool motionTrack (int t) const { return (motionTracks() >> (t & 15) & 1u) != 0; }
+    void setMotionTrack (int t, bool on)
+    {
+        if (project == nullptr || motionTrack (t) == on) return;
+        const uint32_t m = (motionTracks() & ~(1u << (t & 15))) | (on ? 1u << (t & 15) : 0u);
+        project->tree.setProperty (kMotionRecProp, (int) m, nullptr);
+        if (! on) for (auto& x : mtouch) if (x.t == t && ! motionRecording (t)) motionFinish (x, motionNow());
+        logLine ("seq: MOTION REC track " + juce::String ((t & 15) + 1) + (on ? " ON" : " OFF"));
+    }
+    bool motionHeld (double now) const { return recHold && now - recHoldAt >= kRecHold && now - recHoldAt < kRecHoldMax; }
+    bool motionRecording (int t) const { return engine.isPlaying() && ((recording && motionTrack (t)) || recHoldUsed || motionHeld (motionNow())); }
+    uint32_t motionRecMask() const                              // the tracks a knob / CC would be recorded on now
+    { return ! engine.isPlaying() ? 0u : recHoldUsed || motionHeld (motionNow()) ? 0xffffu : recording ? motionTracks() : 0u; }
     bool motionArmed() const { return engine.isPlaying(); }      // knob moves matter now (REC: recorded, else take-over)
     // [motionrec] the shown pattern's lane state of (t, dest) for the UI: 0 none, 1 a lane, 2 being recorded now,
     // 3 a lane switched OFF, 4 taken over by the knob (REC off)
@@ -695,9 +906,10 @@ public:
     void motionFlushForTest() { motionTick(); }
     int heldStep() const                                        // absolute step (0..63) held on the step keys, -1 none
     {   // [testerfix] -1 for one UI tick after hold step + BACK: the pages see the held step "change" and re-read its locks
-        return hideHeldTicks > 0 ? -1 : held;
+        return hideHeldTicks > 0 || hideHeld ? -1 : held;
     }
     int hideHeldTicks = 0;
+    bool hideHeld = false;                                      // [pushpage] Push's own page works on another track than the step keys
     // [testerfix] hold a step + BACK = every lock of that step goes (the trigger stays; the release does not toggle it).
     // Stock has no such gesture: there a step tapped off and on again is a fresh step (emulator 2026-11-30). Returns the
     // number of locks removed (-1 = no step held / not in STEP mode).
@@ -710,6 +922,7 @@ public:
             for (int k = model.track[t].type >= 2 ? 16 : 3; k < seq::kWords; ++k)   // [testerfix] MIDI: CC words only
                 if (seq::wordValue (r[k]) != seq::kNoLock) ++n;
         for (int k = 0; k < 4; ++k) if (pats[scene][pattern].mixLock (t, s, k) >= 0) ++n;   // [testerfix] + MIDI MIXER locks ([stockgaps] + PROBABILITY)
+        n += instlocks::take (instlocks::track (project->tree, scene, t), pattern, s, 1).size();   // [instlocks] freshWords below clears them
         keepOn[s] = true;
         if (n == 0) { logLine ("seq: track " + juce::String (t + 1) + " step " + juce::String (s + 1) + " has no locks"); return 0; }
         int32_t* w = editStep (t, s);
@@ -726,6 +939,128 @@ public:
         return n;
     }
     void stepKnobTurned() { if (held >= 0 && held < seq::kMaxSteps) keepOn[held] = true; }   // [locks] a lock edit: no toggle on release
+    // [push2] Push (juce/app/push): a step of ANY track, any bar, toggled as a step-key tap (on = a fresh step with the
+    // track's entry type; off = its params stay), the locks of any (t, s) cleared as hold step + BACK, the queued
+    // pattern for the Session grid's blink
+    void toggleStepAt (int t, int s)
+    {
+        t &= 15;
+        if (s < 0 || s >= patternLength() || s >= seq::kMaxSteps || project == nullptr) return;
+        int32_t* w = editStep (t, s);
+        if (seq::stepOn (w)) seq::stepSetOff (w);
+        else
+        {
+            freshWords (t, s, w);
+            seq::stepSetOn (w, t, s);
+            w[2] = kEntryFlags[entryType[t]];
+            lockPlayPart (t, w);                                          // [instpads]
+            if (onNewStep) onNewStep (t, s);
+        }
+        changed();
+        logLine ("seq: push: track " + juce::String (t + 1) + " step " + juce::String (s + 1) + (stepIsOn (t, s) ? " on" : " off"));
+    }
+    void clearStepLocksAt (int t, int s)
+    {
+        t &= 15;
+        if (s < 0 || s >= seq::kMaxSteps || project == nullptr || pats[scene][pattern].r (t, s) == nullptr) return;
+        int32_t* w = editStep (t, s);
+        const int keepTo = model.track[t].type >= 2 ? 16 : 3;
+        int32_t keep[16];
+        std::memcpy (keep, w, sizeof (int32_t) * (size_t) keepTo);
+        freshWords (t, s, w);
+        std::memcpy (w, keep, sizeof (int32_t) * (size_t) keepTo);
+        for (int k = 0; k < 4; ++k) pats[scene][pattern].setMixLock (t, s, k, -1, false);
+        changed();
+    }
+    int queuedPatternNow() const { return queuedScene == scene ? queuedPattern : -1; }
+    // [push2map] Push SESSION clip launch: track t plays pattern k's steps from the end of this pass, through the TRACK
+    // follow hand-over (queueFollow Tracks, as a TRACK follow action): transient, any pattern change puts every track
+    // back on the playing pattern. Only while playing, with no chain / arrangement / other pattern change queued
+    // (false = not done: the caller queues the whole pattern row instead).
+    // [push2nav] the Push launch takes over at the next BAR (Engine::setLaunchBar: 4 beats from the pass start, the
+    // track joins at the same place in the pattern, so it stays in phase with the others; a pattern of one bar = its
+    // end), not at the pass end as a TRACK follow rule does. k = kStopSrc: the track plays nothing (Push Stop Clip)
+    // until it is launched again or the pattern changes. Transient: never saved, any pattern / scene change puts
+    // every track back (followPass).
+    bool launchTrack (int t, int k)
+    {
+        t &= 15;
+        if (k != kStopSrc) k &= 63;
+        if (! engine.isPlaying() || chainLo >= 0 || arrangementActive || project == nullptr) return false;
+        if (fr.pend != FollowRun::None && fr.pend != FollowRun::Tracks) return false;
+        if (fr.pend == FollowRun::None && queuedPatternNow() >= 0) return false;
+        if (fr.pend == FollowRun::Tracks && fr.pendKey != scene * 64 + pattern) return false;
+        if (fr.pend == FollowRun::Tracks && ! fr.pushPend) return false;          // a TRACK follow rule's hand-over: it goes first
+        int8_t ns[16];
+        std::memcpy (ns, fr.pend == FollowRun::Tracks ? fr.pendSrc : fr.src, sizeof ns);
+        ns[t] = (int8_t) (k == pattern ? -1 : k);
+        queueFollow (FollowRun::Tracks, scene, pattern, ns);
+        fr.pushPend = true;
+        engine.setLaunchBar (true);
+        logLine ("seq: push: track " + juce::String (t + 1) + (k == kStopSrc ? juce::String (" -> stop") : " -> steps of pattern " + juce::String (k + 1)) + " at the next bar");
+        return true;
+    }
+    // the pattern track t is queued to play (launchTrack), -1 = none queued, kStopSrc = a stop queued
+    int trackLaunchQueued (int t) const
+    {
+        if (fr.pend != FollowRun::Tracks || fr.pendSrc[t & 15] == fr.src[t & 15]) return -1;
+        return fr.pendSrc[t & 15] == kStopSrc ? kStopSrc : fr.pendSrc[t & 15] < 0 ? pattern : fr.pendSrc[t & 15];
+    }
+    bool trackStopped (int t) const { return fr.src[t & 15] == kStopSrc; }
+    // [push2nav] Push Session: the scene queued (-1 none), the scenes in use, a scene key (any bank)
+    int queuedSceneNow() const { return queuedPattern >= 0 || deferredScene >= 0 ? queuedScene : -1; }
+    uint64_t usedScenesMask() const { return usedScenes(); }
+    void goScene (int s) { sceneKeyAbs (s & 63, pattern); }   // OSC: scene s with the current pattern number, whatever SCENE KEYS is
+
+    // ---- [scenekeys] SCENE KEYS (UTILITY, machine setting): what a scene key does with the pattern ---------------------
+    // pattern when the chosen scene is the playing one. Until then SCENE clears the choice and leaves to STEP mode, and
+    // PATTERN does nothing. Stopped, the keys go back to STEP at once; playing, they stay until the switch has landed
+    // PATTERN 1 = the scene starts at its pattern 1. SAME PATTERN = the scene with the current pattern number (all
+    // Ours on top of stock: pattern banks (BAR keys, SHIFT + PATTERN = the next one), pattern chains (hold + press), and
+    // a pick whose key is still held keeps the step keys until it is let go, so the second key of a chain is no step edit.
+    enum class SceneKeys { Pick, First, Same };
+    void setSceneKeys (SceneKeys m)
+    {
+        if (m == sceneKeysMode) return;
+        sceneKeysMode = m;
+        if (waitScene >= 0) setMode (Mode::Steps);
+        static const char* n[] = { "PICK PATTERN", "PATTERN 1", "SAME PATTERN" };
+        logLine (juce::String ("seq: scene keys ") + n[(int) m]);
+    }
+    SceneKeys sceneKeys() const { return sceneKeysMode; }
+    int waitingScene() const { return waitScene; }              // the chosen scene (-1 none), also until its pick has landed
+    int waitingPattern() const { return waitPattern; }          // the pattern picked for it, not landed yet (-1 = still to pick)
+    // the SCENE key (absolute 0..63) and Push's scene buttons / pads
+    void chooseScene (int s)
+    {
+        s &= 63;
+        if (sceneKeysMode == SceneKeys::Pick) { waitForPattern (s); return; }
+        if (sceneKeysMode == SceneKeys::Same) { sceneKeyAbs (s, pattern); return; }
+        if (const int q = queuedSceneNow(); s == scene && q >= 0 && q != scene) { sceneKeyAbs (s, pattern); return; }   // takes the queued scene back
+        if (chainLo >= 0) { chainLo = chainHi = chainAt = -1; logLine ("seq: chain cleared"); }   // the old scene's chain
+        sceneKeyAbs (s, 0);
+    }
+    // the pattern (absolute 0..63) for the chosen scene; no scene chosen = a plain pattern pick
+    void pickPattern (int k)
+    {
+        if (chainLo >= 0) { chainLo = chainHi = chainAt = -1; logLine ("seq: chain cleared"); }
+        pickQueue (k & 63);
+    }
+    void cancelSceneChoice() { if (waitScene >= 0) setMode (Mode::Steps); }
+    void stayInScene() { cancelSceneChoice(); sceneKeyAbs (scene, pattern); }   // Push: a queued scene taken back
+    // the centre readout, brief = the status bar, while a scene is chosen ("" = none)
+    juce::String sceneChoiceText (bool brief = false) const
+    {
+        if (waitScene < 0) return {};
+        const auto s = "SCENE " + juce::String (waitScene + 1).paddedLeft ('0', 2);
+        if (brief && waitPattern >= 0) return s + " > PATTERN " + juce::String (waitPattern + 1).paddedLeft ('0', 2);
+        return waitPattern < 0 ? s + ": PICK PATTERN" : s + " PATTERN " + juce::String (waitPattern + 1).paddedLeft ('0', 2) + " NEXT";
+    }
+    static constexpr int kStopSrc = -2;                          // [push2nav] fr.src / pendSrc: no steps (Push Stop Clip)
+    // [push2nav] Push SHIFT + step pad: the SP-16 SHIFT + step copy / paste (stepKey) on any track and bar
+    void copyPasteStepAt (int t, int s) { if (s >= 0 && s < patternLength() && s < seq::kMaxSteps) shiftCopyPaste (t & 15, s); }
+    void endStepCopy() { if (copyValid) { copyValid = false; logLine ("seq: copy buffer cleared"); } }   // [fix163] SHIFT / Push Duplicate let go
+    bool tracksLaunchPending() const { return fr.pend == FollowRun::Tracks; }
     double testNow = -1.0;                                      // [locks] Mac tests: the clock stepKey uses (< 0 = real time)
     static constexpr double kHoldNoToggle = 0.3;                // [locks] stock: an ON step held this long stays on (timer 300 ms)
 
@@ -834,6 +1169,7 @@ public:
     {
         seq::stepInit (w);
         pats[scene][pattern].clearStepModes (t & 15, s);   // lock modes + [midimixer] MIXER locks (sp16appMixLocks)
+        instClear (scene, pattern, t & 15, s, 1);          // [instlocks] a clean step
         snapDirty |= 1u << (t & 15);
     }
     static int32_t laneEmpty (int lane) { return (int32_t) ((((uint32_t) seq::kNoLock & 0x3fffffu) << 8) | (uint32_t) (lane % 6)); }   // as stepInit
@@ -875,6 +1211,37 @@ public:
         if (n > 0) changed();
         return n;
     }
+    // [stockdiv] an FX parameter's stored values changed meaning (fx/FxTreeCore.h upgrade): track t's lock lane `lane`
+    // (raw lock values, -1 = none) and motion lane `dest` (values, 0 = none) in every pattern of scene sc (the node's
+    // scene, given by the caller) go through fLane / fMotion. Returns the locks + points changed.
+    int remapFxValues (int sc, int t, int lane, int dest, const std::function<int32_t (int32_t)>& fLane, const std::function<float (float)>& fMotion)
+    {
+        if (t < 0 || t >= seq::kTracks || sc < 0 || sc >= kS) return 0;
+        int n = 0;
+        for (int k = 0; k < kS; ++k)
+        {
+            auto& pt = pats[sc][k];
+            bool lk = false, mo = false;
+            if (lane >= 0 && lane < 12 && pt.words != nullptr)
+                for (int st = 0; st < pt.stored(); ++st)
+                {
+                    int32_t* w = pt.w (t, st) + 26 + lane;
+                    if ((*w & 0xff) == seq::kCcLaneId || seq::wordValue (*w) == seq::kNoLock) continue;
+                    const int32_t nv = fLane (seq::wordValue (*w));
+                    if (nv == seq::wordValue (*w)) continue;
+                    *w = (int32_t) ((((uint32_t) nv & 0x3fffffu) << 8) | ((uint32_t) *w & 0xffu));
+                    lk = true; ++n;
+                }
+            if (dest != 0)
+                if (auto* l = pt.motion.find (t, dest))
+                    for (auto& v : l->pt)
+                        if (! motion::isNone (v)) { const float nv = fMotion (v); if (nv != v) { v = nv; mo = true; ++n; } }
+            if (lk) { pt.dirty = true; hasStepsCache[sc][k] = -1; snapDirty |= 1u << t; }
+            if (mo) motionPatDirty (sc, k);
+        }
+        if (n > 0) changed();
+        return n;
+    }
     // stock: changing a slot's effect type clears that slot's locks (every pattern of the scene, UNVERIFIED: maybe all scenes)
     void clearLanes (int t, int slot)
     {
@@ -897,6 +1264,29 @@ public:
     // LENGTH, PITCH BEND (0x85) and AFTER TOUCH (0x87) locks stay. Stock does not remove those locks: it writes value 0
     // 0; emulator: a MIDI track whose NOTE2 / NOTE3 locks went through MIDI -> AS-1 still asked before SAMPLE). So the
     // locks stay, at 0 (NOTE2..4 OFF, CC value 0). Stock visits steps 0..62 only; we do all 64.
+    // [plugnotes] a track leaves PLUGIN: our note-step words (SeqCore kPlugIvTag / kPlugLenTag) go in every pattern of the
+    // scene (a SAMPLE track would read id 0x13 / 0x14 as GRAIN / WAVE locks); the root stays as the PITCH lock it is
+    int clearPlugNoteWords (int t)
+    {
+        if (t < 0 || t >= seq::kTracks) return 0;
+        int n = 0;
+        for (int k = 0; k < kS; ++k)
+        {
+            auto& pt = pats[scene][k];
+            if (pt.words == nullptr) continue;
+            int nk = 0;
+            for (int st = 0; st < pt.stored(); ++st)
+            {
+                int32_t* w = pt.w (t, st);
+                if ((w[3 + seq::kPlugIvId] & 0xff) == seq::kPlugIvTag) { seq::paramSetRaw (w, seq::kPlugIvId, seq::kNoLock); ++nk; }
+                if ((w[3 + seq::kPlugLenId] & 0xff) == seq::kPlugLenTag) { seq::paramSetRaw (w, seq::kPlugLenId, seq::kNoLock); ++nk; }
+                if ((w[3 + seq::kPlugVelId] & 0xff) == seq::kPlugVelTag) { seq::paramSetRaw (w, seq::kPlugVelId, seq::kNoLock); ++nk; }
+            }
+            if (nk > 0) { patternEdited (scene, k); n += nk; }
+        }
+        if (n > 0) { edit (t); changed(); logLine ("seq: track " + juce::String (t + 1) + " left PLUGIN: " + juce::String (n) + " note-step words cleared"); }
+        return n;
+    }
     int clearMidiModeLocks (int t)
     {
         auto& pt = pats[scene][pattern];
@@ -990,6 +1380,7 @@ public:
         if (held < 0 && recording && engine.isPlaying()) recUndoPoint();   // [stockgaps] a REC'd chord (SCALE pads)
         int32_t* w = editStep (t, step);
         if (! seq::stepOn (w)) { freshWords (t, step, w); seq::stepSetOn (w, t, step); }   // [testerfix] new = clean
+        if (plugTrack (t)) { plugWrite (t, w, root, iv, velocity, -1); changed(); return; }   // [plugnotes] PITCH + our words
         auto put = [w] (int k, int32_t v) { w[3 + k] = (int32_t) (((uint32_t) w[3 + k] & 0xc0000000u) | (((uint32_t) v & 0x3fffffu) << 8) | (uint32_t) (0x80 + k)); };
         put (0, root);
         for (int k = 0; k < 3; ++k) put (1 + k, iv[k]);
@@ -998,6 +1389,192 @@ public:
         logLine ("seq: track " + juce::String (t + 1) + " step " + juce::String (step + 1) + " chord " + juce::String (root)
                  + " +" + juce::String (iv[0]) + " +" + juce::String (iv[1]) + " +" + juce::String (iv[2]));
     }
+    // ---- [plugnotes] note data of a step on a MIDI / AS-1 track (stock MIDI ids) or a PLUGIN track (SeqCore kPlugIvId:
+    // root = PITCH lock, intervals / LENGTH in our words). id as the NOTE page's locks: 0 NOTE, 1..3 NOTE2..4, 4 VELOCITY,
+    // 6 LENGTH. kNoLock = none (a PLUGIN step that is no note step yet: NOTE from its PITCH lock, the rest none).
+    bool plugTrack (int t) const
+    {
+        if (project == nullptr) return false;
+        auto td = project->tree.getChildWithName ("SceneData" + juce::String (scene)).getChildWithName ("TrackData" + juce::String (t & 15));
+        return ttype::isPluginLike (ttype::of (td));                       // [instpads] INSTRUMENT tracks too
+    }
+    int trackCents (int t) const
+    {
+        if (project == nullptr) return 0;
+        auto td = project->tree.getChildWithName ("SceneData" + juce::String (scene)).getChildWithName ("TrackData" + juce::String (t & 15));
+        return (int) td.getChildWithName ("PlaybackData").getProperty ("pitchCent", 0);
+    }
+    // [plugnotes] CH: a PLUGIN note step's channel lock, 1..16 (= CLAP channel 0..15); none = the track's CHANNEL
+    static constexpr int kNoteCh = 0x100;
+    int trackPlugCh (int t) const                                       // the track's CHANNEL, CLAP 0..15 (sp16xPluginCh 1..16)
+    {
+        if (project == nullptr) return 0;
+        auto td = project->tree.getChildWithName ("SceneData" + juce::String (scene)).getChildWithName ("TrackData" + juce::String (t & 15));
+        return juce::jlimit (1, 16, (int) td.getProperty ("sp16xPluginCh", 1)) - 1;
+    }
+    // [instpads] the channel the player's notes use now: the part picked on the instrument's screen, else CHANNEL
+    int playPlugCh (int t) const { const int c = engine.playChannel (t & 15); return c != engine.pluginChannel (t & 15) ? c : trackPlugCh (t); }
+    // [instpads] a NEW plain step while another part is picked: a CH lock on that part, else it would play on CHANNEL. It
+    // stays what a plain step is (key 60 + PITCH, one step long, full velocity unless it has its own)
+    void lockPlayPart (int t, int32_t* w)
+    {
+        if (! plugTrack (t) || seq::stepNoteless (w[2])) return;
+        const int c = playPlugCh (t);
+        if (c == trackPlugCh (t)) return;
+        auto ps = seq::plugRead (w);
+        if (! ps.note) { ps.note = true; ps.lenQ = 4; if (seq::paramGet (w, 4) == seq::kNoLock) ps.vel12 = 4095; }
+        ps.chLock = true;
+        for (auto& x : ps.ch) x = (uint8_t) c;
+        seq::plugWriteWords (w, ps);
+    }
+    int32_t noteParam (int t, int step, int id) const
+    {
+        if (id == kNoteCh)
+        {
+            if (! plugTrack (t)) return seq::kNoLock;
+            const int32_t* w = pats[scene][pattern].r (t, step);
+            if (w == nullptr) return seq::kNoLock;
+            const auto ps = seq::plugRead (w);
+            return ps.note && ps.chLock ? ps.ch[0] + 1 : seq::kNoLock;
+        }
+        if (! plugTrack (t)) return stepParam (t, step, id);
+        const int32_t* w = pats[scene][pattern].r (t, step);
+        if (w == nullptr) return seq::kNoLock;
+        const auto ps = seq::plugRead (w);
+        if (id == 0) { const int32_t p = seq::paramGet (w, 0); return ps.note || p != seq::kNoLock ? seq::plugRootOf (p, trackCents (t)) : seq::kNoLock; }
+        if (id >= 1 && id <= 3) return ps.note ? ps.iv[id - 1] : seq::kNoLock;
+        if (id == 6) return ps.note && ps.lenQ > 0 ? ps.lenQ : seq::kNoLock;
+        return seq::paramGet (w, id);
+    }
+    // [plugnotes] a PLUGIN note step's full extras (channels, 12-bit velocity, FINE), tests / CAPTURE
+    seq::PlugStep plugStep (int t, int step) const
+    {
+        const int32_t* w = pats[scene][pattern].r (t, step);
+        return w != nullptr ? seq::plugRead (w) : seq::PlugStep {};
+    }
+    void setNoteParam (int t, int step, int id, int32_t v)
+    {
+        if (id == kNoteCh && ! plugTrack (t)) return;
+        if (! plugTrack (t)) { setStepMidiParam (t, step, id, v); return; }
+        int32_t* w = editStep (t, step);
+        auto ps = seq::plugRead (w);
+        ps.note = true;
+        const int root = seq::plugRootOf (seq::paramGet (w, 0), trackCents (t));
+        if (id == kNoteCh)                                              // CH lock: every note of the step on that channel
+        {
+            ps.chLock = v != seq::kNoLock;
+            for (auto& c : ps.ch) c = (uint8_t) (ps.chLock ? juce::jlimit (1, 16, (int) v) - 1 : 0);
+            plugWrite (t, w, (uint8_t) root, ps);
+            changed();
+            return;
+        }
+        if (id == 0) plugWrite (t, w, (uint8_t) juce::jlimit (0, 127, (int) v), ps);
+        else if (id >= 1 && id <= 3) { ps.iv[id - 1] = (int8_t) juce::jlimit (-64, 63, (int) v); plugWrite (t, w, (uint8_t) root, ps); }
+        else if (id == 6) { ps.lenQ = v == seq::kNoLock ? 0 : juce::jlimit (1, 4095, (int) v); plugWrite (t, w, (uint8_t) root, ps); }
+        else if (id == 4) { seq::paramSet (w, 4, v == seq::kNoLock ? v : juce::jlimit (1, 127, (int) v)); if (ps.note) { ps.vel12 = 0; plugWrite (t, w, (uint8_t) root, ps); } }   // a hand-set VELOCITY wins
+        else seq::paramSet (w, id, v);
+        changed();
+    }
+    // a PLUGIN note step's words: root as the PITCH lock, our words (SeqCore PlugStep), velocity (id 4, 7-bit as stock's
+    // sample velocity) when > 0
+    void plugWrite (int t, int32_t* w, uint8_t root, const seq::PlugStep& ps, int velocity = -1)
+    {
+        seq::paramSet (w, 0, seq::plugPitchOf (root, trackCents (t)));
+        seq::plugWriteWords (w, ps);
+        if (velocity > 0) seq::paramSet (w, 4, juce::jlimit (1, 127, velocity));
+    }
+    // pads / MIDI IN / REC / held-step SCALE pads: the step's CH lock = the part played (screen's part / CHANNEL)
+    void plugWrite (int t, int32_t* w, uint8_t root, const int8_t iv[3], int velocity, int32_t lenQ)
+    {
+        seq::PlugStep ps; ps.note = true;
+        if (seq::plugNoteStep (w)) ps.lenQ = seq::plugRead (w).lenQ;
+        ps.chLock = true;
+        for (auto& c : ps.ch) c = (uint8_t) playPlugCh (t);               // [instpads] the part that was played
+        for (int k = 0; k < 3; ++k) ps.iv[k] = iv[k];
+        if (lenQ != seq::kNoLock && lenQ >= 1) ps.lenQ = juce::jlimit (1, 4095, (int) lenQ);
+        plugWrite (t, w, root, ps, velocity);
+    }
+    // [plugnotes] CAPTURE (PluginNotes.h): one captured note onto step `s` of track t of the shown pattern. A new step gets
+    // OFFSET units `off` + FINE (sixteenths of a unit), the velocity (7-bit in id 4 for stock, 12-bit in our word), the
+    // note's CLAP channel and length (quarter steps). Overdub: a note on a step that has notes joins its chord (up to 4
+    // notes, MIDI IN REC's buildChord; each keeps its channel); the step keeps its time and velocity.
+    void captureNote (int t, int s, int off, int fine, uint8_t key, double vel01, int channel, int lenQ)
+    {
+        if (project == nullptr) return;
+        int32_t* w = editStep (t & 15, s);
+        uint8_t all[8], allCh[8]; int na = 0;
+        const bool had = seq::stepOn (w) && seq::plugNoteStep (w);
+        seq::PlugStep ps;
+        if (had)
+        {
+            ps = seq::plugRead (w);
+            const int r = seq::plugRootOf (seq::paramGet (w, 0), trackCents (t));
+            if (! ps.chLock) for (auto& c : ps.ch) c = (uint8_t) trackPlugCh (t);   // no CH lock: they played on the track's CHANNEL
+            if (r >= 0 && r <= 127) { all[na] = (uint8_t) r; allCh[na++] = ps.ch[0]; }
+            for (int k = 0; k < 3; ++k) if (ps.iv[k] != 0 && r + ps.iv[k] >= 0 && r + ps.iv[k] <= 127) { all[na] = (uint8_t) (r + ps.iv[k]); allCh[na++] = ps.ch[k + 1]; }
+        }
+        else { freshWords (t & 15, s, w); seq::stepSetOn (w, t & 15, s); }
+        bool dup = false; for (int k = 0; k < na; ++k) dup = dup || (all[k] == key && allCh[k] == (channel & 15));
+        if (! dup) { all[na] = key; allCh[na++] = (uint8_t) (channel & 15); }
+        uint8_t root; int8_t iv[3] { 0, 0, 0 };
+        if (pads::buildChord (all, na, root, iv) <= 0) return;
+        auto chOf = [&] (int k) { for (int i = 0; i < na; ++i) if (all[i] == k) return allCh[i]; return (uint8_t) 0; };
+        seq::stepSetOn (w, t & 15, s);
+        ps.note = true; ps.chLock = true;                               // the plug-in's own channels, as a CH lock
+        for (int k = 0; k < 3; ++k) ps.iv[k] = iv[k];
+        ps.ch[0] = chOf (root);
+        for (int k = 0; k < 3; ++k) ps.ch[k + 1] = iv[k] != 0 ? chOf (root + iv[k]) : 0;
+        ps.lenQ = juce::jlimit (1, 4095, juce::jmax (had ? ps.lenQ : 1, lenQ));
+        int v7 = -1;
+        if (! had)
+        {
+            ps.vel12 = juce::jlimit (1, 4095, (int) std::lround (vel01 * 4095.0));
+            v7 = juce::jlimit (1, 127, (int) std::lround (vel01 * 127.0));
+            ps.fine = off == 0 && fine == 0 ? 0 : juce::jlimit (-8, 7, fine);
+            seq::paramSet (w, 10, off == 0 && ps.fine == 0 ? seq::kNoLock : juce::jlimit (-seq::kOffsetMax, seq::kOffsetMax, off));
+        }
+        plugWrite (t, w, root, ps, v7);
+        changed();
+    }
+    // [multitrack] CAPTURE SPLIT BY CH: a captured note written onto a MIDI track (a NOTES TO part) as a stock MIDI note
+    // step (NOTE + NOTE2..4 intervals, VELOCITY, LENGTH in quarter steps, OFFSET units; the MIDI ids as freeze writes
+    // them), so stock and other apps play it as an ordinary MIDI step. Overdub: a note on a step with notes joins its
+    // chord (up to 4, buildChord); the step keeps its time, velocity; the longer LENGTH wins. No FINE / 12-bit velocity /
+    // channel on a MIDI step (those stay PLUGIN-track features).
+    void captureMidiNote (int t, int s, int off, uint8_t key, int vel7, int lenQ)
+    {
+        if (project == nullptr) return;
+        int32_t* w = editStep (t & 15, s);
+        auto get = [w] (int k) { return seq::paramGetRaw (w, k); };
+        uint8_t all[8]; int na = 0;
+        const bool had = seq::stepOn (w) && get (0) != seq::kNoLock && (w[3] & 0xff) == 0x80;
+        int lenWas = 1;
+        if (had)
+        {
+            const int r = get (0);
+            if (r >= 0 && r <= 127) all[na++] = (uint8_t) r;
+            for (int k = 1; k < 4; ++k) if (const int iv = get (k); iv != seq::kNoLock && iv != 0 && r + iv >= 0 && r + iv <= 127) all[na++] = (uint8_t) (r + iv);
+            if (const int l = get (6); l != seq::kNoLock && l >= 1) lenWas = l;
+        }
+        else { freshWords (t & 15, s, w); seq::stepSetOn (w, t & 15, s); }
+        bool dup = false; for (int k = 0; k < na; ++k) dup = dup || all[k] == key;
+        if (! dup) all[na++] = key;
+        uint8_t root; int8_t iv[3] { 0, 0, 0 };
+        if (pads::buildChord (all, na, root, iv) <= 0) return;
+        seq::stepSetOn (w, t & 15, s);
+        auto put = [w] (int k, int32_t v) { w[3 + k] = (int32_t) (((uint32_t) w[3 + k] & 0xc0000000u) | (((uint32_t) v & 0x3fffffu) << 8) | (uint32_t) (0x80 + k)); };
+        put (0, root);
+        for (int k = 0; k < 3; ++k) put (1 + k, iv[k]);
+        put (6, juce::jlimit (1, 4096, juce::jmax (lenWas, lenQ)));
+        if (! had)
+        {
+            put (4, juce::jlimit (1, 127, vel7));
+            if (off != 0) seq::paramSetRaw (w, 10, juce::jlimit (-seq::kOffsetMax, seq::kOffsetMax, off));
+        }
+        changed();
+    }
+    void captureUndoPoint() { recUndoPoint(); }
+
     // [pads] the step a REC'd pad would land on now (same rounding as padHit), -1 when not recording
     int recordStep() const { return recordStepOf (model.selected & 15); }
     // [quantfx3] the step a REC'd hit on track t lands on now (MIDI IN notes record on their own track), -1 = not recording
@@ -1011,6 +1588,17 @@ public:
     // [quantfx3] live quantize: the next REC writes go on this decided point (16ths, LiveQuant Decision::point) / at
     // this position; -1 = from the engine's position now. Set around one hit by PadModes.
     void setRecPoint (double point, double pos) { recAt = point; recPos = pos; }
+    // [plugnotes] CAPTURE: where a note heard at sequencer position `pos` (16ths) lands on track t - the same rule REC
+    // uses for a live hit (QUANTIZE: the stock live-quantize point; OFF: nearest step + OFFSET units in `off`)
+    int placeAt (int t, double pos, int& off)
+    {
+        const double a = recAt, p = recPos;
+        recAt = -1.0; recPos = pos;
+        int s = 0; off = 0;
+        recPlace (t & 15, s, off);
+        recAt = a; recPos = p;
+        return s;
+    }
     int quantPerBeat() const { return kQuant[quant].perBeat; }
 
     // SHIFT knob on TRACK MENU > SEQUENCE: rotate the track's steps by one inside SHIFT AREA (ALL = the pattern,
@@ -1129,7 +1717,7 @@ public:
         logLine ("seq: follow track " + juce::String ((t & 15) + 1) + " of pattern " + juce::String ((s & 63) + 1) + "-" + juce::String ((k & 63) + 1)
                  + " " + follow::actName (r.act) + " x" + juce::String (r.count) + " " + juce::String (r.chance) + "%");
     }
-    int trackSource (int t) const { return fr.src[t & 15] < 0 ? pattern : fr.src[t & 15]; }   // the pattern track t plays now
+    int trackSource (int t) const { return fr.src[t & 15] == kStopSrc ? kStopSrc : fr.src[t & 15] < 0 ? pattern : fr.src[t & 15]; }   // the pattern track t plays now ([push2nav] kStopSrc = stopped)
     bool followPending() const { return fr.pend != FollowRun::None; }
     void setFollowSeed (uint32_t seed) { frng.s = seed != 0 ? seed : 1u; }                     // tests
 
@@ -1142,7 +1730,7 @@ public:
         if (bar >= 0) { if (down) barKey (bar); return true; }
         if (! std::strcmp (n, "shift"))
         {
-            if (! down && copyValid) { copyValid = false; logLine ("seq: copy buffer cleared"); }
+            if (! down) endStepCopy();
             if (down) lenShiftFresh = true;                     // [testerfix] a NEW SHIFT press counts in LENGTH modes
             return false;                                       // pages read SHIFT too
         }
@@ -1152,6 +1740,12 @@ public:
             if (down)
             {
                 patternUsedAsModifier = false;
+                if (waitScene >= 0)
+                {   // [scenekeys] stock: PATTERN does nothing while a scene waits; ours: SHIFT + PATTERN = the next bank
+                    patternShiftPress = true;
+                    if (shift) { patBank = (patBank + 1) % follow::kBanks; logLine (juce::String ("seq: pattern bank ") + bankLetter (patBank)); }
+                    return true;
+                }
                 if (shift)
                 {
                     patternShiftPress = true;
@@ -1164,13 +1758,20 @@ public:
                 }
                 else patternShiftPress = false;
             }
-            else if (! patternShiftPress && ! patternUsedAsModifier) setMode (mode == Mode::Pattern ? Mode::Steps : Mode::Pattern);
+            else if (! patternShiftPress && ! patternUsedAsModifier && waitScene < 0) setMode (mode == Mode::Pattern ? Mode::Steps : Mode::Pattern);
             return true;
+        }
+        if (! down && ! std::strcmp (n, "rec") && recHold)
+        {   // [motionswitch] let go: the moves of this hold end
+            recHold = false;
+            if (recHoldUsed) { recHoldUsed = false; motionFinishAll (motionNow(), false); logLine ("seq: REC let go"); }
+            return false;
         }
         if (! down) return false;
         if (! std::strcmp (n, "scene"))
         {   // [songx] SHIFT + SCENE: the next scene bank (A > B > C > D > A), SCENE mode shown
             if (shift) { sceneBank = (sceneBank + 1) % follow::kBanks; logLine (juce::String ("seq: scene bank ") + bankLetter (sceneBank)); setMode (Mode::Scene); lastStep = -2; return true; }
+            if (waitScene >= 0) { setMode (Mode::Steps); return true; }      // [scenekeys] stock: SCENE again = the choice cleared
             setMode (mode == Mode::Scene ? Mode::Steps : Mode::Scene); return true;
         }
         if (! std::strcmp (n, "rec") && shift)
@@ -1180,6 +1781,8 @@ public:
         }
         if (! std::strcmp (n, "rec"))
         {
+            recHold = true; recHoldUsed = false; recHoldAt = motionNow(); recWas = recording;   // [motionswitch]
+            motionHinted = false;
             recording = ! recording;
             if (! recording) motionFinishAll (motionNow(), false);     // [motionrec]
             if (recording) undo.armed = false;                          // [stockgaps] a new REC: the next hit takes the point
@@ -1215,6 +1818,8 @@ public:
     std::vector<int> motionDirtyKeys;
     std::vector<std::pair<uint32_t, const motion::Snap*>> motionRetired;
     bool motionFullLogged = false;
+    bool recHold = false, recHoldUsed = false, recWas = false, motionHinted = false;   // [motionswitch] REC is down; a knob moved meanwhile; REC before it
+    double recHoldAt = 0.0;
     double motionNow() const { return testNow >= 0.0 ? testNow : juce::Time::getMillisecondCounterHiRes() / 1000.0; }
     void motionMark (int s, int k)
     {
@@ -1295,12 +1900,12 @@ public:
     void motionTick()
     {
         const double now = motionNow();
-        const bool rec = recording && engine.isPlaying();
+        if (recHold && now - recHoldAt >= kRecHoldMax) { recHold = false; recHoldUsed = false; }
         for (auto& m : mtouch)
         {
             if (m.state == 1)
             {
-                if (! rec || m.s != scene || m.k != pattern || now - m.moved >= kMotionHold) motionFinish (m, now);
+                if (! motionRecording (m.t) || m.s != scene || m.k != pattern || now - m.moved >= kMotionHold) motionFinish (m, now);
                 else motionWrite (m, now);                     // the value is held while the move goes on
             }
             if (m.state == 2 && now >= m.clearAt) { engine.motionPlayer().setLive (m.t, m.dest, false); m.state = 0; }
@@ -1323,7 +1928,7 @@ public:
         const fx::TypeInfo* ty = fx::find (r.treeName);
         if (ty == nullptr || r.k < 0 || r.k >= ty->numParams) return false;
         const auto& p = ty->params[r.k];
-        return p.maxValue - p.minValue <= 8 || (p.treeKey != nullptr && p.treeKey[0] != 0);
+        return p.maxValue - p.minValue <= 8 || (p.treeKey != nullptr && p.treeKey[0] != 0 && ! fx::ownKey (p));   // [lofidust]
     }
     void motionPublish (int s, int k)
     {
@@ -1358,6 +1963,20 @@ public:
         for (auto& r : motionRetired) delete r.second;
         motionRetired.clear();
     }
+    // [eucsq] a pattern's 16 squeeze words; only a pattern that uses one has storage (4096 patterns are always in memory)
+    struct Moves
+    {
+        Moves() = default;
+        Moves (const Moves& o) { *this = o; }
+        Moves& operator= (const Moves& o) { if (this != &o) { if (o.w == nullptr) w.reset(); else { need(); std::copy (o.w.get(), o.w.get() + 16, w.get()); } } return *this; }
+        uint64_t operator[] (int t) const { return w != nullptr ? w[(size_t) (t & 15)] : 0; }
+        void set (int t, uint64_t v) { if (v == 0 && w == nullptr) return; need(); w[(size_t) (t & 15)] = v; }
+        void swap (int a, int b) { const uint64_t x = (*this)[a]; set (a, (*this)[b]); set (b, x); }
+        void clear() { w.reset(); }
+    private:
+        std::unique_ptr<uint64_t[]> w;
+        void need() { if (w == nullptr) w.reset (new uint64_t[16] ()); }
+    };
     struct UndoPoint
     {
         bool armed = false;                                    // a point is held (canUndo)
@@ -1366,10 +1985,11 @@ public:
         std::unique_ptr<seq::ExtWords> ext;
         int16_t tlen[16] {}, tstart[16] {};                    // the per-track meter (Pat's)
         int8_t trate[16] {}, reset = 0;
-        uint32_t euc[16] {}, gen[16] {}; uint16_t seed[16] {};  // [euclid]
+        uint32_t euc[16] {}, gen[16] {}; uint16_t seed[16] {}; Moves mov;  // [euclid] [eucsq]
         std::unique_ptr<seq::GenCustom> cust;                  // [userrhythm]
         std::vector<uint32_t> lmodes, mlocks;
         motion::Set motion;                                    // [motionrec] the motion lanes too
+        juce::StringArray inst[16];                            // [instlocks]
     } undo;
     void recUndoPoint()
     {
@@ -1381,11 +2001,13 @@ public:
         if (pt.ext != nullptr) undo.ext = std::make_unique<seq::ExtWords> (*pt.ext); else undo.ext.reset();
         std::memcpy (undo.tlen, pt.tlen, sizeof undo.tlen); std::memcpy (undo.tstart, pt.tstart, sizeof undo.tstart);
         std::memcpy (undo.trate, pt.trate, sizeof undo.trate); undo.reset = pt.reset;
-        std::memcpy (undo.euc, pt.euc, sizeof undo.euc); std::memcpy (undo.gen, pt.gen, sizeof undo.gen); std::memcpy (undo.seed, pt.seed, sizeof undo.seed);   // [euclid]
+        std::memcpy (undo.euc, pt.euc, sizeof undo.euc); std::memcpy (undo.gen, pt.gen, sizeof undo.gen); std::memcpy (undo.seed, pt.seed, sizeof undo.seed); undo.mov = pt.mov;   // [euclid]
         undo.cust.reset (pt.cust != nullptr ? new seq::GenCustom (*pt.cust) : nullptr);
         undo.lmodes = pt.lmodes; undo.mlocks = pt.mlocks;
         undo.motion = pt.motion;                                // [motionrec]
+        for (int t = 0; t < 16; ++t) undo.inst[t] = instlocks::take (instlocks::track (project->tree, scene, t), pattern, 0, seq::kMaxSteps);   // [instlocks]
         undo.armed = true;
+        recUndoSerial = ++undoSerial;                           // [push2w2] Push Undo: the newer point first
     }
 public:
     bool canUndoRecording() const { return undo.armed; }
@@ -1402,10 +2024,11 @@ public:
         if (undo.ext != nullptr) pt.ext = std::make_unique<seq::ExtWords> (*undo.ext); else pt.ext.reset();
         std::memcpy (pt.tlen, undo.tlen, sizeof pt.tlen); std::memcpy (pt.tstart, undo.tstart, sizeof pt.tstart);
         std::memcpy (pt.trate, undo.trate, sizeof pt.trate); pt.reset = undo.reset;
-        std::memcpy (pt.euc, undo.euc, sizeof pt.euc); std::memcpy (pt.gen, undo.gen, sizeof pt.gen); std::memcpy (pt.seed, undo.seed, sizeof pt.seed);   // [euclid]
+        std::memcpy (pt.euc, undo.euc, sizeof pt.euc); std::memcpy (pt.gen, undo.gen, sizeof pt.gen); std::memcpy (pt.seed, undo.seed, sizeof pt.seed); pt.mov = undo.mov;   // [euclid]
         pt.cust.reset (undo.cust != nullptr ? new seq::GenCustom (*undo.cust) : nullptr);
         pt.lmodes = undo.lmodes; pt.mlocks = undo.mlocks;
         pt.motion = undo.motion; motionMark (s, k);            // [motionrec]
+        for (int t = 0; t < 16; ++t) if (instlocks::put (instlocks::track (project->tree, s, t), undo.inst[t], k, 0, seq::kMaxSteps)) instSaid (s, t);   // [instlocks]
         pt.length = undo.length;
         pt.dirty = true;
         patternEdited (s, k);
@@ -1444,6 +2067,7 @@ public:
         // velocity only when the track's AMP ENVELOPE VELOCITY switch (bVelocityEffective) is on, else "none"
         seq::paramSet (w, 4, velocityEffective (t) ? juce::jlimit (1, 127, (int) std::lround (velocity * 127.0f)) : seq::kNoLock);
         seq::paramSet (w, 10, off == 0 ? seq::kNoLock : juce::jlimit (-seq::kOffsetMax, seq::kOffsetMax, off));
+        lockPlayPart (t, w);                                             // [instpads]
         recHeld[t & 15] = { s, scene, pattern, juce::Time::getMillisecondCounterHiRes() / 1000.0 };   // [gatehold]
         changed();
         logLine ("seq: rec track " + juce::String (t + 1) + " step " + juce::String (s + 1) + " vel "
@@ -1608,6 +2232,46 @@ public:
             if (k == 7) e.seed = ((e.seed + d) % 10000 + 10000) % 10000;
         });
     }
+    // ---- [eucsq] the euclidean squeeze of a generated track (SeqCore.h seq::Move): nothing of it is in the steps, LIVE or
+    // written; HITS 0 = off (the other settings stay)
+    seq::Move moveOf (int t) const { const auto& pt = pats[scene][pattern]; return seq::Move::unpack (pt.mov[t & 15], pt.seed[t & 15]); }
+    bool moveKnown (int t) const { return pats[scene][pattern].mov[t & 15] != 0; }
+    uint64_t moveWord (int t) const { return pats[scene][pattern].mov[t & 15]; }
+    void setMove (int t, seq::Move m)
+    {
+        t &= 15;
+        if (! euclidOn (t)) return;
+        m.steps = (uint8_t) juce::jlimit (1, seq::kMoveMaxSteps, (int) m.steps); m.hits = (uint8_t) juce::jmin ((int) m.hits, (int) m.steps); m.rotate = (uint8_t) (m.rotate % m.steps);
+        const uint64_t w = m.pack();
+        if (pats[scene][pattern].mov[t] == w) return;
+        pats[scene][pattern].mov.set (t, w);
+        meterEdited (t);
+        logLine ("seq: track " + juce::String (t + 1) + " squeeze " + juce::String ((int) m.hits) + "/" + juce::String ((int) m.steps) + " rotate " + juce::String ((int) m.rotate)
+                 + " " + seq::kWalkNames[m.walk] + " " + juce::String ((int) m.amount) + "% dest " + juce::String ((int) m.dest));
+    }
+    // k: 0 HITS, 1 STEPS, 2 ROTATE, 3 WALK, 4 AMOUNT
+    void moveKnob (int t, int k, int d)
+    {
+        if (d == 0 || ! euclidOn (t)) return;
+        auto m = moveKnown (t) ? moveOf (t) : seq::Move::first();
+        if (! moveKnown (t) && k == 0) m.hits = 0;                         // HITS turned up from off
+        const int n = juce::jmax (1, (int) m.steps);
+        if (k == 0) m.hits = (uint8_t) juce::jlimit (0, n, m.hits + d);
+        if (k == 1) m.steps = (uint8_t) juce::jlimit (1, seq::kMoveMaxSteps, n + d);
+        if (k == 2) m.rotate = (uint8_t) (((m.rotate + d) % n + n) % n);
+        if (k == 3) m.walk = (uint8_t) juce::jlimit (0, seq::kNumWalks - 1, m.walk + d);
+        if (k == 4) m.amount = (int8_t) juce::jlimit (-100, 100, m.amount + d);
+        setMove (t, m);
+    }
+    // the levels of the cycle the track is in now (out[i]: step i of its loop, 0..100), for the page; RESET counts too
+    void moveLevels (int t, uint8_t* out, int n) const
+    {
+        const auto& pt = pats[scene][pattern];
+        const auto tp = trackPlayOf (pt, t & 15);
+        const seq::TrackGrid g (tp, pt.length, resetStepsOf (pt));
+        const long k = g.local (g.indexAt (engine.trackPhaseBeats(), 1e-9)), k0 = k - ((k % g.len) + g.len) % g.len;
+        for (int i = 0; i < n; ++i) out[i] = (uint8_t) std::lround (seq::moveLevel (tp.move, k0 + i) * 100.0f);
+    }
     // the page's buttons: SOURCE (0 EUCLID, 1 RHYTHM), the rhythm, COMBINE, LIVE
     void setGenSource (int t, int source, int rhythm = -1)
     {
@@ -1694,6 +2358,7 @@ private:
     {
         auto& pt = pats[scene][pattern];
         pt.euc[t & 15] = e.pack(); pt.gen[t & 15] = e.packGen(); pt.seed[t & 15] = (uint16_t) (e.on ? e.seed : 0);
+        if (! e.on) pt.mov.set (t, 0);                                  // [eucsq] STANDARD: no squeeze either
         if (e.on && e.custom) { auto& c = pt.custW(); c.hits[t & 15] = e.chits; c.acc[t & 15] = e.cacc; c.ghost[t & 15] = e.cghost; }   // [userrhythm]
         else if (pt.cust != nullptr) { pt.cust->hits[t & 15] = pt.cust->acc[t & 15] = pt.cust->ghost[t & 15] = 0; pt.cust->name[t & 15].clear(); }
     }
@@ -1820,6 +2485,7 @@ public:
     juce::String lengthReadout (bool compact = false) const
     {
         if (project == nullptr) return {};
+        if (waitScene >= 0) return sceneChoiceText();              // [scenekeys]
         const int len = patternLength();
         auto barsText = [] (int n) { return lengthText (n); };
         if (compact && mode == Mode::Length)
@@ -1914,9 +2580,12 @@ public:
             if (auto* old = queueSnap (build (s, k))) delete old;
             logLine ("seq: scene " + juce::String (s + 1) + " loaded, " + (engine.isPlaying() ? "queued" : "selected"));
         }
-        if (chainLo >= 0 && engine.isPlaying() && queuedPattern < 0) queueChainNext();
+        if (chainLo >= 0 && chainAt < 0 && engine.isPlaying() && queuedPattern < 0) queueChainNext();
+        if (waitPattern >= 0 && queuedPattern < 0 && deferredScene < 0) waitLanded = true;   // [scenekeys] nothing queued any more
+        if (waitLanded && heldPatternKey < 0) setMode (Mode::Steps);                      // stock: back to STEP mode
         followTick();                                                // [songx] follow actions decide at each pass start
         engine.setChainActive (chainLo >= 0 || arrangementActive || fr.pend != FollowRun::None);   // [songx] + a follow hand-over   // [system] a chain hands over at the pattern end (PATTERN QUANTIZE aside)
+        engine.setLaunchBar (fr.pend == FollowRun::Tracks && fr.pushPend);   // [push2nav] a Push launch: at the next bar
                                                                      // [integrate] so does the arrangement (song)
         showPosition();
         if (mode == Mode::TrackLength && model.selected != readoutSel && repaintHeader) repaintHeader();   // [polylong] TRACK n LENGTH
@@ -1970,6 +2639,7 @@ private:
         int8_t reset = 0;
         uint16_t mfxOff = 0;                                             // [freeze] per-pattern MIDI FX OFF, bit = track
         uint32_t euc[16] {};                                             // [euclid] seq::Euclid packed, 0 = STANDARD
+        Moves mov;                                                       // [eucsq] seq::Move packed per track, 0 = none
         uint32_t gen[16] {}; uint16_t seed[16] {};                       // [generate] seq::Euclid::packGen, SEED
         // [userrhythm] the saved rhythms tracks play (only for patterns that use one)
         using GenCustom = seq::GenCustom;
@@ -2025,8 +2695,8 @@ private:
             for (int t = 0; t < 16; ++t) if (tlen[t] != 0 || tstart[t] != 0 || trate[t] != seq::kRateDefault) return false;
             return reset == 0;
         }
-        void meterClear() { std::memset (tlen, 0, sizeof tlen); std::memset (tstart, 0, sizeof tstart); std::memset (trate, seq::kRateDefault, sizeof trate); reset = 0; std::memset (euc, 0, sizeof euc); std::memset (gen, 0, sizeof gen); std::memset (seed, 0, sizeof seed); cust.reset(); }
-        void copyMeter (const Pat& o) { std::memcpy (tlen, o.tlen, sizeof tlen); std::memcpy (tstart, o.tstart, sizeof tstart); std::memcpy (trate, o.trate, sizeof trate); reset = o.reset; std::memcpy (euc, o.euc, sizeof euc); std::memcpy (gen, o.gen, sizeof gen); std::memcpy (seed, o.seed, sizeof seed); cust.reset (o.cust != nullptr ? new GenCustom (*o.cust) : nullptr); }
+        void meterClear() { std::memset (tlen, 0, sizeof tlen); std::memset (tstart, 0, sizeof tstart); std::memset (trate, seq::kRateDefault, sizeof trate); reset = 0; std::memset (euc, 0, sizeof euc); std::memset (gen, 0, sizeof gen); std::memset (seed, 0, sizeof seed); mov.clear(); cust.reset(); }
+        void copyMeter (const Pat& o) { std::memcpy (tlen, o.tlen, sizeof tlen); std::memcpy (tstart, o.tstart, sizeof tstart); std::memcpy (trate, o.trate, sizeof trate); reset = o.reset; std::memcpy (euc, o.euc, sizeof euc); std::memcpy (gen, o.gen, sizeof gen); std::memcpy (seed, o.seed, sizeof seed); mov = o.mov; cust.reset (o.cust != nullptr ? new GenCustom (*o.cust) : nullptr); }
         // the track's loop as it plays: [start, start + len) inside the pattern Length
         int loopLen (int t) const { const int l = tlen[t & 15]; return l > 0 && l <= length ? l : length; }
         int loopStart (int t) const { const int l = tlen[t & 15], s = tstart[t & 15]; return l > 0 && l <= length && s + l <= length ? s : 0; }
@@ -2059,6 +2729,17 @@ private:
         else d.trules.reset();
     }
     struct FreezeUndo { bool valid = false, newPattern = false; int s = 0, k = 0, back = 0; Pat pat; } freezeUndo;   // [freeze]
+    // [push2w2] assignPat + the per-track meter, RESET and the generator state (a whole pattern as Push edits it)
+    static void assignPatFull (Pat& d, const Pat& s)
+    {
+        assignPat (d, s);
+        std::memcpy (d.tlen, s.tlen, sizeof d.tlen); std::memcpy (d.tstart, s.tstart, sizeof d.tstart);
+        std::memcpy (d.trate, s.trate, sizeof d.trate); d.reset = s.reset;
+        std::memcpy (d.euc, s.euc, sizeof d.euc); std::memcpy (d.gen, s.gen, sizeof d.gen); std::memcpy (d.seed, s.seed, sizeof d.seed); d.mov = s.mov;
+        d.cust.reset (s.cust != nullptr ? new seq::GenCustom (*s.cust) : nullptr);
+    }
+    struct EditUndo { bool valid = false; int s = 0, k = 0, back = -1; unsigned serial = 0; Pat pat; } editUndo;   // [push2w2]
+    unsigned undoSerial = 0, recUndoSerial = 0;                                                                 // [push2w2]
     static int resetStepsOf (const Pat& pt) { const int b = seq::kResets[juce::jlimit (0, 6, (int) pt.reset)].bars; return b < 0 ? -1 : b * 16; }
     static seq::TrackPlay trackPlayOf (const Pat& pt, int t)
     {
@@ -2066,7 +2747,37 @@ private:
         tp.lengthSteps = pt.loopLen (t); tp.startStep = pt.loopStart (t);
         tp.ticksPerStep = seq::kRates[juce::jlimit (0, 5, (int) pt.trate[t & 15])].ticks;
         tp.mfxOff = (pt.mfxOff >> (t & 15) & 1u) != 0;                   // [freeze]
+        if ((pt.euc[t & 15] & 1u) != 0 && pt.mov[t & 15] != 0) tp.move = seq::Move::unpack (pt.mov[t & 15], pt.seed[t & 15]);   // [eucsq]
         return tp;
+    }
+    // [mod163] the mutes a 1.61 - 1.63 project carries behind its data (Mod163.h). They are read at every open for the patterns that
+    // have no snapshot of ours (all scenes of bank A: the mod kept them by pattern number); nothing is written for that. A
+    // pattern we do write keeps its sp16appMutes, 0 = no snapshot (a DELETE must not bring the mod's back). Root property
+    // sp16app163Mutes = the block's content at that time: where the block says something else at the next open, the mod saved
+    // the project after us, and its newer snapshot counts.
+    mod163::Mutes mutes163;
+    uint32_t mutes163New = 0;                                          // while load() reads: patterns the mod changed after us
+    void openMod163 (const juce::ValueTree& root, const juce::MemoryBlock& trailer)
+    {
+        mutes163 = mod163::readMutes (trailer.getData(), trailer.getSize());
+        mutes163New = 0;
+        if (mutes163.damaged) logLine ("seq: the project's 1.63 mute block is damaged: ignored");
+        if (! mutes163.ok) return;
+        if (root.hasProperty ("sp16app163Mutes"))
+        {
+            const auto was = juce::StringArray::fromTokens (root.getProperty ("sp16app163Mutes").toString(), ",", "");
+            const auto now = juce::StringArray::fromTokens (juce::String (mutes163.text()), ",", "");
+            if (was.size() == 16) for (int k = 0; k < 16; ++k) if (was[k] != now[k]) mutes163New |= 1u << k;
+        }
+        int n = 0; for (int k = 0; k < 16; ++k) n += mutes163.has >> k & 1;
+        logLine ("seq: mutes of the 1.61 - 1.63 mod: " + juce::String (n) + " pattern(s)" + (mutes163New != 0 ? ", some newer than ours" : ""));
+    }
+    void keepMod163 (juce::ValueTree root, juce::ValueTree pd, int s, int k, uint64_t mutes)
+    {
+        if (! mutes163.ok || s >= 16 || k >= 16) return;
+        if ((mutes & Engine::kPmSaved) == 0 && (mutes163.has >> k & 1u)) pd.setProperty ("sp16appMutes", 0, nullptr);
+        const juce::String now (mutes163.text());
+        if (root.getProperty ("sp16app163Mutes").toString() != now) root.setProperty ("sp16app163Mutes", now, nullptr);
     }
     // [scenes] read scene s of the tree into pats / defs / shiftArea (load and SCENE MANAGER edits)
     void readScene (const juce::ValueTree& root, int s, int& blobs, int& onSteps)
@@ -2089,6 +2800,11 @@ private:
             pt.words.reset();
             pt.rule = getRule (pd, "sp16xFollow"); getTrackRules (pd, pt);   // [songx]
             pt.mutes = getMutes (pd); pt.muteDirty = false;                // [patmute]
+            if (s < 16 && k < 16 && (mutes163.has >> k & 1u) && sd.isValid())       // [mod163] the mod's snapshot, unless ours is there
+            {
+                const bool newer = (mutes163New >> k & 1u) != 0 && pt.mutes != 0;
+                if (! pd.hasProperty ("sp16appMutes") || newer) { pt.mutes = (uint64_t) (Engine::kPmSaved | mutes163.mask[k]); pt.muteDirty = newer; }
+            }
             engine.setPatternMutes (s * 64 + k, pt.mutes);
             pt.length = juce::jlimit (1, seq::kStockSteps, (int) pd.getProperty ("Length", 16));
             pt.ext.reset(); pt.meterClear();
@@ -2108,6 +2824,8 @@ private:
                     ++blobs;
                 }
             }
+            getEchoLocks (pd, pt);                                         // [echotimes]
+            getRetrigLocks (pd, pt);                                       // [stockrates]
         }
     }
     // [scenes] a step stock's SceneEditor cleared (saved .prj): as stepInit, FX lanes (words 26..37) numbered 5..10
@@ -2141,6 +2859,9 @@ private:
     int scene = 0, pattern = 0;
     int queuedScene = -1, queuedPattern = -1;
     int deferredScene = -1, deferredPattern = -1;               // [ondemand] a scene key waiting for its samples
+    SceneKeys sceneKeysMode = SceneKeys::Pick;                   // [scenekeys]
+    int waitScene = -1, waitPattern = -1;                       // the chosen scene, the pattern picked for it (not landed)
+    bool waitLanded = false;                                    // the pick plays: STEP mode once its key is up
     int swing = 0, quant = 3;
     Mode mode = Mode::Steps;
     int page = 0;                                // bar shown on the step keys (0..3)
@@ -2153,7 +2874,9 @@ private:
     bool keepOn[seq::kMaxSteps] {};
     int heldPatternKey = -1;                     // pattern key held (for a chain)
     int chainLo = -1, chainHi = -1, chainNext = -1, chainResume = 0;
+    int chainAt = -1;                            // [scenekeys] the chain starts when this scene does (-1 = it runs)
     bool copyValid = false;
+    int copyTrack = 0;                           // [fix163] the track the copied step came from
     int32_t copyWords[seq::kWords] {};
     int8_t copyModes[seq::kWords] {};                                 // [locks] the copied step's lock end modes
     int16_t copyMix[4] { -1, -1, -1, -1 };                                // [midimixer] the copied step's MIXER locks (| 0x100 LATCH)
@@ -2182,7 +2905,10 @@ private:
         long trackPlays[16] {};
         int8_t src[16] { -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1 };
         int8_t pendSrc[16] { -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1 };
+        bool pushPend = false;                  // [push2nav] the queued Tracks hand-over is a Push launch (at the bar)
     } fr;
+    // [push2nav] the pattern a track source plays (kStopSrc: none, an empty pattern)
+    const Pat& srcPat (int s, int k, int v) const { static const Pat none; return v == kStopSrc ? none : pats[s][v >= 0 ? v : k]; }
 
     static follow::Rule getRule (const juce::ValueTree& n, const char* id)
     {
@@ -2271,6 +2997,11 @@ private:
             };
             ints ("sp16appGen", pt.gen, 0x3ffffff);
             ints ("sp16appSeed", pt.seed, 0xffff);
+            if (pd.hasProperty ("sp16appMove"))                                               // [eucsq]
+            {
+                uint64_t mw[16] {}; ints ("sp16appMove", mw, 0xffffffffffffll);
+                for (int t = 0; t < 16; ++t) pt.mov.set (t, mw[t]);
+            }
             if (pd.hasProperty ("sp16appRhythm"))                                             // [userrhythm]
                 for (const auto& l : juce::StringArray::fromLines (pd.getProperty ("sp16appRhythm").toString()))
                 {
@@ -2324,8 +3055,89 @@ private:
     }
     static uint64_t getMutes (const juce::ValueTree& pd) { return getPart (pd, "sp16appMutes") | (uint64_t) getPart (pd, "sp16appSolos") << 32; }
     static void putMutes (juce::ValueTree pd, uint64_t v) { putPart (pd, "sp16appMutes", (uint32_t) v); putPart (pd, "sp16appSolos", (uint32_t) (v >> 32)); }
+    // ---- [echotimes] step locks on an added DELAY TIME (fx/EchoTimes.h). In memory such a lock word holds a code no stock
+    // lock has (fx::kEchoAddedLane + list place), so copies, moves and clears of steps carry it. In the project the word
+    // holds the lock of stock's nearest entry (stock plays that) and PatternData's sp16xTimeLocks names ours:
+    // "track,step,fx,time;" each (1-based, e.g. "3,17,1,1/3;"). An entry counts only while the word is still that lock.
+    static const fx::ParamInfo& delayTime() { return fx::stock::kInsertDelayType.params[0]; }
+    static constexpr int kEchoWord[2] = { 26, 32 };                      // TIME = the first lane of FX1 / FX2
+    // [stockrates] the same for RETRIGGER SPD locks on the two lengths only old projects have (SeqCore.h entries 9, 10):
+    // the word holds stock's 1/64, PatternData's sp16xRetrigLocks "track,step,name;" names ours
+    static constexpr int kRetrigWord = 3 + 0xc;
+    static bool retrigLock (int32_t w) { const int32_t v = seq::wordValue (w); return (w & 0xff) == 0xc && v >= seq::kRetrigStock && v < seq::kRetrigAll; }
+    static void putRetrigLocks (juce::ValueTree pd, const Pat& pt)
+    {
+        juce::String s;
+        for (int t = 0; t < 16; ++t)
+            for (int st = 0; st < pt.stored(); ++st)
+                if (const int32_t* w = pt.r (t, st)) if (retrigLock (w[kRetrigWord])) s << (t + 1) << "," << (st + 1) << "," << seq::kRetrigSpeeds[seq::wordValue (w[kRetrigWord])].name << ";";
+        if (s.isNotEmpty()) pd.setProperty ("sp16xRetrigLocks", s, nullptr); else pd.removeProperty ("sp16xRetrigLocks", nullptr);
+    }
+    static void getRetrigLocks (const juce::ValueTree& pd, Pat& pt)
+    {
+        if (pt.words == nullptr || ! pd.hasProperty ("sp16xRetrigLocks")) return;
+        for (const auto& e : juce::StringArray::fromTokens (pd.getProperty ("sp16xRetrigLocks").toString(), ";", ""))
+        {
+            const auto a = juce::StringArray::fromTokens (e, ",", "");
+            const int t = a[0].getIntValue() - 1, st = a[1].getIntValue() - 1;
+            if (a.size() != 3 || t < 0 || t > 15 || st < 0 || st >= pt.stored()) continue;
+            int32_t* w = pt.w (t, st);
+            for (int i = seq::kRetrigStock; i < seq::kRetrigAll; ++i)
+                if (a[2] == seq::kRetrigSpeeds[i].name && (w[kRetrigWord] & 0xff) == 0xc && seq::wordValue (w[kRetrigWord]) == 0) { seq::paramSetRaw (w, 0xc, i); break; }
+        }
+    }
+    static bool echoLock (int32_t w)
+    {
+        const int32_t v = seq::wordValue (w);
+        return (w & 0xff) != seq::kCcLaneId && v >= fx::kEchoAddedLane && v < fx::kEchoAddedLane + delayTime().times->n;
+    }
+    static bool echoLocks (const Pat& pt)
+    {
+        for (int t = 0; t < 16; ++t)
+            for (int st = 0; st < pt.stored(); ++st)
+                if (const int32_t* w = pt.r (t, st)) if (echoLock (w[kEchoWord[0]]) || echoLock (w[kEchoWord[1]]) || retrigLock (w[kRetrigWord])) return true;
+        return false;
+    }
+    static int32_t echoWordStored (int32_t w)                            // the word as saved
+    {
+        const int32_t raw = fx::valueToLane (delayTime(), fx::echoStored (delayTime(), fx::laneToValue (delayTime(), seq::wordValue (w))));
+        return (int32_t) ((((uint32_t) raw & 0x3fffffu) << 8) | ((uint32_t) w & 0xffu));
+    }
+    static void echoLocksOut (int32_t* w)
+    {
+        for (const int k : kEchoWord) if (echoLock (w[k])) w[k] = echoWordStored (w[k]);
+        if (retrigLock (w[kRetrigWord])) seq::paramSetRaw (w, 0xc, 0);
+    }
+    static void putEchoLocks (juce::ValueTree pd, const Pat& pt)
+    {
+        juce::String s;
+        for (int t = 0; t < 16; ++t)
+            for (int st = 0; st < pt.stored(); ++st)
+                if (const int32_t* w = pt.r (t, st))
+                    for (int f = 0; f < 2; ++f)
+                        if (echoLock (w[kEchoWord[f]]))
+                            s << (t + 1) << "," << (st + 1) << "," << (f + 1) << "," << fx::echoEntry (*delayTime().times, seq::wordValue (w[kEchoWord[f]]) - fx::kEchoAddedLane).text << ";";
+        if (s.isNotEmpty()) pd.setProperty ("sp16xTimeLocks", s, nullptr); else pd.removeProperty ("sp16xTimeLocks", nullptr);
+    }
+    static void getEchoLocks (const juce::ValueTree& pd, Pat& pt)
+    {
+        if (pt.words == nullptr || ! pd.hasProperty ("sp16xTimeLocks")) return;
+        for (const auto& e : juce::StringArray::fromTokens (pd.getProperty ("sp16xTimeLocks").toString(), ";", ""))
+        {
+            const auto a = juce::StringArray::fromTokens (e, ",", "");
+            if (a.size() != 4) continue;
+            const int t = a[0].getIntValue() - 1, st = a[1].getIntValue() - 1, f = a[2].getIntValue() - 1;
+            const int32_t v = fx::echoFromText (delayTime(), a[3].toRawUTF8());
+            if (t < 0 || t > 15 || st < 0 || st >= pt.stored() || f < 0 || f > 1 || v < 0) continue;
+            int32_t& w = pt.w (t, st)[kEchoWord[f]];
+            const int32_t ours = (int32_t) ((((uint32_t) fx::valueToLane (delayTime(), v) & 0x3fffffu) << 8) | ((uint32_t) w & 0xffu));
+            if ((w & 0xff) != seq::kCcLaneId && w == echoWordStored (ours)) w = ours;
+        }
+    }
     static void putLong (juce::ValueTree pd, const Pat& pt)
     {
+        putEchoLocks (pd, pt);                                           // [echotimes]
+        putRetrigLocks (pd, pt);                                         // [stockrates]
         {   // [locks] lock end modes: 4 bytes per entry (little endian seq::lockModeEntry), only modes on a lock that exists
             juce::MemoryBlock mb;
             for (const auto e : pt.lmodes)
@@ -2353,7 +3165,20 @@ private:
             juce::MemoryOutputStream mo;
             {
                 juce::GZIPCompressorOutputStream z (mo);
-                for (int t = 0; t < 16; ++t) z.write (pt.ext->step (t, seq::kStockSteps), sizeof (int32_t) * (size_t) pt.ext->n * seq::kWords);
+                const bool echo = echoLocks (pt);                               // [echotimes] as the stock steps above
+                std::vector<int32_t> c;
+                for (int t = 0; t < 16; ++t)
+                {
+                    const int32_t* w = pt.ext->step (t, seq::kStockSteps);
+                    const size_t len = (size_t) pt.ext->n * seq::kWords;
+                    if (echo)
+                    {
+                        c.assign (w, w + len);
+                        for (size_t i = 0; i < len; i += seq::kWords) echoLocksOut (c.data() + i);
+                        w = c.data();
+                    }
+                    z.write (w, sizeof (int32_t) * len);
+                }
             }
             pd.setProperty ("sp16appSteps", mo.getMemoryBlock(), nullptr);
         }
@@ -2372,7 +3197,7 @@ private:
             bool any = false; juce::StringArray a;
             for (int t = 0; t < 16; ++t) { any = any || pt.euc[t] != 0; a.add (juce::String ((juce::int64) pt.euc[t])); }
             if (any) pd.setProperty ("sp16appEuclid", a.joinIntoString (","), nullptr); else pd.removeProperty ("sp16appEuclid", nullptr);
-            auto outs = [&pd] (const char* id, const auto* v)                                 // [generate]
+            auto outs = [&pd] (const char* id, const auto& v)                                 // [generate]
             {
                 bool any2 = false; juce::StringArray b;
                 for (int t = 0; t < 16; ++t) { any2 = any2 || v[t] != 0; b.add (juce::String ((juce::int64) v[t])); }
@@ -2380,6 +3205,7 @@ private:
             };
             outs ("sp16appGen", pt.gen);
             outs ("sp16appSeed", pt.seed);
+            outs ("sp16appMove", pt.mov);                                                     // [eucsq]
             juce::StringArray rl;                                                             // [userrhythm]
             for (int t = 0; t < 16; ++t)
                 if (pt.chit (t) != 0 && (pt.gen[t] >> 25 & 1u) != 0)
@@ -2405,7 +3231,8 @@ private:
     {
         fr.waitScene = -1;                                         // [integrate] a scene follow waiting to load is gone too
         if (fr.pend == FollowRun::None) return;
-        fr.pend = FollowRun::None;
+        fr.pend = FollowRun::None; fr.pushPend = false;
+        engine.setLaunchBar (false);                               // [push2nav]
         engine.setChainActive (chainLo >= 0 || arrangementActive);   // the user's pick follows PATTERN QUANTIZE again
     }
     uint64_t usedPatterns (int s) const
@@ -2434,7 +3261,8 @@ private:
     }
     void queueFollow (FollowRun::Kind kind, int s, int k, const int8_t* src = nullptr)
     {
-        fr.pend = kind; fr.pendKey = s * 64 + k;
+        fr.pend = kind; fr.pendKey = s * 64 + k; fr.pushPend = false;
+        engine.setLaunchBar (false);                               // [push2nav] launchTrack sets it again
         if (src != nullptr) std::memcpy (fr.pendSrc, src, sizeof fr.pendSrc);
         queuedScene = s; queuedPattern = k;
         engine.setChainActive (true);                              // before the queue: hand over at the pass end
@@ -2473,7 +3301,7 @@ private:
             {   // STOP: the pattern that was playing stays (a stopped engine takes a queued hand-over at once: put the
                 // plain pattern back - the follow target / STOP mark / track mix never becomes the stopped pattern)
                 bool anySrc = false;
-                for (auto v : fr.src) anySrc = anySrc || v >= 0;
+                for (auto v : fr.src) anySrc = anySrc || v != -1;   // [push2nav] a stopped track too
                 const int k = fr.pend != FollowRun::None && fr.key >= 0 ? fr.key : scene * 64 + pattern;
                 const bool restore = fr.pend != FollowRun::None || anySrc;
                 followReset(); fr.wasPlaying = false;
@@ -2497,14 +3325,23 @@ private:
         const bool started = ! fr.wasPlaying;
         if (started) followAhead();                                 // [lookahead] PLAY: the tempo / arrangement now
         if (! started && ! adopted && pc == fr.lastPass) return;
+        const bool newPass = pc != fr.lastPass;                     // [push2nav] false = a mid-pass (bar) adoption
         fr.wasPlaying = true; fr.lastPass = pc;
-        followPass (adopted, started);
+        followPass (adopted, started, newPass);
     }
-    void followPass (bool adopted, bool started)
+    void followPass (bool adopted, bool started, bool newPass = true)
     {
         const int key = scene * 64 + pattern;
         const auto pend = fr.pend;
-        fr.pend = FollowRun::None;
+        const bool pushPend = fr.pushPend;
+        fr.pend = FollowRun::None; fr.pushPend = false;
+        if (adopted && ! started && ! newPass && pend == FollowRun::Tracks && pushPend && key == fr.pendKey && ! arrangementActive)
+        {   // [push2nav] a Push launch took over at a bar inside the pass: the sources change, nothing is counted (no
+            // pass ended: follow COUNT, scene bars and the rules wait for the real pass end)
+            for (int t = 0; t < 16; ++t) if (fr.src[t] != fr.pendSrc[t]) { fr.trackPlays[t] = 0; fr.src[t] = fr.pendSrc[t]; }
+            shadowKey = -1;
+            return;
+        }
         if (arrangementActive) { followReset(); fr.key = key; fr.sceneOf = scene; return; }   // the arrangement overrides
         bool srcChanged = false;
         if (adopted && pend == FollowRun::Tracks && key == fr.pendKey)
@@ -2515,7 +3352,7 @@ private:
         else if (started || key != fr.key || adopted)
         {   // another pattern (or the same one picked again, or PLAY): every track back on it, counts from 1
             if (key != fr.key || started) fr.plays = 0;
-            for (int t = 0; t < 16; ++t) { if (fr.src[t] >= 0) srcChanged = true; fr.src[t] = -1; fr.trackPlays[t] = 0; }
+            for (int t = 0; t < 16; ++t) { if (fr.src[t] != -1) srcChanged = true; fr.src[t] = -1; fr.trackPlays[t] = 0; }   // [push2nav] stopped too
             if (started || scene != fr.sceneOf) { fr.scenePlays = 0; fr.sceneBars = 0.0; fr.sceneOf = scene; }
         }
         if (srcChanged) { shadowKey = -1; }
@@ -2525,6 +3362,7 @@ private:
         const double passBars = patternLength() / 16.0, barsBefore = fr.sceneBars;
         fr.sceneBars += passBars;
         if (chainLo != fr.chainLoSeen || chainHi != fr.chainHiSeen) { fr.chainCycles = 0; fr.chainLoSeen = chainLo; fr.chainHiSeen = chainHi; }
+        if (chainAt >= 0) return;                                  // [scenekeys] a chain picked for the next scene
         if (queuedPattern >= 0 && chainLo < 0 && ! adopted) return;   // the user queued a pattern: it goes first
         if (fr.waitScene >= 0) return;                              // [integrate] a scene follow still loading decides
 
@@ -2538,7 +3376,7 @@ private:
             if (t >= 0 && t != scene && (project == nullptr || t < project->numScenes))
             {
                 if (onFollowScene) onFollowScene (t);
-                chainLo = chainHi = chainNext = -1;
+                chainLo = chainHi = chainNext = chainAt = -1;
                 if (prepareScene && ! prepareScene (t))
                 {   // [integrate] ON DEMAND: like a scene key - this scene keeps playing (whole passes) until t's samples
                     // are in, then the hand-over is queued for the end of the pass then playing (followWaitTick)
@@ -2567,7 +3405,7 @@ private:
             const int t = follow::pick (pr, lo, hi, usedPatterns (scene), frng);
             if (t >= 0 && ! (lo == hi && t == pattern))
             {
-                chainLo = chainHi = chainNext = -1;
+                chainLo = chainHi = chainNext = chainAt = -1;
                 queueFollow (FollowRun::Pattern, scene, t);
                 logLine ("seq: follow pattern " + juce::String (pattern + 1) + " -> " + juce::String (t + 1) + " at the end of this pass");
                 return;
@@ -2580,6 +3418,7 @@ private:
         for (int t = 0; t < 16; ++t)
         {
             ns[t] = fr.src[t];
+            if (fr.src[t] == kStopSrc) continue;                    // [push2nav] a stopped track: no rule
             const int k = fr.src[t] < 0 ? pattern : fr.src[t];
             const auto tr = trackRule (scene, k, t);
             if (! tr.on() || tr.act == follow::Stop || ! follow::firesOnPlay (tr, fr.trackPlays[t], frng)) continue;
@@ -2630,7 +3469,7 @@ private:
         p->resetSteps = resetStepsOf (pats[s][k]);                   // [polylong]
         for (int t = 0; t < 16; ++t)
         {
-            const auto& pt = pats[s][src != nullptr && src[t] >= 0 ? src[t] : k];   // [songx]
+            const auto& pt = srcPat (s, k, src != nullptr ? src[t] : -1);   // [songx] [push2nav] kStopSrc = none
             decodeInto (*p, s, t, pt, isSampleTrack (s, t));          // [polylong] one path with the shadow's
         }
         return p;
@@ -2638,7 +3477,7 @@ private:
     // [pads] track probability defaults: stock's .prj has no slot (1.61 kept them in RAM only); ours live in
     // /root/data/sp16app_trkprob.xml, one element per project file name, attribute "s<scene>t<track>" = value.
     bool probDirty = false;
-    static juce::File probFile() { return juce::File ("/root/data/sp16app_trkprob.xml"); }
+    static juce::File probFile() { return juce::File (PLAT_DATA_DIR "/sp16app_trkprob.xml"); }
     juce::String probKey() const { return project != nullptr ? project->file.getFileName() : juce::String(); }
     void loadTrackProbs()
     {
@@ -2796,7 +3635,7 @@ private:
         for (int t = 0; t < 16; ++t)
         {
             const bool sample = isSampleTrack (scene, t);
-            const auto& tp = fr.src[t] >= 0 ? pats[scene][fr.src[t]] : pt;          // [songx] TRACK follow source
+            const auto& tp = fr.src[t] == -1 ? pt : srcPat (scene, pattern, fr.src[t]);   // [songx] TRACK follow source ([push2nav] or none)
             const bool srcMoved = shadowSrc[t] != fr.src[t] || shadowSrcWords[t] != tp.words.get() || shadowSrcLen[t] != tp.length
                                   || shadowSrcExt[t] != tp.ext.get() || shadowSrcExtN[t] != (tp.ext != nullptr ? tp.ext->n : 0);   // [polylong]
             if (full || srcMoved || (snapDirty >> t & 1u) || ! sameDefs (shadowDefs[t], defs[scene][t]) || shadowSample[t] != sample)
@@ -2829,11 +3668,11 @@ private:
         for (int t = 0; t < 16; ++t)
         {
             if (a.track[t].lengthSteps != b.track[t].lengthSteps || a.track[t].ticksPerStep != b.track[t].ticksPerStep || a.track[t].mute != b.track[t].mute
-                || a.track[t].startStep != b.track[t].startStep || a.track[t].mfxOff != b.track[t].mfxOff) return false;   // [freeze]
+                || a.track[t].startStep != b.track[t].startStep || a.track[t].move.pack() != b.track[t].move.pack() || a.track[t].mfxOff != b.track[t].mfxOff) return false;   // [freeze]
             for (int k = 0; k < snapSteps (a.track[t]); ++k)
             {
                 const auto& x = a.step[t][k]; const auto& y = b.step[t][k];
-                if (x.on != y.on || x.offset != y.offset || x.retrigCount != y.retrigCount || x.prob != y.prob || x.retrigBeats != y.retrigBeats
+                if (x.on != y.on || x.offset != y.offset || x.fine != y.fine || x.retrigCount != y.retrigCount || x.prob != y.prob || x.retrigBeats != y.retrigBeats
                     || x.params.flags != y.params.flags || x.params.velocity != y.params.velocity
                     || std::memcmp (x.params.lock, y.params.lock, sizeof x.params.lock) != 0
                     || std::memcmp (x.params.fxLane, y.params.fxLane, sizeof x.params.fxLane) != 0
@@ -2847,6 +3686,16 @@ private:
     // ---- workflow ----
     void setMode (Mode m)
     {
+        if (waitScene >= 0)
+        {   // [scenekeys] every mode change ends the choice (a pattern already picked stays queued, as stock)
+            if (waitPattern < 0)
+            {
+                logLine ("seq: scene " + juce::String (waitScene + 1) + " no longer chosen");
+                if (const int q = queuedSceneNow(); prepareDrop && (q < 0 || q == scene)) prepareDrop();
+            }
+            waitScene = waitPattern = -1; waitLanded = false;
+            patBank = lastPlayBank;
+        }
         mode = m;
         held = -1; heldPatternKey = -1; lenHeld = -1;
         for (auto& k : keyStep) k = -1;                                        // [locks]
@@ -2858,6 +3707,36 @@ private:
         logLine (juce::String ("seq: ") + names[(int) m] + " mode");
     }
 
+    // SHIFT + step: the first press copies the step (words, lock modes, MIXER locks), the next ones paste it; SHIFT
+    // released clears the buffer (button "shift"). [push2nav] shared with Push (copyPasteStepAt: any track, its pads name
+    // the track they mean; [fix163] the SP-16's own step keys always paste onto the track the copy came from, as 1.63)
+    juce::StringArray copyInst; juce::String copyEngine;       // [instlocks]
+    void shiftCopyPaste (int t, int s)
+    {
+        if (project == nullptr) return;
+        if (! copyValid)
+        {
+            if (const int32_t* f = pats[scene][pattern].r (t, s)) std::memcpy (copyWords, f, sizeof copyWords);   // [polylong] any bar
+            else seq::stepInit (copyWords);
+            for (int j = 0; j < seq::kWords; ++j) copyModes[j] = (int8_t) pats[scene][pattern].lockMode (t, s, j);   // [locks]
+            for (int k = 0; k < 4; ++k) { bool la = false; const int v = pats[scene][pattern].mixLock (t, s, k, &la); copyMix[k] = (int16_t) (v < 0 ? -1 : v | (la ? 0x100 : 0)); }   // [midimixer]
+            copyInst = instlocks::take (instlocks::track (project->tree, scene, t), pattern, s, 1);   // [instlocks]
+            copyEngine = instlocks::engine (instlocks::track (project->tree, scene, t));
+            copyValid = true; copyTrack = t;
+            logLine ("seq: copied track " + juce::String (t + 1) + " step " + juce::String (s + 1));
+        }
+        else
+        {
+            int32_t* w = editStep (t, s);
+            std::memcpy (w, copyWords, sizeof copyWords);
+            if (seq::stepOn (w)) seq::stepSetOn (w, t, s);     // an empty source erases (1.63 rule)
+            for (int j = 3; j < seq::kWords; ++j) pats[scene][pattern].setLockMode (t, s, j, copyModes[j]);   // [locks]
+            for (int k = 0; k < 4; ++k) pats[scene][pattern].setMixLock (t, s, k, copyMix[k] < 0 ? -1 : copyMix[k] & 0x7f, (copyMix[k] & 0x100) != 0);   // [midimixer]
+            { auto td = instlocks::track (project->tree, scene, t); if (instlocks::put (td, instlocks::engine (td) == copyEngine ? copyInst : juce::StringArray(), pattern, s, 1)) instSaid (scene, t); }   // [instlocks]
+            changed();
+            logLine ("seq: pasted onto track " + juce::String (t + 1) + " step " + juce::String (s + 1));
+        }
+    }
     void stepKey (int k, bool down, bool shift)
     {
         switch (mode)
@@ -2880,35 +3759,14 @@ private:
         }
         const int t = model.selected, s = page * 16 + k;
         if (s >= patternLength()) return;                         // beyond the pattern: dark, ignored
-        if (shift && down)                                        // SHIFT + step: copy, then paste (1.63)
-        {
-            if (! copyValid)
-            {
-                if (const int32_t* f = pats[scene][pattern].r (t, s)) std::memcpy (copyWords, f, sizeof copyWords);   // [polylong] any bar
-                else seq::stepInit (copyWords);
-                for (int j = 0; j < seq::kWords; ++j) copyModes[j] = (int8_t) pats[scene][pattern].lockMode (t, s, j);   // [locks]
-                for (int k = 0; k < 4; ++k) { bool la = false; const int v = pats[scene][pattern].mixLock (t, s, k, &la); copyMix[k] = (int16_t) (v < 0 ? -1 : v | (la ? 0x100 : 0)); }   // [midimixer]
-                copyValid = true;
-                logLine ("seq: copied track " + juce::String (t + 1) + " step " + juce::String (s + 1));
-            }
-            else
-            {
-                int32_t* w = editStep (t, s);
-                std::memcpy (w, copyWords, sizeof copyWords);
-                if (seq::stepOn (w)) seq::stepSetOn (w, t, s);     // an empty source erases (1.63 rule)
-                for (int j = 3; j < seq::kWords; ++j) pats[scene][pattern].setLockMode (t, s, j, copyModes[j]);   // [locks]
-                for (int k = 0; k < 4; ++k) pats[scene][pattern].setMixLock (t, s, k, copyMix[k] < 0 ? -1 : copyMix[k] & 0x7f, (copyMix[k] & 0x100) != 0);   // [midimixer]
-                changed();
-                logLine ("seq: pasted onto track " + juce::String (t + 1) + " step " + juce::String (s + 1));
-            }
-            return;
-        }
+        if (shift && down) { shiftCopyPaste (copyValid ? copyTrack : t, s); return; }    // SHIFT + step: copy, then paste (1.63)
         const double now = testNow >= 0.0 ? testNow : juce::Time::getMillisecondCounterHiRes() / 1000.0;
+        if (down && holdLength (t, s, now)) return;                                       // [notelen] a step held, this one = where its note ends
         if (down)
         {   // [locks] stock (emulator sweeps): an empty step goes on at once; an ON step goes off on ITS OWN release when
             // it was held less than 0.3 s and no knob edited it, whatever other keys were down meanwhile. The held step
             // (locks, dock) = the last key pressed.
-            held = s; keepOn[s] = false;
+            held = s; keepOn[s] = false; lenFrom = lenTo = -1;
             keyStep[k] = s; keyAt[k] = now; keyWasOn[k] = stepIsOn (t, s);
             if (! keyWasOn[k])
             {
@@ -2916,6 +3774,7 @@ private:
                 freshWords (t, s, w);                             // [testerfix] stock: a re-entered step starts clean
                 seq::stepSetOn (w, t, s);                         // no velocity value: plays at full (stock's mastress steps)
                 w[2] = kEntryFlags[entryType[t & 15]];            // [tidy3] SEQUENCE page FULL / HALF / PARAM
+                lockPlayPart (t, w);                              // [instpads]
                 changed();
                 if (onNewStep) onNewStep (t, s);                  // [pads audit]
                 logLine ("seq: track " + juce::String (t + 1) + " step " + juce::String (s + 1) + " on");
@@ -2936,6 +3795,62 @@ private:
         }
     }
 
+public:
+    // ---- [notelen] user 2026-12-24: hold a step (0.3 s, stock's own line between a tap and a hold) and tap a later one = the note lasts from the
+    // first to the end of the second, on every kind of track; the same one again = back to its own length. Quicker, it is stock: both steps.
+    // MIDI and plug-in / instrument notes: the LENGTH lock; samples and LINE IN: the envelope's HOLD lock (nearest value it has).
+    std::function<void (const juce::String&)> say;                          // Shell: the line in the status bar
+    static int noteTicks (const Pat& pt, int t) { return seq::kRates[juce::jlimit (0, 5, (int) pt.trate[t & 15])].ticks; }   // 24 = 1/16
+    // how many of the track's steps the note of step s covers (1 = as every step); 0 = no step there
+    int noteSteps (int t, int s) const
+    {
+        t &= 15; if (project == nullptr || ! stepIsOn (t, s)) return 0;
+        const auto& pt = pats[scene][pattern]; double q = 4.0;                                       // quarters of a 1/16
+        if (model.track[t].type >= 2 || plugTrack (t)) { if (const int32_t v = noteParam (t, s, 6); v != seq::kNoLock && v >= 1) q = (double) v; }
+        else if (const int32_t v = seq::paramGet (pt.r (t, s), 6); v != seq::kNoLock)
+        {
+            const int k = juce::jlimit (0, 127, (int) std::lround (v * 127.0 / vc::kLockNorm));
+            q = k >= 127 ? 4.0 * seq::kMaxSteps : vc::holdReleaseUnits (k) * holdUnit (t) / (44100.0 * 60.0 / tempoNow() / 16.0);
+        }
+        return juce::jmax (1, (int) std::lround (q * 6.0 / noteTicks (pt, t)));
+    }
+private:
+    double tempoNow() const { return engine.getTempo() > 1.0 ? engine.getTempo() : 120.0; }
+    double holdUnit (int t) const
+    {
+        const auto e = project->tree.getChildWithName ("SceneData" + juce::String (scene)).getChildWithName ("TrackData" + juce::String (t)).getChildWithName ("AmpEnvelopeData");
+        return (bool) e.getProperty ("bSync", false) ? vc::syncStageUnit (tempoNow()) : vc::kStageUnit;
+    }
+    int lenFrom = -1, lenTo = -1;                                           // the last pair set while this step is held
+    bool holdLength (int t, int s, double now)
+    {
+        if (held < 0 || s <= held || ! stepIsOn (t, held)) return false;
+        int key = -1; for (int i = 0; i < 16; ++i) if (keyStep[i] == held) key = i;
+        if (key < 0 || now - keyAt[key] < kHoldNoToggle) return false;
+        const bool same = lenFrom == held && lenTo == s;                     // again: its own length
+        const int n = same ? 0 : s - held + 1;
+        const double q = n * noteTicks (pats[scene][pattern], t) / 6.0;
+        const bool note = model.track[t].type >= 2 || plugTrack (t);
+        if (note) setNoteParam (t, held, 6, n == 0 ? seq::kNoLock : juce::jlimit (1, 4095, (int) std::lround (q)));
+        else
+        {
+            int32_t v = seq::kNoLock;
+            if (n > 0)
+            {
+                const double want = q * 44100.0 * 60.0 / tempoNow() / 16.0, u = holdUnit (t); int best = 1; double err = 1e18;
+                for (int k = 1; k < 127; ++k) if (const double e = std::fabs (vc::holdReleaseUnits (k) * u - want); e < err) { err = e; best = k; }
+                v = (int32_t) std::lround (best * vc::kLockNorm / 127.0);
+            }
+            seq::paramSet (editStep (t, held), 6, v);
+            changed();
+        }
+        keepOn[held] = true; lenFrom = same ? -1 : held; lenTo = same ? -1 : s;
+        juce::String m = same ? juce::String ("NOTE: ITS OWN LENGTH") : "NOTE: STEP " + juce::String (held + 1) + " TO " + juce::String (s + 1);
+        if (n > 0 && ! note && isSampleTrack (scene, t) && ! model.track[t].loop) m << " (LOOP IS OFF)";
+        logLine ("seq: track " + juce::String (t + 1) + " step " + juce::String (held + 1) + (n > 0 ? " lasts " + juce::String (n) + " steps" : juce::String (" lasts its own length")));
+        if (say) say (m);
+        return true;
+    }
 public:
     // 8 PARAM): what a step key writes into word 2 of a new step.
     static constexpr int32_t kEntryFlags[3] = { 0xf, 0xb, 8 };
@@ -2965,6 +3880,81 @@ public:
             if (seq::paramGet (pt.w (t, s), 10) != seq::kNoLock) { seq::paramSet (pt.w (t, s), 10, seq::kNoLock); ++n; }
         changed();
         logLine ("seq: track " + juce::String (t + 1) + " quantized (" + juce::String (n) + " offsets)");
+    }
+    // [push2dec] Push Quantize (Live: quantize the selected clip, PUSH2_MAPPING.md 2.15). Track t of pattern (s, k): each
+    // ON step's time (its step on the track's RATE + its OFFSET lock + a PLUGIN note step's FINE) moves `amountPct` %
+    // toward the nearest point of a `gridBeats` grid counted from step 1. A step that lands nearer another step moves
+    // there with its words, lock modes and MIXER locks (the set SHIFT + step copies); a target step that is ON already, or
+    // taken by an earlier move, keeps the step where it is with its OFFSET as near the grid point as +-47 allows. Past
+    // the last step = round to step 1 (as it plays). Motion lanes stay. No undo here (the caller takes one). Returns the
+    // steps whose time changed (apply false: only counts them, nothing written).
+    int quantizeSteps (int s, int k, int t, double gridBeats, int amountPct, bool apply = true)
+    {
+        s &= 63; k &= 63; t &= 15;
+        auto& pt = pats[s][k];
+        if (pt.words == nullptr || ! pt.anyOnTrack (t) || gridBeats <= 0.0) return 0;
+        constexpr long kSub = 16;                                   // FINE: sixteenths of an OFFSET unit
+        const double unitBeats = seq::kOffsetBeats / (double) kSub;
+        const int n = juce::jmin (pt.length, pt.stored());
+        if (n < 1) return 0;
+        const long stepU = std::lround ((double) seq::kRates[juce::jlimit (0, 5, (int) pt.trate[t])].ticks / seq::kPpq / unitBeats);
+        const long gridU = juce::jmax (1L, std::lround (gridBeats / unitBeats));
+        const long maxOff = (long) seq::kOffsetMax * kSub;
+        amountPct = juce::jlimit (0, 100, amountPct);
+        struct Move { int from, to; long off16; bool plug; };
+        std::vector<Move> moves;
+        std::vector<uint8_t> taken ((size_t) n, 0);
+        for (int j = 0; j < n; ++j) if (const int32_t* w = pt.r (t, j); w != nullptr && seq::stepOn (w)) taken[(size_t) j] = 1;
+        for (int j = 0; j < n; ++j)
+        {
+            const int32_t* w = pt.r (t, j);
+            if (w == nullptr || ! seq::stepOn (w)) continue;
+            const bool plug = seq::plugNoteStep (w);
+            const int32_t o = seq::paramGetRaw (w, 10);
+            const long off16 = (o == seq::kNoLock ? 0L : (long) o * kSub) + (plug ? (long) seq::plugRead (w).fine : 0L);
+            const long pos = (long) j * stepU + off16;
+            const long target = (long) std::floor ((double) pos / (double) gridU + 0.5) * gridU;
+            const long np = pos + std::lround ((double) (target - pos) * amountPct / 100.0);
+            if (np == pos) continue;
+            const long d = (long) std::floor ((double) np / (double) stepU + 0.5);
+            long rest = np - d * stepU;
+            int to = (int) (((d % n) + n) % n);
+            if (to != j && taken[(size_t) to]) { to = j; rest = juce::jlimit (-maxOff, maxOff, np - (long) j * stepU); }   // the target step is used
+            if (to != j) taken[(size_t) to] = 1;
+            if (to == j && rest == off16) continue;
+            moves.push_back ({ j, to, rest, plug });
+        }
+        if (! apply) return (int) moves.size();
+        for (const auto& m : moves)
+        {
+            const int to = m.to;
+            if (to != m.from)
+            {   // words, lock modes, MIXER locks onto the empty target; the source emptied
+                int32_t* dst = pt.w (t, to);
+                std::memcpy (dst, pt.r (t, m.from), sizeof (int32_t) * seq::kWords);
+                seq::stepSetOn (dst, t, to);
+                for (int x = 3; x < seq::kWords; ++x) pt.setLockMode (t, to, x, pt.lockMode (t, m.from, x));
+                for (int x = 0; x < 4; ++x) { bool la = false; const int v = pt.mixLock (t, m.from, x, &la); pt.setMixLock (t, to, x, v, la); }
+                stepReset (pt.w (t, m.from)); pt.clearStepModes (t, m.from);
+            }
+            int32_t* w = pt.w (t, to);
+            const long off = juce::jlimit ((long) -seq::kOffsetMax, (long) seq::kOffsetMax, (long) std::lround ((double) m.off16 / (double) kSub));
+            seq::paramSet (w, 10, off == 0 ? seq::kNoLock : (int32_t) off);
+            if (m.plug)
+            {
+                auto ps = seq::plugRead (w);
+                ps.fine = (int) juce::jlimit (-8L, 7L, m.off16 - off * kSub);
+                if (off == 0 && ps.fine != 0) seq::paramSet (w, 10, 0);   // FINE alone: OFFSET 0 kept as a lock (as CAPTURE)
+                seq::plugWriteWords (w, ps);
+            }
+        }
+        if (moves.empty()) return 0;
+        if (s == scene && k == pattern) edit (t);
+        patternEdited (s, k);
+        sceneEdited (s);
+        logLine ("seq: Push quantize track " + juce::String (t + 1) + " pattern " + juce::String (k + 1) + " grid "
+                 + juce::String (gridBeats, 4) + " beat " + juce::String (amountPct) + " %: " + juce::String ((int) moves.size()) + " steps");
+        return (int) moves.size();
     }
 private:
 
@@ -3020,7 +4010,7 @@ private:
             // new bars holds something it copies nothing at all (emulator: 4 -> 1, then 1 -> 4 left an empty bar 3 empty).
             const int ob = old / 16;
             for (int b = ob; b * 16 < len; ++b)
-                if (barEmpty (pt, b)) copyBar (pt, b % ob, b, len);
+                if (barEmpty (pt, b)) { copyBar (pt, b % ob, b, len); instCopy (scene, pattern, -1, (b % ob) * 16, juce::jmin (16, len - b * 16), scene, pattern, -1, b * 16); }   // [instlocks]
         }
         pt.length = len; pt.dirty = true;
         motionMark (scene, pattern);                                 // [motionrec] lanes loop over the new length
@@ -3111,22 +4101,54 @@ private:
         k = patBank * 16 + key;                                   // [songx] the pattern of the shown bank (absolute 0..63)
         if (heldPatternKey >= 0 && heldPatternKey != key)
         {   // hold a pattern key + press another: chain the range (1.61/1.63 chain, queued on the last step)
+            // [scenekeys] for a chosen scene: that scene's patterns, from the first of them when the scene starts
             const int h = patBank * 16 + heldPatternKey;
-            chainLo = juce::jmin (h, k); chainHi = juce::jmax (h, k); chainResume = chainLo;
+            chainLo = juce::jmin (h, k); chainHi = juce::jmax (h, k); chainResume = chainLo; chainNext = -1;
+            chainAt = waitScene >= 0 && waitScene != scene ? waitScene : -1;
             logLine ("seq: chain patterns " + juce::String (chainLo + 1) + ".." + juce::String (chainHi + 1));
-            selectPattern (chainLo);
+            pickQueue (chainLo);
             return;
         }
         heldPatternKey = key;
-        if (shift && chainLo >= 0)
+        if (shift && chainLo >= 0 && waitScene < 0)
         {   // SHIFT + pattern key keeps the chain: inside = continue from there, outside = play once, then resume
             chainNext = k;
             logLine ("seq: pattern " + juce::String (k + 1) + " next, chain kept");
             if (engine.isPlaying()) queueChainNext(); else selectPattern (k);
             return;
         }
-        if (chainLo >= 0) { chainLo = chainHi = -1; logLine ("seq: chain cleared"); }
-        selectPattern (k);
+        pickPattern (k);
+    }
+
+    // [scenekeys] pattern k plays next: in the chosen scene when one waits, else in this one
+    void pickQueue (int k)
+    {
+        if (waitScene < 0) { selectPattern (k); return; }
+        waitPattern = k; waitLanded = false;
+        if (waitScene == scene) selectPattern (k); else sceneKeyAbs (waitScene, k);
+        if (repaintHeader) repaintHeader();
+    }
+    void waitForPattern (int s)
+    {
+        if (! onSceneChange || (project != nullptr && s >= project->numScenes && ! ensureScene))
+        {
+            logLine ("seq: scene " + juce::String (s + 1) + " ignored");
+            return;
+        }
+        setMode (Mode::Pattern);
+        waitScene = s;
+        if (s != scene)
+        {
+            patBank = 0;                                          // another scene: its patterns from bank A
+            if (project == nullptr || s < project->numScenes)
+            {   // [ondemand] its samples load while it waits; a scene already queued / loading keeps its first place
+                const int q = queuedSceneNow();
+                if ((q < 0 || q == scene) && fr.waitScene < 0) { if (prepareScene) (void) prepareScene (s); }
+                else if (onFollowScene) onFollowScene (s);
+            }
+        }
+        logLine ("seq: scene " + juce::String (s + 1) + " chosen, pick a pattern");
+        if (repaintHeader) repaintHeader();
     }
 
     void selectPattern (int k)
@@ -3138,7 +4160,7 @@ private:
         logLine ("seq: pattern " + juce::String (k + 1) + (engine.isPlaying() ? " queued" : " selected"));
     }
 
-    void sceneKey (int s) { sceneKeyAbs (sceneBank * 16 + s, pattern); }   // [songx] the shown bank; [midiincc] split
+    void sceneKey (int s) { chooseScene (sceneBank * 16 + s); }   // [songx] the shown bank; [scenekeys] by the setting
     void sceneKeyAbs (int s, int k)                               // [midiincc] scene s (absolute 0..63) with pattern k
     {
         if (project != nullptr && s >= project->numScenes && s < kS && ensureScene && ensureScene (s))   // [songx] a new bank B-D scene
@@ -3180,6 +4202,12 @@ private:
         model.scene = s + 1; model.pattern = k + 1;
         if (sceneChanged) sceneBank = s / 16;                     // [songx] the shown banks follow what plays
         if (k / 16 != lastPlayBank) { patBank = k / 16; lastPlayBank = k / 16; }
+        if (waitPattern == k && waitScene == s) waitLanded = true;   // [scenekeys]
+        if (chainAt >= 0)
+        {   // the chain's scene plays now: it runs from here; another one came instead: the chain is gone
+            if (s == chainAt) { chainAt = -1; fr.chainLoSeen = -1; }
+            else if (deferredScene != chainAt) { chainLo = chainHi = chainAt = -1; logLine ("seq: chain cleared"); }
+        }
         if (page * 16 >= patternLength()) page = 0;
         held = -1;
         if (repaintHeader) repaintHeader();
@@ -3187,7 +4215,7 @@ private:
                  + " (length " + juce::String (patternLength()) + ")");
         if (sceneChanged && onSceneChange) onSceneChange (s);
         if (sceneChanged) followAhead();                              // [lookahead]
-        if (chainLo >= 0 && engine.isPlaying()) queueChainNext();    // takes over at the end of this one
+        if (chainLo >= 0 && chainAt < 0 && engine.isPlaying()) queueChainNext();    // takes over at the end of this one
         if (onPassStart) onPassStart (s, k);                          // [song]
     }
 
@@ -3227,7 +4255,9 @@ private:
     struct LampSig { int mode, page, len, sel, playStep, held, blink, scene, pattern, qScene, qPattern, chainLo, chainHi, playing, banks;
                      uint32_t color, editGen, sceneCols;
                      int shift, trkStep, lenHeld, lenGroup;                                // [polylong]
-                     int lockDark; };                                                     // [locks] blink phase
+                     int lockDark;                                                        // [locks] blink phase
+                     int srcSel, qSel;                                                    // [push2nav] selected track's launch
+                     int waitS, waitK, chainAt, waitDark; };                              // [scenekeys]
     // [unitfix2] SceneData colourIndex per scene (-1 = none), re-read twice a second on the UI thread (the SCENE page
     // may change it); sceneColour() = the lamp colour index stock uses (vt+0x44, -1 -> the scene's own index)
     int8_t sceneCol[kS] {};
@@ -3271,7 +4301,8 @@ public:
         if (sceneCol[s] >= 0) return sceneLampColour (sceneCol[s]);
         return (sceneLampColour (s & 15) + 4 * (s / 16)) & 15;           // our banks B-D: 4 steps round per bank
     }
-    int patternColour (int bank) const { return (sceneColour (scene) + 4 * bank) & 15; }
+    int keyScene() const { return waitScene >= 0 ? waitScene : scene; }   // [scenekeys] the scene the pattern keys show
+    int patternColour (int bank) const { return (sceneColour (keyScene()) + 4 * bank) & 15; }
 private:
     LampSig lastLampSig {};
     bool lampSigValid = false;
@@ -3293,8 +4324,11 @@ private:
         sg.chainLo = chainLo; sg.chainHi = chainHi; sg.playing = engine.isPlaying(); sg.color = model.track[model.selected].color;
         sg.banks = sceneBank | patBank << 2 | (int) fr.pend << 4;                // [songx]
         sg.editGen = editGen;
-        sg.shift = shiftHeld && shiftHeld() ? 1 + (int) lenShiftFresh : 0;   // [barmeter] fresh SHIFT = meter sg.trkStep = trackPlayStep (model.selected & 15); sg.lenHeld = lenHeld; sg.lenGroup = lenGroup;   // [polylong]
+        sg.shift = shiftHeld && shiftHeld() ? 1 + (int) lenShiftFresh : 0;   // [barmeter] fresh SHIFT = meter
+        sg.trkStep = trackPlayStep (model.selected & 15); sg.lenHeld = lenHeld; sg.lenGroup = lenGroup;   // [polylong]
         sg.lockDark = mode == Mode::Steps && lockDark (now);                // [locks] 2 changes per 0.435 s, only in STEP mode
+        sg.srcSel = trackSource (model.selected & 15); sg.qSel = trackLaunchQueued (model.selected & 15);   // [push2nav]
+        sg.waitS = waitScene; sg.waitK = waitPattern; sg.chainAt = chainAt; sg.waitDark = waitPattern >= 0 && lockDark (now);   // [scenekeys]
         readSceneColours (now); sg.sceneCols = sceneColSum;                // [unitfix2]
         transportLamps();                                                  // [unitfix2]
         if (lampSigValid && std::memcmp (&sg, &lastLampSig, sizeof sg) == 0) return;
@@ -3316,7 +4350,7 @@ private:
         panel_set_mono_level (5, recording ? 2 : 1);
         panel_set_mono_level (6, play ? 1 : 2);
         panel_set_mono_level (7, play ? 2 : 1);
-        panel_set_mono_level (8, mode == Mode::Scene ? 2 : 1);
+        panel_set_mono_level (8, mode == Mode::Scene || waitScene >= 0 ? 2 : 1);   // [scenekeys] both lit while a scene waits (stock's lamps here: UNVERIFIED)
         panel_set_mono_level (9, mode == Mode::Pattern ? 2 : 1);
     }
 
@@ -3333,6 +4367,7 @@ private:
         int ci = model.selected & 15;
         if (project != nullptr)
             if (const int c = (int) project->tree.getChildWithName ("SceneData" + juce::String (scene)).getChildWithName ("TrackData" + juce::String (ci)).getProperty ("colourIndex", -1); c >= 0 && c < 16) ci = c;
+        const int tail = mode == Mode::Steps && held >= 0 ? held + noteSteps (model.selected, held) : -1;   // [notelen]
         const int cr = pads::kLampBright[ci][0], cg = pads::kLampBright[ci][1], cb = pads::kLampBright[ci][2];
         const int playStep = engine.isPlaying() ? engine.currentStep() : -1;
         for (int i = 0; i < 16; ++i)
@@ -3354,6 +4389,7 @@ private:
                         const int dv = in ? 1 : 3; r = cr / dv; g = cg / dv; b = cb / dv;
                         if (lockDark (now) && (seq::anyLock (w) || pats[scene][pattern].anyMixLock (t, s))) r = g = b = 0;   // [midimixer] + MIXER locks
                     }
+                    else if (s > held && s < tail) { r = cr / 4; g = cg / 4; b = cb / 4; }             // [notelen] how far the held step's note reaches
                     if (s == (own ? trackPlayStep (t) : playStep)) r = g = b = 74;
                 }
             }
@@ -3382,26 +4418,40 @@ private:
             else
             {
                 const bool isScene = mode == Mode::Scene;
-                const int cur = isScene ? scene : pattern, q = isScene ? queuedScene : queuedPattern;
+                const int ks = keyScene();                                   // [scenekeys] the chosen scene's patterns while it waits
+                const bool waiting = ! isScene && waitScene >= 0;
+                const int cur = isScene ? scene : ks == scene ? pattern : -1, q = isScene ? queuedScene : waiting ? -1 : queuedPattern;
                 const int i0 = i;
                 i = (isScene ? sceneBank : patBank) * 16 + i0;           // [songx] the key's scene / pattern in the shown bank
                 bool content = false;
                 if (isScene) { for (int k = 0; k < kS && ! content; ++k) content = cached ? hasSteps (i, k) : hasStepsRaw (i, k); }
-                else content = cached ? hasSteps (scene, i) : hasStepsRaw (scene, i);
+                else content = cached ? hasSteps (ks, i) : hasStepsRaw (ks, i);
                 // [unitfix2] stock colours: the scene's own (scene keys) / the current scene's (pattern keys), see sceneColour
                 const int col = isScene ? sceneColour (i) : patternColour (patBank);
                 if (content)
                 {   // [polylong] VISUAL LENGTH CUE (pattern keys): 1-4 bars stock's colour, 5-8 bars a pale tint of it,
                     // 9-16 bars paler (toward a dim white; the hue = the bank colour stays)
                     r = pads::kLampNormal[col][0]; g = pads::kLampNormal[col][1]; b = pads::kLampNormal[col][2];
-                    if (! isScene) { const int l = pats[scene][i].length; lengthTint (l, r, g, b); }
+                    if (! isScene) { const int l = pats[ks][i].length; lengthTint (l, r, g, b); }
                 }
-                if (! isScene && chainLo >= 0 && i >= chainLo && i <= chainHi) r = g = b = 24;   // [pads] 1.62: dim white
+                if (! isScene && chainLo >= 0 && (chainAt >= 0 ? chainAt : scene) == ks && i >= chainLo && i <= chainHi) r = g = b = 24;   // [pads] 1.62: dim white
                 if (i == cur) { r = stepBright (col, 0); g = stepBright (col, 1); b = stepBright (col, 2); }
                 // [pads] 1.62 chain lights: while a chain runs, its "next" pattern blinks only during the last step
                 // (the switch itself stays queued at the pass end: no dependence on UI timing)
                 const bool chainWait = (fr.pend != FollowRun::None || (! isScene && chainLo >= 0)) && engine.isPlaying() && playStep < patternLength() - 1;   // [songx] + follow
                 if (i == q && (isScene ? q != scene : true) && q != cur && blink && ! chainWait) r = g = b = 74;
+                if (waiting && i == waitPattern && ! waitLanded)
+                {
+                    if (lockDark (now)) r = g = b = 0;
+                    else { r = stepBright (col, 0); g = stepBright (col, 1); b = stepBright (col, 2); }
+                }
+                if (! isScene && ! waiting)
+                {   // [push2nav] Push per-track launch: the pattern the SELECTED track plays from (another pattern's steps)
+                    // lit as the playing key, the one queued for it blinks at the bar
+                    const int sel = model.selected & 15, src = trackSource (sel), ql = trackLaunchQueued (sel);
+                    if (src >= 0 && src != pattern && i == src) { r = stepBright (col, 0); g = stepBright (col, 1); b = stepBright (col, 2); }
+                    if (ql >= 0 && ql != src && i == ql && blink) r = g = b = 74;
+                }
                 i = i0;
             }
             rgb[i][0] = r; rgb[i][1] = g; rgb[i][2] = b;
@@ -3422,7 +4472,7 @@ private:
         }
         if (mode == Mode::Pattern || mode == Mode::Scene)
         {   // stock: off here; [songx] banks: the shown bank full, the playing one (when another) dim
-            const int shown = mode == Mode::Pattern ? patBank : sceneBank, play = (mode == Mode::Pattern ? pattern : scene) / 16;
+            const int shown = mode == Mode::Pattern ? patBank : sceneBank, play = mode == Mode::Scene ? scene / 16 : keyScene() == scene ? pattern / 16 : -1;   // [scenekeys]
             for (int b = 0; b < 4; ++b) mono[b] = b == shown ? 2 : b == play ? 1 : 0;
         }
         // position: while playing, the LED of the bar being played is lit on the first step of each beat (every mode)

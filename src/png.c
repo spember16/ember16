@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+/* Copyright (C) 2026 the EMBER16 authors */
 /* Minimal PNG decoder (non-interlaced, all bit depths / colour types the skin uses) on top of zlib's uncompress().
  * Output: straight (non-premultiplied) 0xAARRGGBB pixels. Our own code. */
 #include <stdint.h>

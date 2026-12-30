@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // TRACK SETTING (header grid icon): tiles show VELOCITY on/off, CHOKE group, pad COLOR #01..#16; knobs 1-3 edit the
 // selected track's VELOCITY / CHOKE / COLOR in the tree (AmpEnvelopeData bVelocityEffective, chokeGroup, colourIndex)
 // and the engine snapshot; COLOR recolours the HOME tiles and pad lamps. Touch a tile to select its track.
@@ -28,6 +30,7 @@ public:
 
     const char* title() const override { return "TRACK SETTING"; }
 
+    void treeEdited() override { if (ts.swap_from < 0) enter(); repaintAll(); }   // [pushpage]
     void enter() override
     {
         tracksetting_model_default (&ts, &app.model);
@@ -164,7 +167,7 @@ public:
 
     void tick() override
     {
-        if (tracks::stepMasterMeter (app, lastMeter)) repaint (tracks::masterMeterArea());
+        if (const auto mr = tracks::stepMasterMeter (app, lastMeter); ! mr.isEmpty()) repaint (mr);
         if (app.seq != nullptr && app.seq->currentScene() != swapScene)
         {
             swapScene = app.seq->currentScene();
@@ -203,6 +206,7 @@ private:
             const auto ca = ta.createCopy();
             sceneops::copyNode (tb.createCopy(), ta);
             sceneops::copyNode (ca, tb);
+            plugnotes::swapRoutes (sd, a, b);                               // [multitrack] NOTES TO / NOTE THRU follow their tracks
         }
         auto out = root.getOrCreateChildWithName ("MidiSettingData", nullptr).getOrCreateChildWithName ("Output", nullptr);
         juce::Array<juce::var> ch;                                           // MIDI OUT channel per track (default n)
@@ -214,6 +218,7 @@ private:
         app.seq->swapTrackSteps (s, a, b);
         if (app.projects != nullptr) app.projects->reloadScene (s);
         if (app.midi != nullptr) app.midi->loadProject (app.project);
+        plugnotes::push (app);                                              // [multitrack] routes + the loop check
         enter();
         repaintAll();
         logLine ("TRACK SETTING: tracks " + juce::String (a + 1) + " and " + juce::String (b + 1) + " swapped (scene "

@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 the EMBER16 authors
 # [bootmenu] Check a built binary the way the community boot menu lists it (our own reading of its docs/apps.md):
 # 32-bit little-endian ARM executable, EABI 4/5, not hard-float, and a PT_NOTE segment holding the APPINFO note
 # ("AINF" v1, square power-of-two RGBA icon). Prints name / version / id / icon size; optional: writes the icon as a
@@ -8,6 +10,11 @@ import sys
 
 
 def main():
+    # [gpu612] --hf: the Linux 6.12 GPU build (SP16_ABI=hf, glibc 2.39 armhf, started by run.sh through its own loader;
+    # never listed or run by the stock-kernel boot menu)
+    hf = "--hf" in sys.argv[1:]
+    if hf:
+        sys.argv.remove("--hf")
     data = open(sys.argv[1], "rb").read()
     assert data[:4] == b"\x7fELF", "not an ELF file"
     assert data[4] == 1 and data[5] == 1, "not 32-bit little-endian"
@@ -15,7 +22,8 @@ def main():
     assert e_machine == 40, "not ARM"
     assert e_type in (2, 3), "not an executable"
     e_flags, = struct.unpack_from("<I", data, 36)
-    assert not e_flags & 0x400, "hard-float (armhf)"
+    assert hf or not e_flags & 0x400, "hard-float (armhf)"
+    assert not hf or e_flags & 0x400, "--hf: not hard-float"
     assert e_flags & 0xff000000 in (0x05000000, 0x04000000), "not EABI 4/5 (e_flags 0x%08x)" % e_flags
     phoff, = struct.unpack_from("<I", data, 28)
     phentsize, phnum = struct.unpack_from("<HH", data, 42)
@@ -33,7 +41,7 @@ def main():
             if namesz == 8 and ntype == 1 and data[pos + 12:pos + 20] == b"APPINFO\0" and desc + descsz <= end:
                 found = (desc, descsz)
             pos = desc + ((descsz + 3) & ~3)
-    assert "armhf" not in interp, "armhf interpreter"
+    assert hf or "armhf" not in interp, "armhf interpreter"
     assert found, "no APPINFO note in a PT_NOTE segment"
     desc, descsz = found
     d = data[desc:desc + descsz]

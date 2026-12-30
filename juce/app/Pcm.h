@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // [pcm] Native PCM sample storage (OPTIMIZATION_NOTES item 18 b). A decoded sample is kept in its file's own
 // resolution - 16-bit as int16, 24-bit as packed 3-byte ints (or int32: setting pcm24 = wide), mono as ONE channel,
 // float / 32-bit int / MP3 / our own recordings as float - and converted to float only where it is read (voices per
@@ -9,6 +11,7 @@
 // TrackInfo / VoiceParams carry it; copying it is free. pcm::Buf = the owning storage in SampleData (one allocation,
 // one spare zero frame after the end: interpolators read k + 1). Plain C++ (no JUCE): the voice tests use it.
 #pragma once
+#include "Simd.h"                                       // [optaudio]
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -28,6 +31,35 @@ template <int F> inline float at (const void* p, int64_t i)
     else if constexpr (F == S24) return pcm_s24 (p, i);
     else if constexpr (F == S24W) return pcm_s24w (p, i);
     else return static_cast<const float*> (p)[i];
+}
+
+// [optaudio] frames [i, i + n) of one channel -> out, index clamped to the file [0, last]: at<F> of each, in one go
+template <int F> inline void window (const void* p, int i, int n, int last, float* out)
+{
+    int k = 0;
+    for (; k < n && i + k < 0; ++k) out[k] = at<F> (p, 0);
+    const int in = std::min (n, last - i + 1);
+#if SP16_SIMD
+    if constexpr (F == S16)
+        for (; k + 8 <= in; k += 8)
+        {
+            const int16x8_t v = vld1q_s16 (static_cast<const int16_t*> (p) + i + k);
+            vst1q_f32 (out + k, vmulq_n_f32 (vcvtq_f32_s32 (vmovl_s16 (vget_low_s16 (v))), 1.0f / 32768.0f));
+            vst1q_f32 (out + k + 4, vmulq_n_f32 (vcvtq_f32_s32 (vmovl_s16 (vget_high_s16 (v))), 1.0f / 32768.0f));
+        }
+    else if constexpr (F == S24)
+        for (; k + 8 <= in; k += 8)
+        {   // 24 bytes: low, middle, high byte apart, put together in the top 24 bits of a word
+            const uint8x8x3_t v = vld3_u8 (static_cast<const uint8_t*> (p) + 3 * (i + k));
+            const uint16x8_t hi = vorrq_u16 (vshll_n_u8 (v.val[2], 8), vmovl_u8 (v.val[1])), lo = vshll_n_u8 (v.val[0], 8);
+            const int32x4_t a = vreinterpretq_s32_u32 (vorrq_u32 (vshll_n_u16 (vget_low_u16 (hi), 16), vmovl_u16 (vget_low_u16 (lo)))),
+                            b = vreinterpretq_s32_u32 (vorrq_u32 (vshll_n_u16 (vget_high_u16 (hi), 16), vmovl_u16 (vget_high_u16 (lo))));
+            vst1q_f32 (out + k, vmulq_n_f32 (vcvtq_f32_s32 (vshrq_n_s32 (a, 8)), 1.0f / 8388608.0f));
+            vst1q_f32 (out + k + 4, vmulq_n_f32 (vcvtq_f32_s32 (vshrq_n_s32 (b, 8)), 1.0f / 8388608.0f));
+        }
+#endif
+    for (; k < in; ++k) out[k] = at<F> (p, i + k);
+    for (; k < n; ++k) out[k] = at<F> (p, last);
 }
 
 // storage settings (UI thread sets them from MachineSettings; read by the loader at the next decode)

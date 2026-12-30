@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 the EMBER16 authors
 // [uitweaks] The header / status-bar items the Shell owns (gear, grid, mixer, song icons, project icon, BPM + QUANTIZE
 // box, SCENE / PATTERN box, our MASTER KEY status item): their drawn (lit) rects and their TOUCH zones. User 2026-11-29
 // on the unit: "the master tempo button is hard to click". The look stays as it was (the lit veil = the drawn rect); the

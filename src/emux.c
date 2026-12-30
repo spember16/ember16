@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+/* Copyright (C) 2026 the EMBER16 authors */
 /* [emureels] The djs1000-emulator's screen copy, for our JUCE app.
  *
  * The emulator (commit-collective djs1000-emulator, QEMU user mode) copies an app's screen by interposing XPutImage with

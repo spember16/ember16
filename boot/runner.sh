@@ -1,10 +1,13 @@
 #!/bin/sh
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 the EMBER16 authors
 # Ember16 boot: the session runner (docs/BOOT_SPEC.md 5, 6; user decisions at its end). Our own script.
 #   runner.sh <log> <folder>
 # States: menu (cold start: the MODE check; after an app quit: the list), run <spec>, app, official, idle.
 # Rules: the stock application is only ever stopped with SIGKILL; /root/data is bound to the app's data folder while
 # it runs and each mount is undone exactly once (a second unmount of /root/data would take the NAND partition off);
 # 3 crashes right after start in a row -> the official software; the USB stick being pulled ends the session.
+# kernel=6.12 apps (app.ini) are not run here: launch612.sh restarts the unit into Linux 6.12 by kexec (BOOT_SPEC 14).
 LOG=$1; F=$2
 S=/tmp/bootmenu
 STOCK=/root/pdj/EP085_Main_R
@@ -109,15 +112,21 @@ run_app() {
   stop_stock
   bind_data "$E16_DATA" || return 1
   EXE=$E16_EXE
-  [ "$E16_RUN_FROM" = ram ] && [ "$E16_OFFICIAL_EXE" != 1 ] && ram_copy
+  [ "$E16_RUN_FROM" = ram ] && [ "$E16_OFFICIAL_EXE" != 1 ] && [ "$E16_SCRIPT" != 1 ] && ram_copy
   grep -q " $S/run tmpfs" /proc/mounts || mount -t tmpfs -o size=128m,mode=0755 tmpfs $S/run 2>/dev/null
+  READY=$S/power.$$/ready; rm -rf $S/power.$$; mkdir -p $S/power.$$ || READY=""
   t0=$(date +%s)
   say "start $E16_ID@$E16_SOURCE: $EXE"
+  # the menu's loading picture is on the overlay (fb1), above everything. EMBER16 takes the overlay over itself; any other program draws
+  # on fb0 and stayed hidden under the picture (DriftOS, unit 2026-12-24: a black loading screen for ever): away with it first
+  case "$E16_ID" in sp16app*) ;; *) $S/bin/ember16boot screen-off 2>/dev/null;; esac
   state "app $E16_ID"
   (
     cd "$E16_DIR" 2>/dev/null || cd /tmp
     export BOOTMENU_STICK="$F" BOOTMENU_APP_ID="$E16_ID" BOOTMENU_APP_DIR="$E16_DIR" BOOTMENU_UNIT=sp16 HOME="$DATA_DIR"
     [ -n "$DISPLAY" ] || export DISPLAY=:0
+    # the power-off handoff: an app that cannot cut the power itself saves, creates this file and exits with 76
+    unset BOOTMENU_STANDBY_KEEP_TIMER; export BOOTMENU_STANDBY_READY="$READY"
     # <id>.conf in the session folder: key=value -> <PREFIX><KEY>
     if [ -f "$F/$E16_CONF" ]; then
       while IFS='=' read -r k v; do
@@ -139,6 +148,7 @@ run_app() {
       cp "$E16_PRELOAD" "$pl" 2>/dev/null || pl=$E16_PRELOAD
       export LD_PRELOAD="$pl"
     fi
+    if [ "$E16_SCRIPT" = 1 ]; then exec /bin/sh $EXE $E16_ARGS < /dev/null; fi   # exe=*.sh (always in place)
     exec $EXE $E16_ARGS < /dev/null
   ) &
   c=$!
@@ -155,6 +165,13 @@ run_app() {
   undo_mounts
   secs=$(( $(date +%s) - t0 ))
   say "$E16_ID ended: rc=$rc after ${secs}s"
+  if [ $rc = 76 ] && [ ! -f $S/request ]; then        # saved, "switch the unit off"
+    echo 0 > $S/crashes; NEXT=menu_list
+    if [ -n "$READY" ] && [ -f "$READY" ] && [ ! -s "$READY" ]; then rm -rf $S/power.$$; power_off
+    else MSG="NOT SWITCHED OFF: $E16_NAME DID NOT CONFIRM THAT IT SAVED"; say "exit 76 without a valid receipt: staying on"; fi
+    return 0
+  fi
+  rm -rf $S/power.$$
   # crash on start: counted; 3 in a row -> the official software (user 2026-12-08)
   if [ $rc -ne 0 ] && [ $secs -lt 10 ]; then
     n=$(( $(cat $S/crashes 2>/dev/null || echo 0) + 1 )); echo $n > $S/crashes
@@ -162,6 +179,50 @@ run_app() {
     [ $n -ge 3 ] && { say "3 crashes on start in a row: the official software"; NEXT=official; return 0; }
   else echo 0 > $S/crashes; MSG=""; fi
   NEXT=menu_list
+}
+
+# ---- kernel=6.12: kexec into Linux 6.12 (launch612.sh). Returns only when the launch was called off ----
+run_k612() {
+  state "kexec $E16_ID"
+  say "start $E16_ID@$E16_SOURCE on Linux 6.12 (kexec)"
+  stop_stock
+  undo_mounts
+  KR=/dev/shm/ember16-k612; mkdir -p $KR
+  # nothing of ours may keep a file open on the storage: our output to RAM, the stick watcher stopped
+  SESSION_LOG=$LOG
+  exec >> $KR/runner.log 2>&1
+  w=$(cat $S/watcher.pid 2>/dev/null)
+  [ -n "$w" ] && { kill -9 "$w" 2>/dev/null; rm -f $S/watcher.pid; }
+  sh $S/launch612.sh --folder "$F" --app "$E16_ID" --dir "$E16_DIR" --image "$E16_IMAGE" --cmdline "$E16_CMDLINE" \
+     --splash "$E16_SPLASH" --log "$SESSION_LOG"
+  rc=$?
+  # still here: the launch was called off (and undone); back to the session log and the menu
+  why=$(cat $KR/reason 2>/dev/null)
+  # (a failed exec of a redirection would end this shell: probe first; storage gone = keep logging to RAM)
+  if ( : >> "$SESSION_LOG" ) 2>/dev/null; then
+    exec >> "$SESSION_LOG" 2>&1
+    { echo "---- launch612 (RAM log):"; cat $KR/launch.log $KR/runner.log 2>/dev/null; } >> "$SESSION_LOG" 2>/dev/null
+    rm -f $KR/launch.log $KR/runner.log
+  else LOG=$KR/runner.log; echo $LOG > $S/log.path; say "the session log cannot be written: this log stays in RAM ($LOG)"; fi
+  say "6.12 launch of $E16_ID called off (rc=$rc): $why"
+  [ -n "$w" ] && [ ! -f $S/stick_gone ] && watch_stick
+  MSG="$E16_NAME: LINUX 6.12 NOT STARTED - $(echo "${why:-see bootmenu.log}" | tr a-z A-Z)"
+  NEXT=menu_list
+}
+
+# ---- switch the unit off (standby.sh); returns only when it is still on, with the reason in MSG ----
+power_off() {
+  state standby
+  say "switching off: the last line in this log; the rest is in RAM"
+  mkdir -p $S/run; [ -f $S/log_moved ] || log_to_ram $S/log_moved
+  w=$(cat $S/watcher.pid 2>/dev/null)                 # it holds the log, and would take a closed stick for a pulled one
+  [ -n "$w" ] && kill -9 "$w" 2>/dev/null; rm -f $S/watcher.pid
+  cd /                                                # we may have started inside the boot image on /mnt/iso
+  sync
+  sh $S/standby.sh
+  MSG=$(cat $S/standby.msg 2>/dev/null); [ -n "$MSG" ] || MSG="NOT SWITCHED OFF: SEE bootmenu.log"
+  [ -d "$F" ] && cat $RAMLOG >> "$F/bootmenu.log" 2>/dev/null
+  watch_stick
 }
 
 # ---- requests (ctl) ----
@@ -179,6 +240,12 @@ take_request() {
   return 0
 }
 
+next_for_choice() {   # after sourcing choice.sh
+  if [ "$E16_KIND" = official ]; then NEXT=official
+  elif [ "$E16_KERNEL" = 6.12 ]; then NEXT=k612
+  else NEXT=app; fi
+}
+
 # ---- the loop ----
 say "Ember16 boot runner $$: folder $F"
 # at power-on a stick's image can run before stock has started: wait until stock holds the front panel (the internal
@@ -186,12 +253,14 @@ say "Ember16 boot runner $$: folder $F"
 up=$(cut -d. -f1 /proc/uptime)
 if [ "$up" -lt 120 ]; then
   say "boot (uptime ${up}s): waiting for the official software to take the panel"
-  i=0
+  i=0; first=1
   while [ $i -lt 60 ]; do
     for p in $(stock_pids); do ls -l /proc/$p/fd 2>/dev/null | grep -q subucom_spi0 && i=99; done
-    [ $i -ge 99 ] && break; sleep 1; i=$((i+1))
+    [ $i -ge 99 ] && break; first=0; sleep 1; i=$((i+1))
   done
-  sleep 1
+  # held already at the first look (the eMMC hook starts us 3 s after stock took the panel): no extra second of the
+  # stock screen; seen only now (a stick's image ran early): one second for stock to settle, as before
+  if [ $first = 1 ] && [ $i -ge 99 ]; then say "stock already holds the panel: the menu now"; else sleep 1; fi
 fi
 watch_stick
 NEXT=menu_cold; MSG=""
@@ -203,20 +272,25 @@ while :; do
       state menu
       rm -f $S/choice.sh
       extra=""; [ "$NEXT" = menu_list ] && extra=--always-menu
-      $S/bin/ember16boot menu --folder "$F" --embedded $S/apps --choice $S/choice.sh $extra ${MSG:+--message "$MSG"} &
+      # --internal / --usb: INSTALL TO INTERNAL, UPDATE FROM USB, ROLLBACK, REMOVE (user 2026-12-19). The menu writes only
+      # inside /mnt/emmc/sp16boot/{apps/<id>,kernel,.install}, and only when /mnt/emmc is a mounted vfat volume.
+      $S/bin/ember16boot menu --folder "$F" --embedded $S/apps --internal /mnt/emmc/sp16boot --usb /media/usb1/sda1 \
+        --choice $S/choice.sh $extra ${MSG:+--message "$MSG"} &
       echo $! > $S/child.pid; wait $!; mrc=$?; rm -f $S/child.pid; MSG=""
       [ $mrc -eq 6 ] && { touch $S/stick_gone; break; }
+      [ $mrc -eq 7 ] && { power_off; NEXT=menu_list; continue; }          # POWER in the menu
       take_request && continue
-      if [ -f $S/choice.sh ]; then . $S/choice.sh; [ "$E16_KIND" = official ] && NEXT=official || NEXT=app
+      if [ -f $S/choice.sh ]; then . $S/choice.sh; next_for_choice
       else say "menu: no choice (rc=$mrc)"; NEXT=official; fi
       ;;
     run)
       state run
       if $S/bin/ember16boot resolve --folder "$F" --embedded $S/apps --choice $S/choice.sh "$SPEC"; then
-        . $S/choice.sh; [ "$E16_KIND" = official ] && NEXT=official || NEXT=app
+        . $S/choice.sh; next_for_choice
       else say "run $SPEC: not found"; NEXT=idle; fi
       ;;
     app) run_app || NEXT=menu_list;;
+    k612) run_k612;;
     official) state official; restore_stock; NEXT=idle;;
     idle) state idle; sleep 1;;
   esac
