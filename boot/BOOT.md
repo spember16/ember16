@@ -35,6 +35,7 @@ The session folder is the stick's root or `/mnt/emmc/sp16boot` (the "folder" bel
 <folder>/
   autoexec.bin          the encrypted image: autoexec.sh, runner.sh, ctl.sh, the menu program
   bootmenu.conf         menu settings (optional)
+  bootmenu.default      what SET DEFAULT in the menu wrote: one line, an app's id or "none" (= the menu)
   bootmenu.last         the last choice, "<id>@<source>"
   bootmenu.log          the session log (one older copy kept as bootmenu.log.1)
   apps/
@@ -48,8 +49,13 @@ The session folder is the stick's root or `/mnt/emmc/sp16boot` (the "folder" bel
 
 | Key | Meaning |
 |---|---|
-| `default` | The app to start when MODE is not held (`<id>`, or `none` for "always show the menu"). |
+| `default` | The app to start when MODE is not held (`<id>`, or `none` for "always show the menu"). `bootmenu.default` wins over it. |
 | `show_official` (`show_stock`) | `1` lists the stock software in the menu, `0` hides it. |
+
+**What comes up at power-on.** EMBER16's packages bring `default=none`: the menu comes up and waits. Its last row, SET DEFAULT, lets one app
+start by itself (after 5 seconds; any input brings the menu) or goes back to THIS MENU. The choice is kept in `bootmenu.default` and not in
+`bootmenu.conf`, because a new download is copied over the old one and brings its own `bootmenu.conf`. An app that is gone, or a damaged file:
+the menu. Without the file and without `default=`, the app run last starts, as before. INSTALL TO INTERNAL sets no app as the default.
 
 ## 3. `app.ini`
 

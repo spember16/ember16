@@ -106,6 +106,7 @@ static int g_napps;
 static char g_folder[384], g_embedded[384], g_conf[384], g_choice[384], g_message[160];
 static char g_internal[384], g_usb[384];   /* --internal (/mnt/emmc/sp16boot) and --usb (the stick root): install */
 static char g_default[64];
+static int g_def_set;                     /* a default is named (bootmenu.default or default=), "none" too; 0 = the last app starts */
 static char g_last[64];                    /* bootmenu.last: the app run last (the countdown target after an app quit) */
 static int g_show_official = 1, g_no_last;
 static int g_612;                          /* [menu612] the menu on Linux 6.12 (docs/BOOT_612_MENU.md) */
@@ -383,6 +384,41 @@ static int resolve(const char *spec)
     return -1;
 }
 
+/* ---------- [default] what starts at power-on: <session>/bootmenu.default, "<id>" or "none" (= this menu) ----------
+ * Set in the menu (SET DEFAULT). It wins over default= in bootmenu.conf. A file of its own: a new download is copied
+ * over the old one and brings its own bootmenu.conf, and must not undo the player's choice. */
+#define DEF_FILE "bootmenu.default"
+static void default_read(void)
+{
+    char p[420], v[64] = "";
+    FILE *f;
+    snprintf(p, sizeof p, "%s/" DEF_FILE, g_folder);
+    if (!(f = fopen(p, "r"))) return;
+    if (fgets(v, sizeof v, f)) v[strcspn(v, "\r\n \t")] = 0;
+    fclose(f);
+    if (id_ok(v)) snprintf(g_default, sizeof g_default, "%s", v);
+    else if (v[0]) logf_(DEF_FILE ": not an app id: ignored");
+}
+static int default_write(const char *id)
+{
+    char p[420], t[430], v[64] = "";
+    FILE *f;
+    int ok;
+    snprintf(p, sizeof p, "%s/" DEF_FILE, g_folder); snprintf(t, sizeof t, "%s.tmp", p);
+    if (!(f = fopen(t, "w"))) { logf_("cannot write %s: %s", t, strerror(errno)); return -1; }
+    ok = fprintf(f, "%s\n", id) > 0 && !fflush(f) && !fsync(fileno(f));
+    if (fclose(f)) ok = 0;
+    if (!ok || rename(t, p)) { logf_("cannot place %s: %s", p, strerror(errno)); remove(t); return -1; }
+    sync();
+    if (!(f = fopen(p, "r"))) return -1;                 /* read back: "saved" is only said when it is there */
+    if (fgets(v, sizeof v, f)) v[strcspn(v, "\r\n")] = 0;
+    fclose(f);
+    if (strcmp(v, id)) return -1;
+    snprintf(g_default, sizeof g_default, "%s", id); g_def_set = 1;
+    logf_("default at power-on: %s", id);
+    return 0;
+}
+
 /* ---------- the choice ---------- */
 static void shq(FILE *f, const char *k, const char *v)      /* KEY='value' with ' escaped */
 {
@@ -586,6 +622,13 @@ static void draw_boot(const char *hint)
     txt("BOOT MENU", 0, 290, SCREEN_W, 1, 16, C_DIM);
     if (hint && *hint) txt(hint, 0, 430, SCREEN_W, 1, 14, C_DIM);
 }
+static void default_now(char *o, size_t n)               /* one line: what happens at power-on */
+{
+    const int k = resolve("default");
+    if (k < 0) snprintf(o, n, "At power-on: this menu");
+    else if (!g_def_set) snprintf(o, n, "At power-on: the last app you used");
+    else snprintf(o, n, "At power-on: %s starts by itself", g_apps[k].name);
+}
 static void draw_menu(int cur, int top, const char *msg)
 {
     const int rows = 6, rh = 52, y0 = 96;
@@ -594,13 +637,20 @@ static void draw_menu(int cur, int top, const char *msg)
     txt("SP-16", 24, 62, 120, 0, 30, C_CURSOR);
     txt("BOOT MENU", 24 + (g_have_text ? text_width("SP-16", 30) : 90) + 12, 62, 160, 0, 16, C_DIM);
     gfx_fill(g_c, 24, 80, SCREEN_W - 48, 1, C_PAD);
-    for (i = 0; i < rows && top + i < g_napps; i++) {
+    for (i = 0; i < rows && top + i <= g_napps; i++) {
         const app_t *a = &g_apps[top + i];
         const int y = y0 + i * rh, sel = top + i == cur;
         const uint32_t sub = sel ? 0xff444444u : C_DIM;
         char tag[48];
         gfx_fill(g_c, 24, y, SCREEN_W - 48, rh - 4, sel ? C_CURSOR : C_ROW);
         if (sel) gfx_fill(g_c, 24, y, 6, rh - 4, C_DIM);
+        if (top + i == g_napps) {                           /* the last row: SET DEFAULT */
+            char now[160];
+            default_now(now, sizeof now);
+            txt("SET DEFAULT", 44, y + 23, 500, 0, 20, sel ? 0xff111111u : C_TEXT);
+            txt(now, 44, y + 42, 700, 0, 13, sub);
+            continue;
+        }
         txt(a->name, 44, y + 23, 500, 0, 20, sel ? 0xff111111u : C_TEXT);
         if (a->version[0] && g_have_text) {                 /* version= after the name, small */
             const int nx = 44 + text_width(a->name, 20) + 10;
@@ -611,14 +661,14 @@ static void draw_menu(int cur, int top, const char *msg)
                  : g_612 && !strcmp(a->source, "stick") ? (g_612_usb ? "USB STICK" : "INTERNAL") : !strcmp(a->source, "embedded") ? "BUILT IN"
                  : !strcmp(a->source, "usb") ? "USB STICK" : !strcmp(a->source, "internal") ? "INTERNAL"
                  : internal_session() ? "INTERNAL" : (g_internal[0] || strstr(g_folder, "/media/")) ? "USB STICK" : "INTERNAL",
-                 resolve(g_default) == top + i ? "  -  DEFAULT" : "");
+                 g_def_set && resolve(g_default) == top + i ? "  -  DEFAULT" : "");
         if (g_612 ? strcmp(a->kernel, "6.12") != 0 : !strcmp(a->kernel, "6.12")) {   /* a second tag line: this one */
             txt(tag, 556, y + 22, 200, 2, 13, sub);                                  /* restarts the unit */
             txt(g_612 ? "RESTART" : "LINUX 6.12", 556, y + 40, 200, 2, 13, sub);
         } else txt(tag, 556, y + 30, 200, 2, 13, sub);
     }
     if (top > 0) txt("^", SCREEN_W - 40, y0 - 8, 20, 1, 16, C_DIM);
-    if (top + rows < g_napps) txt("v", SCREEN_W - 40, y0 + rows * rh + 8, 20, 1, 16, C_DIM);
+    if (top + rows <= g_napps) txt("v", SCREEN_W - 40, y0 + rows * rh + 8, 20, 1, 16, C_DIM);
     txt(msg && *msg ? msg : g_612 ? "TURN TO MOVE   -   PUSH OR PLAY TO START   -   BACK: PIONEER (RESTART)"
         : g_internal[0] ? "TURN TO MOVE   -   PUSH: CHOOSE   -   PLAY: START   -   BACK: PIONEER"
                                           : "TURN TO MOVE   -   PUSH OR PLAY TO START   -   BACK: PIONEER", 0, 452, SCREEN_W, 1, 14, C_DIM);
@@ -1082,6 +1132,9 @@ static void app_actions(int k, acts_t *x)
 #define ROWS_Y 206
 #define ROW_H 60
 static int g_want_off;                     /* POWER on an action screen (nothing is running there): the list passes it on */
+#define ROWS_FIT ((452 - ROWS_Y) / ROW_H)
+static int rows_top(int cur) { return cur < ROWS_FIT ? 0 : cur - ROWS_FIT + 1; }
+static void menu612_beat(void);
 static void draw_rows(const char *title, const char *sub, const char *i1, const char *i2, const char *const *labels, int n, int cur, int danger)
 {
     int i;
@@ -1093,12 +1146,15 @@ static void draw_rows(const char *title, const char *sub, const char *i1, const 
     if (sub && *sub) txt(sub, 24, 146, SCREEN_W - 48, 0, 14, C_DIM);
     if (i1 && *i1) txt(i1, 24, 172, SCREEN_W - 48, 0, 14, C_TEXT);
     if (i2 && *i2) txt(i2, 24, 192, SCREEN_W - 48, 0, 13, C_DIM);
-    for (i = 0; i < n; i++) {
-        const int y = ROWS_Y + i * ROW_H, sel = i == cur;
+    const int t0 = rows_top(cur);
+    for (i = t0; i < n && i < t0 + ROWS_FIT; i++) {
+        const int y = ROWS_Y + (i - t0) * ROW_H, sel = i == cur;
         gfx_fill(g_c, 24, y, SCREEN_W - 48, ROW_H - 6, sel ? C_CURSOR : C_ROW);
         if (sel) gfx_fill(g_c, 24, y, 6, ROW_H - 6, danger && i == danger - 1 ? 0xffd0453au : C_DIM);
         txt(labels[i], 0, y + 35, SCREEN_W, 1, 20, sel ? 0xff111111u : C_TEXT);
     }
+    if (t0 > 0) txt("^", SCREEN_W - 44, ROWS_Y - 6, 20, 1, 16, C_DIM);
+    if (t0 + ROWS_FIT < n) txt("v", SCREEN_W - 44, 466, 20, 1, 16, C_DIM);
     txt("TURN TO MOVE   -   PUSH OR TAP TO CHOOSE   -   BACK: THE LIST", 0, 466, SCREEN_W, 1, 13, C_DIM);
 }
 static int rows_loop(const char *title, const char *sub, const char *i1, const char *i2, const char *const *labels, int n, int cur, int danger)
@@ -1112,15 +1168,16 @@ static int rows_loop(const char *title, const char *sub, const char *i1, const c
         int ev;
         draw_rows(title, sub, i1, i2, labels, n, cur, danger);
         present();
+        menu612_beat();                                  /* 6.12: the init watches it here too */
 #ifdef E16_HOST
         ev = host_key();
         if (ev < 0) { if (g_render_action) render_out(g_render_action); g_host_end = 1; return -1; }
 #else
         ev = panel_input(NULL);
-        if (ev == IN_NONE) { usleep(15000); continue; }
+        if (ev == IN_NONE) { struct stat fs; usleep(15000); if (g_folder[0] && stat(g_folder, &fs)) return -1; continue; }
         if (now_ms() - t_open < 400) continue;          /* the first 400 ms: nothing is taken */
 #endif
-        if (ev == IN_POWER) { g_want_off = 1; return -1; }
+        if (ev == IN_POWER) { if (g_612) continue; g_want_off = 1; return -1; }
         if (ev == IN_PAD && danger) continue;            /* a confirm: no pads (one hit must not pass it) */
         if (ev == IN_UP && cur > 0) cur--;
         else if (ev == IN_DOWN && cur < n - 1) cur++;
@@ -1129,7 +1186,7 @@ static int rows_loop(const char *title, const char *sub, const char *i1, const c
         else if (ev == IN_PAD && g_pad >= 0 && g_pad < n) return g_pad;
         else if (ev == IN_TAP && g_tap_x >= 24 && g_tap_x < SCREEN_W - 24 && g_tap_y >= ROWS_Y) {
             const int r = (g_tap_y - ROWS_Y) / ROW_H;
-            if (r < n && (g_tap_y - ROWS_Y) % ROW_H < ROW_H - 6) return r;
+            if (r < ROWS_FIT && rows_top(cur) + r < n && (g_tap_y - ROWS_Y) % ROW_H < ROW_H - 6) return rows_top(cur) + r;
         }
     }
 }
@@ -1398,10 +1455,35 @@ static void menu612_beat(void)
     fclose(f);
     rename(t, g_beat);
 }
+/* [default] SET DEFAULT: this menu, or one of the apps that can start from here */
+static void default_screen(void)
+{
+    static char lab[E16_MAX_APPS + 1][160];
+    const char *labels[E16_MAX_APPS + 1];
+    int idx[E16_MAX_APPS + 1], n = 1, i, cur = 0, r;
+    const int d = g_def_set ? resolve("default") : -1;
+    char now[160], id[40];
+    labels[0] = "THIS MENU"; idx[0] = -1;
+    for (i = 0; i < g_napps; i++) {
+        const app_t *a = &g_apps[i];
+        if (a->where || a->official) continue;
+        snprintf(lab[n], sizeof lab[n], "%s%s%s", a->name, a->version[0] ? "   " : "", a->version);
+        labels[n] = lab[n]; idx[n] = i; if (i == d) cur = n;
+        n++;
+    }
+    default_now(now, sizeof now);
+    r = rows_loop("WHAT COMES UP AT POWER-ON?", now, "THIS MENU: YOU CHOOSE EVERY TIME. AN APP: IT STARTS BY ITSELF AFTER 5 SECONDS.",
+                  "ANY BUTTON IN THOSE 5 SECONDS BRINGS THE MENU BACK.", labels, n, cur, 0);
+    if (r < 0) return;
+    snprintf(id, sizeof id, "%s", idx[r] < 0 ? "none" : g_apps[idx[r]].id);
+    if (default_write(id)) show_result("NOT SAVED", "The choice could not be written. Is the stick full or locked?");
+}
 /* the interactive part: returns the chosen index, -1 = give back to stock, -2 = the session folder went away, -3 = POWER */
 static int menu_loop(const char *render)
 {
     int cur = 0, top = 0, back_armed = 0, d = resolve("default");
+    if (d < 0) d = resolve(g_last);                      /* no default: on the last app, else on the first one */
+    if (d < 0) for (d = 0; d < g_napps - 1 && g_apps[d].official; d++) {}
     if (d >= 0) cur = d;
     if (g_cur0 >= 0 && g_cur0 < g_napps) cur = g_cur0;   /* [menu612] the app that quit */
     for (;;) {
@@ -1414,20 +1496,29 @@ static int menu_loop(const char *render)
         menu612_beat();
 #ifdef E16_HOST
         ev = host_key();
-        if (ev < 0) { if (render) render_out(render); return cur; }
+        if (ev < 0) { if (render) render_out(render); return cur < g_napps ? cur : -1; }
 #else
         (void)render;
         ev = panel_input(NULL);
         if (ev == IN_NONE) { usleep(15000); menu612_beat(); if (g_folder[0] && stat(g_folder, &st)) return -2; continue; }
 #endif
         if (ev == IN_UP && cur > 0) { cur--; back_armed = 0; }
-        else if (ev == IN_DOWN && cur < g_napps - 1) { cur++; back_armed = 0; }
+        else if (ev == IN_DOWN && cur < g_napps) { cur++; back_armed = 0; }
         else if (ev == IN_GO || ev == IN_PLAY || ev == IN_TAP) {
             back_armed = 0;
             if (ev == IN_TAP) {                             /* a tap on a row: select it; on the selected row: choose */
                 const int r = g_tap_y >= 96 && g_tap_y < 96 + 6 * 52 && (g_tap_y - 96) % 52 < 48 ? top + (g_tap_y - 96) / 52 : -1;
-                if (r < 0 || r >= g_napps) continue;
+                if (r < 0 || r > g_napps) continue;
                 if (r != cur) { cur = r; continue; }
+            }
+            if (cur == g_napps) {                           /* SET DEFAULT */
+                default_screen();
+                if (g_want_off) return -3;
+                if (g_host_end) return -1;
+                discover();                                 /* the default app comes first */
+                if (g_napps == 0) return -1;
+                cur = g_napps;
+                continue;
             }
             if (ev == IN_PLAY && !g_apps[cur].where) return cur;    /* PLAY: start at once */
             if (g_612) return cur;                          /* [menu612] no install actions on 6.12: PUSH = start */
@@ -1626,6 +1717,8 @@ int main(int argc, char **argv)
     if (!g_folder[0]) { usage(); return 2; }
     if (!g_conf[0]) snprintf(g_conf, sizeof g_conf, "%s/bootmenu.conf", g_folder);
     ini_read(g_conf, conf_kv, NULL);
+    default_read();
+    g_def_set = g_default[0] != 0;
     /* the app to start at power-on (shared contract 2.4, user 2026-12-17): the LAST app the user ran
      * (bootmenu.last); default= in bootmenu.conf still wins when it is there (default=none = always the menu). No
      * last app, or it is gone / not listed (e.g. stock with show_official=0) -> the menu. */

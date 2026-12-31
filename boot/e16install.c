@@ -696,16 +696,16 @@ int e16i_install_boot(const char *root, const char *stick, const char *id, char 
                 seen = 1; if (e) sscanf(e + 1, " %63[^ \t\r\n@]", now);
                 /* the player's choice stays while that app is there; an app's older id (sp16app -> sp16app612) gives way to the newer one */
                 if (snprintf(ini, sizeof ini, "%s/apps/%s/app.ini", root, now) >= (int)sizeof ini || !now[0] || !is_reg(ini) || (!strncmp(id, now, strlen(now)) && strcmp(id, now)))
-                    snprintf(line, sizeof line, "default=%s\n", id);
+                    snprintf(line, sizeof line, "default=none\n");      /* never a choice: it came with a download */
             }
             if (n + strlen(line) >= sizeof conf - 80) { fclose(f); MSG("bootmenu.conf is too long: not changed."); return -1; }
             memcpy(conf + n, line, strlen(line)); n += strlen(line);
         }
         fclose(f); if (n && conf[n - 1] != '\n') conf[n++] = '\n';
     }
-    if (!seen) n += (size_t)snprintf(conf + n, sizeof conf - n, "default=%s\n", id);
+    if (!seen) n += (size_t)snprintf(conf + n, sizeof conf - n, "default=none\n");      /* the menu comes up; SET DEFAULT in it changes that */
     if (put_file(s, NULL, conf, n)) { MSG("bootmenu.conf could not be written (%s).", strerror(errno)); return -1; }
-    sync_all(root); LOG("install %s: the start menu (%d) and default=%s are in place", id, vs, id);
+    sync_all(root); LOG("install %s: the start menu (%d) is in place", id, vs);
     quick_menu(root, stick);
     return 0;
 }

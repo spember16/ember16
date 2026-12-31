@@ -36,7 +36,7 @@ mkdir -p "$A/MIDI"; cp -R "$GUIDES" "$A/MIDI/Guides"                            
 L=docs/public; [ -f $L/DISCLAIMER.md ] || L=.                 # the public source has them at the top
 for f in DISCLAIMER.md TRADEMARKS.md THIRD_PARTY.md; do cp "$L/$f" "$A/LICENSES/"; done
 cp LICENSE "$A/LICENSES/LICENSE-AGPL-3.0.txt" 2>/dev/null || cp docs/public/LICENSE "$A/LICENSES/LICENSE-AGPL-3.0.txt"
-cp "$AE" "$OUT/autoexec.bin"; cp boot/bootmenu.version "$OUT/"; printf 'default=%s\ntimeout=3\nshow_official=1\n' "$ID" > "$OUT/bootmenu.conf"
+cp "$AE" "$OUT/autoexec.bin"; cp boot/bootmenu.version "$OUT/"; printf 'default=none\ntimeout=3\nshow_official=1\n' > "$OUT/bootmenu.conf"   # the menu; SET DEFAULT in it changes that
 cp "$KERNEL" "$OUT/kernel/zImage-sp16-dtb"; cp "$LOADER" "$OUT/kernel/kexec_ram.ko"
 (cd "$OUT/kernel" && for f in zImage-sp16-dtb kexec_ram.ko; do shasum -a 256 $f > $f.sha256; done)
 cp docs/release/GPL-2.0.txt "$OUT/kernel/LICENSES/"
