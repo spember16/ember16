@@ -57,11 +57,15 @@ public:
         r.run (g, [this] (emit_fn e, void* c)
         {
             trackmenu_walk_frame (&app.tm, e, c);
-            trackmenu_mixer_dock_walk (knob, app.model.selected, locked | (midi ? TM_MIXDOCK_MIDI : 0), e, c);
-            for (int k = 0; k < 3; ++k) if (midiLabel[k].isNotEmpty()) trackmenu_dock_label (k, midiLabel[k].toRawUTF8(), 0xffb53839u, e, c);   // [midimixer]
-            trackmenu_lock_tags (lockModes, e, c);                              // [locks]
-            md.walk (e, c);                                                     // [motionrec]
+            walkDock (e, c);
         });
+    }
+    void walkDock (emit_fn e, void* c)                                          // [homemix] HOME draws it too
+    {
+        trackmenu_mixer_dock_walk (knob, app.model.selected, locked | (midi ? TM_MIXDOCK_MIDI : 0), e, c);
+        for (int k = 0; k < 3; ++k) if (midiLabel[k].isNotEmpty()) trackmenu_dock_label (k, midiLabel[k].toRawUTF8(), 0xffb53839u, e, c);   // [midimixer]
+        trackmenu_lock_tags (lockModes, e, c);                                  // [locks]
+        md.walk (e, c);                                                         // [motionrec]
     }
 
     bool button (const char* n, bool down) override
@@ -157,13 +161,20 @@ public:
     void tick() override
     {
         if (app.model.selected != lastTrack) { lastTrack = app.model.selected; tracks::refreshTrackMenu (app); refresh(); repaintAll(); return; }
-        // the dock follows the held step, SHIFT (no locks with SHIFT) and edits made elsewhere (MUTE pad mode, MIXER)
+        if (follow()) repaint ({ 0, 391, SCREEN_W, 89 });
+    }
+    // the dock follows the held step, SHIFT (no locks with SHIFT) and edits made elsewhere (MUTE pad mode, MIXER). true = it
+    // changed ([homemix] HOME shows this dock on PLUGIN / INSTRUMENT tracks)
+    bool follow()
+    {
+        bool ch = false;
         const int t = app.model.selected & 15;
         const int key = trackmix::lockStep (app) * 8 + trackmix::lockBits (app, t, trackmix::lockStep (app)) + trackmix::midiLockBits (app, t, trackmix::lockStep (app)) * 4096 * 8   // [midimixer]
                       + (int) ((app.engine.muteBits() >> t & 1u) << 12) + (int) ((app.engine.soloBits() >> t & 1u) << 13)
                       + (app.held ("shift") ? 1 << 14 : 0);                                // [midimixer] the CC layer
-        if (key != lastKey) { lastKey = key; refresh(); repaint ({ 0, 391, SCREEN_W, 89 }); }
-        if (md.update (app)) { refresh(); repaint ({ 0, 391, SCREEN_W, 89 }); }   // [motionrec]
+        if (key != lastKey) { lastKey = key; refresh(); ch = true; }
+        if (md.update (app)) { refresh(); ch = true; }                       // [motionrec]
+        return ch;
     }
 
     // [mixtile] the dock from the tree (+ the held step's locks), as shown; tests read it

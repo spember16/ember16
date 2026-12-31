@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 the EMBER16 authors
-// HOME: 16 track tiles, the parameter dock (knobs 1-3 VOLUME / PAN / PITCH of the selected track), master meter,
+// HOME: 16 track tiles, the parameter dock (knobs 1-3 VOLUME / PAN / PITCH of the selected track;
+// [homemix] PLUGIN / INSTRUMENT tracks: VOLUME PAN SEND | PRE/POST OUT ASSIGN MUTE/SOLO), master meter,
 // [bigknob] big encoder = the track walk (stock; BPM: the BPM/QUANTIZE popup). Touch a tile to select its track.
 #pragma once
 #include "../Page.h"
@@ -10,6 +11,7 @@
 #include "../MasterKey.h"                 // [masterkey] status-bar key readout
 #include "../motion/MotionRec.h"          // [motionrec]
 #include "../motion/MotionUi.h"           // [motionrec]
+#include "TmMixerPage.h"                  // [homemix] the mixer dock of PLUGIN / INSTRUMENT tracks
 #include "TrackShared.h"                  // [uipolish] A4: tracks::refreshTile for PLUGIN tiles
 
 class HomePage final : public Page
@@ -58,19 +60,14 @@ public:
         ++plugui::paints();                                              // [plugintype] LOADING was shown
         r.run (g, [this] (emit_fn e, void* c)
         {
-            if (pluginTrack())                                           // [plugintype] the dock = the plug-in's knob page
-            {
+            if (pluginTrack())                                           // [homemix] user 2026-12-31: HOME always shows the mixer.
+            {                                                            // PLUGIN / INSTRUMENT: the TRACK MENU > MIXER dock
                 knob_view_t keep[6];
                 std::memcpy (keep, app.model.knob, sizeof keep);
-                const auto& k = tracks::hubKnobs();
-                const bool ok = k.matches (app, app.model.selected, false) && k.bound != nullptr;
-                for (int i = 0; i < 6; ++i) { app.model.knob[i] = ok ? k.knob[i] : knob_view_t {}; app.model.knob[i].label = nullptr; }
+                for (auto& k : app.model.knob) { k = knob_view_t {}; k.label = nullptr; }
                 home_walk (&app.model, e, c);
                 std::memcpy (app.model.knob, keep, sizeof keep);
-                for (int i = 0; i < 6; ++i) if (ok && k.labels[i].isNotEmpty()) dock_text_label (e, c, k.labels[i].toRawUTF8(), i, 0, k.knob[i].dim);
-                const auto tab = ok ? k.tab (true)                // none up: the plug-in the track names (what to bring)
-                               : [&] { const auto td = tracks::track (app, app.model.selected); return ttype::of (td) == ttype::Instrument ? td.getProperty ("sp16xEngineName", "INSTRUMENT").toString().toUpperCase() : td.getProperty ("sp16xPluginName", "PLUGIN").toString().toUpperCase(); }();   // [instruments]
-                midi_walk_dock_tab (tab.toRawUTF8(), e, c);
+                mix.walkDock (e, c);
                 return;
             }
             home_walk (&app.model, e, c);
@@ -80,7 +77,7 @@ public:
             md.walk (e, c);                                              // [motionrec]
         });
     }
-    bool motionCell (int cell, int& t, int& d) const override { t = md.t; d = cell >= 0 && cell < 6 ? md.dest[cell] : 0; return d != 0; }   // [motionrec]
+    bool motionCell (int cell, int& t, int& d) const override { if (pluginTrack()) return mix.motionCell (cell, t, d); t = md.t; d = cell >= 0 && cell < 6 ? md.dest[cell] : 0; return d != 0; }   // [motionrec]
     // [mixermotion] a tile's M badge: 30 x 24 around it (right of the name, above the selected corner) = MOTION, first lane
     bool motionMarkAt (int x, int y, int& t, int& d) const override
     {
@@ -95,14 +92,11 @@ public:
 
     void encoders (const panel_state_t& ps) override
     {
-        if (pluginTrack())                                               // [plugintype] the six knobs turn the plug-in's page,
-        {                                                                // SHIFT + selector = the next / previous page
-            auto& k = tracks::hubKnobs();
-            if (! k.matches (app, app.model.selected, false) || k.bound == nullptr) return;
-            const bool sh = app.held ("shift");
-            bool ch = k.turn (ps, sh);
-            if (const int d = ps.enc_delta[6]; d != 0 && sh) { k.setPage (k.page + (d > 0 ? 1 : -1), sh); ch = true; }
-            if (ch) { k.read (sh); repaint ({ 0, 391, SCREEN_W, 89 }); }
+        if (pluginTrack())                                               // [homemix] VOLUME PAN SEND | PRE/POST OUT ASSIGN MUTE/SOLO
+        {
+            mix.encoders (ps);
+            const int pt = app.model.selected & 15;
+            vol[pt] = trackmix::volume (app, pt); pan[pt] = trackmix::pan (app, pt);
             return;
         }
         const int t = app.model.selected;
@@ -134,7 +128,7 @@ public:
     // the dock), SHIFT + turn too; push = that track's TRACK MENU
     bool focusList (focus::List& l) override
     {
-        l.pageDraws = true; l.wrap = true; l.shiftWalks = ! pluginTrack();   // [plugintype] SHIFT turns: the plug-in's page
+        l.pageDraws = true; l.wrap = true; l.shiftWalks = true;
         l.cur = app.model.selected;
         for (int i = 0; i < 16; ++i) { const auto r = tileBounds (i); l.add (r.getX(), r.getY(), r.getWidth(), r.getHeight(), i); }
         return true;
@@ -152,6 +146,7 @@ public:
     bool touch (int x, int y) override
     {
         if (masterMeterRect().contains (x, y)) { app.go (PageId::Master); return true; }   // [masterpage]
+        if (y >= 391 && pluginTrack()) return mix.touch (x, y);              // [homemix] a held step's VOLUME / PAN lock: STEP <-> LATCH
         for (int i = 0; i < 16; ++i)
             if (tileBounds (i).contains (x, y))
             {
@@ -175,7 +170,8 @@ public:
     }
     motionui::Dock md;                                                   // [motionrec]
     int motionTiles = 0;
-    // [plugintype] the selected PLUGIN track's knobs (tracks::hubKnobs, shared with the hub) and the PLUGIN tiles' states
+    TmMixerPage mix { app };                                             // [homemix] its dock, knobs, locks and lanes (the page itself is not shown)
+    // [plugintype] the PLUGIN tiles' states
     bool pluginTrack() const { return app.model.track[app.model.selected & 15].plugin != 0; }
     double plugLast = 0.0;
     void plugTick()
@@ -192,15 +188,7 @@ public:
                 { tracks::refreshTile (app, t); repaint (tileBounds (t).expanded (2)); }
             }
         if (! pluginTrack()) return;
-        auto& k = tracks::hubKnobs();
-        const bool sh = app.held ("shift");
-        if (! k.matches (app, app.model.selected, false))
-        {
-            k.attach (app, app.model.selected, false, sh);
-            repaint ({ 0, 391, SCREEN_W, 89 });
-            return;
-        }
-        if (k.poll (sh) | k.read (sh)) repaint ({ 0, 391, SCREEN_W, 89 });
+        if (mix.follow()) repaint ({ 0, 391, SCREEN_W, 89 });                // [homemix]
     }
 
 private:
@@ -252,7 +240,6 @@ private:
         if (t == m.selected) return;
         const int old = m.selected;
         m.selected = t;
-        if (pluginTrack()) { tracks::hubKnobs().attach (app, t, false, app.held ("shift")); }   // [plugintype]
         updateDock();
         repaint (tileBounds (old).expanded (2));
         repaint (tileBounds (t).expanded (2));
@@ -264,6 +251,7 @@ private:
     {
         auto& m = app.model;
         const int t = m.selected;
+        if (pluginTrack()) mix.refresh();                                    // [homemix]
         const int vo = juce::jlimit (0, 127, shown (kVolId, vol[t], &framed[0]));       // [touch2] the held step's locks
         const int pn = juce::jlimit (-64, 64, shown (kPanId, pan[t], &framed[1]));
         std::snprintf (m.knob[0].value, sizeof m.knob[0].value, "%d", vo);
@@ -296,7 +284,7 @@ private:
             std::snprintf (m.knob[4].value, sizeof m.knob[4].value, "%s", tr.loop ? "ON" : "OFF");
             std::snprintf (m.knob[5].value, sizeof m.knob[5].value, "%s", tr.trigger == "Gate" ? "GATE" : "OneShot");   // stock's words
         }
-        if (pluginTrack())                                               // [plugintype] no VOLUME / PAN / PITCH locks or lanes here
+        if (pluginTrack())                                               // [homemix] the mix dock shows its own
         {
             for (int k = 0; k < 3; ++k) framed[k] = false;
             for (int k = 0; k < 6; ++k) md.dest[k] = 0;

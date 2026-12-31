@@ -619,6 +619,8 @@ private:
     std::unique_ptr<mix::MixBus> mixBus { std::make_unique<mix::MixBus>() };           // [mixout] send / master buses
 public:
     mod::mx::Pad& xy() { return xyPad; }
+    int hitSendOf (int t) const { return voices->hitSendAmount (t & 15); }              // [homemix] tests: the SEND lock in force (-1 none)
+    bool mixLockedOf (int t) const { return voices->mixLocked (t); }                    // [homemix] tests
     void setXyMask (uint32_t m) { xyMask.store (m); }                            // [xyroute] UI: tracks the pad moves
     uint32_t xyMaskNow() const { return xyMask.load(); }                                        // [modmatrix] the global XY pad (UI: x / y / touch / hold / release)
     mix::MixBus& bus() { return *mixBus; }                                             // [mixout]
@@ -1425,7 +1427,10 @@ private:
                 fx->clearLatches();
                 if (ml != nullptr) ml->out.mixUnlock();                            // [midimixer] MIDI MIXER locks too
                 for (int t = 0; t < 16; ++t)
+                {
                     if (latchVol[t] || latchPan[t]) { latchVol[t] = latchPan[t] = false; voices->restoreUnlocked (t, false, false); }
+                    if (! pl && plugTrack (ml, t) && voices->mixLocked (t)) voices->mixUnlock (t);   // [homemix]
+                }
             }
         }
         motionPlay.block (playingKey.load(), cur, clock.phaseBeats(), playing.load (std::memory_order_relaxed), n, motionOut);   // [motionrec] lanes -> values
@@ -1559,8 +1564,11 @@ private:
                 else if (viaFx) hitMask.fetch_or (1u << (ev.track & 15), std::memory_order_relaxed);
                 {   // [locks] LATCH VOLUME / PAN: a hit without its own lock keeps the latched value
                     const int lt = ev.track & 15;
-                    voices->latchHit (lt, latchVol[lt] && ev.params->lock[0xd] == seq::kNoLock ? latchVolV[lt] : -1,
-                                      latchPan[lt] && ev.params->lock[0xe] == seq::kNoLock ? latchPanV[lt] : INT_MIN);
+                    // [homemix] a PLUGIN / INSTRUMENT track has no voice that would apply the step's own lock: here
+                    const bool vl = ev.params->lock[0xd] != seq::kNoLock, pl = ev.params->lock[0xe] != seq::kNoLock, pt = plugTrack (ml, lt);
+                    voices->latchHit (lt, vl ? (pt ? juce::jlimit (0, 127, (int) ev.params->lock[0xd]) : -1) : latchVol[lt] ? latchVolV[lt] : -1,
+                                      pl ? (pt ? juce::jlimit (-64, 64, (int) ev.params->lock[0xe]) : INT_MIN) : latchPan[lt] ? latchPanV[lt] : INT_MIN);
+                    if (pt) voices->hitSendLock (lt, ev.params->lock[0xf] != seq::kNoLock ? juce::jlimit (0, 127, (int) ev.params->lock[0xf]) : -1);
                 }
                 fx->stepLocks (ev.track, ev.params->fxLane, ev.params->modeBits);   // [fxframe] FX1/FX2 step locks ([locks] + end modes)
                 const uint32_t mu = muteMask.load (std::memory_order_relaxed), so = soloMask.load (std::memory_order_relaxed);

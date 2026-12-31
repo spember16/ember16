@@ -1346,6 +1346,11 @@ public:
     }
     // [locks] a LATCH VOLUME / PAN lock: a hit without its own lock keeps the latched value (INT_MIN / -1 = leave)
     void latchHit (int t, int vol, int pan) { if (vol >= 0) hitVol[t & 15] = vol; if (pan != INT_MIN) hitPan[t & 15] = pan; calmT &= ~(1u << (t & 15)); }
+    // [homemix] a PLUGIN / INSTRUMENT track (no voice, so no noteOn sets these): its step's SEND lock (-1 none), and whether
+    // any of the three is still held (let go when the sequencer stops, and by a note played by hand)
+    void hitSendLock (int t, int send) { hitSend[t & 15] = send; }
+    bool mixLocked (int t) const { t &= 15; return hitVol[t] >= 0 || hitPan[t] != INT_MIN || hitSend[t] >= 0; }
+    void mixUnlock (int t) { t &= 15; hitVol[t] = -1; hitPan[t] = INT_MIN; hitSend[t] = -1; calmT &= ~(1u << t); }
     // [rlevel] idle track (no voice, no FX tail): its volume / pan ramps still advance by n samples, as stock's units
     void resetTrackGain (int t, int n)
     {
