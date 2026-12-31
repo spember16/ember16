@@ -29,6 +29,10 @@
 #include "auxfill.h"                                        /* [dsffix] PHONES / loop send fill control */
 #include "abtap.h"                                          // [abcapture] A/B capture tap (off without the flag file)
 #include "plat/plat_audio.h"                                 /* [plat] the PCM device names (and the open / close order) */
+#include "auxstill.h"                                      /* [silent] a stream that stands still is reopened */
+#if SP16_PLAT_MAINLINE
+#include "kmsg_log.h"                                       /* [silent] Linux's own messages in the log */
+#endif
 #include "xrunlog.h"                                        /* [xrunlog] timestamped trouble bursts + the session summary */
 #ifdef SP16_APROF
 /* [aprof] profiling builds only: the audio thread's ALSA calls, counted (see the aprof block below) */
@@ -212,7 +216,7 @@ static int g_loop_wanted;
  * thread (which then never touches it); the audio watch thread closes and reopens it with backoff, then sets ok. */
 typedef struct { snd_pcm_t *pcm; int fmt; int ok; int lost, want, capture, backoff_ms; long reopens; double next; const char *name; int fresh;
                  long err; int inplace; lw_t lw;
-                 long buf; int prime; volatile long xr, skips, primes; rawpcm_t raw; int chk; } aux_pcm_t;   /* [lowlat] chk: blocks until the next fill read */   /* [rawpcm] raw */   /* [dsffix] buf: the buffer (frames) as set; playback:
+                 long buf; int prime; volatile long xr, skips, primes; rawpcm_t raw; int chk; long still; } aux_pcm_t;   /* [silent] still: src/auxstill.h */   /* [lowlat] chk: blocks until the next fill read */   /* [rawpcm] raw */   /* [dsffix] buf: the buffer (frames) as set; playback:
                  * underruns recovered in place on the audio thread, periods skipped (no room), silence primes; prime: prime before the next write */   /* [audiopass] err: the error that lost it (audio thread, before ok = 0); lw: restart policy */   /* [unitfix3] fresh: (re)opened, the audio thread primes / resets */   /* fmt: ALSA format id actually set */
 static aux_pcm_t g_ph, g_lp_out, g_lp_in;
 static volatile long g_aux_err;
@@ -315,6 +319,7 @@ static int aux_open(aux_pcm_t *a, const char *name, int capture)
      * first non-blocking readi on the audio thread starts it (ALSA starts a prepared capture on read) */
     a->fresh = 1;
     a->prime = 1;                                           /* [dsffix] */
+    a->still = 0;                                           /* [silent] */
     a->want = 1;                                            /* [pretest] opened once: worth reopening if it is lost */
     __atomic_store_n(&a->ok, 1, __ATOMIC_RELEASE);
     fprintf(stderr, "[sp16-mod] app: audio: %s %s fmt %d rate %u period %lu buffer %lu%s\n", name, capture ? "capture" : "playback", a->fmt, rate, period, buffer,
@@ -332,6 +337,14 @@ static void aux_fail(aux_pcm_t *a, long w)
     g_aux_err++;
     if (a != &g_lp_out && pcm_recover(a->pcm, &a->raw, (int)w) >= 0) return;   /* PHONES: as before ([rawpcm]) */
     a->err = w; a->lost = 1; __atomic_store_n(&a->ok, 0, __ATOMIC_RELEASE);   /* [pretest] the watch thread reopens it */
+}
+
+/* [silent] it does not move although the main out does: the watch thread closes and reopens it (PHONES too: recover
+ * would find nothing wrong) */
+static void aux_dead(aux_pcm_t *a)
+{
+    g_aux_err++;
+    a->err = -5; a->lost = 1; __atomic_store_n(&a->ok, 0, __ATOMIC_RELEASE);
 }
 
 #define AUX_CHK 15                                          /* [lowlat] blocks between two fill reads (small periods) */
@@ -352,6 +365,7 @@ static void aux_write(aux_pcm_t *a, const float *l, const float *r, int n, float
     if (av == -32) { a->xr++; if (pcm_prepare(a->pcm, &a->raw) < 0) { aux_fail(a, av); return; } av = a->buf; a->prime = 1; }   /* [dsffix] */
     else if (av < 0) { aux_fail(a, av); return; }
     pre = af_plan(a->buf - av, a->buf, n, a->prime);
+    if (aux_still(&a->still, pre >= 0, n)) { aux_dead(a); return; }   /* [silent] */
     if (pre < 0) { a->skips++; a->chk = 0; return; }
     a->prime = 0;
     a->chk = AUX_CHK;
@@ -398,12 +412,13 @@ static int loop_read(float *l, float *r, int n, int sendHot)
     int k, i, live;
     float pk = 0.0f;
     if (!__atomic_load_n(&a->ok, __ATOMIC_ACQUIRE)) { lr_reset(&g_lr); memset(l, 0, sizeof(float) * (size_t)n); memset(r, 0, sizeof(float) * (size_t)n); return 0; }
-    if (a->fresh) { a->fresh = 0; lr_reset(&g_lr); }
+    if (a->fresh) { a->fresh = 0; a->still = 0; lr_reset(&g_lr); }
     for (k = 0; k < 8; k++) {
         long got = pcm_read(a->pcm, &a->raw, &b, (unsigned long)MAXP);   /* [rawpcm] */
         if (got >= 0) APC(APC_READI); else APC(APC_READI_ERR);   /* [aprof] */
-        if (got == -11) break;
+        if (got == -11) { if (k == 0 && aux_still(&a->still, 0, n)) aux_dead(a); break; }   /* [silent] */
         if (got < 0) { g_aux_err++; a->err = got; a->lost = 1; __atomic_store_n(&a->ok, 0, __ATOMIC_RELEASE); break; }
+        a->still = 0;                                       /* [silent] */
         abtap_feed(ABT_RETURN, &b, got);                    // [abcapture] the filter return as read
         if (a->fmt == 6) adc_s24(tl, tr, b.i, (int)got);    /* [optaudio] */
         else for (i = 0; i < got; i++) {
@@ -1078,6 +1093,9 @@ static void *watch_loop(void *arg)
         if (g_main_reopens != reopened)
             fprintf(stderr, "[sp16-mod] app: audio: main out reopened after %ld tries (reopens %ld)\n", g_main_tries, g_main_reopens);
         lost = g_main_lost; reopened = g_main_reopens; down = d;
+#if SP16_PLAT_MAINLINE
+        { static double k; if (now - k >= 1.0) { k = now; kmsg_step(); } }   /* [silent] */
+#endif
         watch_aux(&g_ph, now);
         watch_aux(&g_lp_out, now);
         watch_aux(&g_lp_in, now);

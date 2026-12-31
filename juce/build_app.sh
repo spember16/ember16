@@ -21,7 +21,7 @@ elif [ "$SP16_ABI" = sf612 ]; then
   IMG=sp16-app-sf612:local
   docker image inspect $IMG >/dev/null 2>&1 || docker build -t $IMG -f tools/docker/sp16-app-sf612.Dockerfile tools/docker
 elif [ "$SP16_ABI" != softfp ]; then echo "SP16_ABI: softfp, hf or sf612" >&2; exit 1; fi
-E16_VERSION="2.0.2+$(git rev-parse --short HEAD 2>/dev/null || echo dev)"      # [protect] also shown on UTILITY > SYSTEM > APPS > ABOUT
+E16_VERSION="2.0.3+$(git rev-parse --short HEAD 2>/dev/null || echo dev)"      # [protect] also shown on UTILITY > SYSTEM > APPS > ABOUT
 mkdir -p build && python3 -I tools/gen_appinfo.py build/appinfo.c "$E16_VERSION"   # [bootmenu]
 docker run --rm -e E16_VERSION="$E16_VERSION" -e EXTRA_DEFS="${EXTRA_DEFS:-}" -e SP16_PLAT="${SP16_PLAT:-stock}" -e SP16_ABI="$SP16_ABI" -v "$PWD":/w -v "$HOME/code/juce-9/modules":/juce:ro -v "$HOME/code/freetype-2.13.3":/ftsrc:ro -v "$HOME/code/ableton-link":/link:ro $IMG sh -c '
 set -e
