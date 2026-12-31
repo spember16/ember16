@@ -96,6 +96,7 @@ typedef struct {
     char needs[128];                                         /* needs=: informational (shared contract 0.1) */
     char splash[448];                                        /* splash=: full path; "" = none or not usable */
     int official, hidden, script, bad;                       /* bad: a value did not fit or is not allowed */
+    int loose;                                               /* one file at the top of the stick (DriftOS 0.0.7): run it, never install it */
     int where;                                               /* 0 = the session folder (runnable); 1 = the other storage
                                                               * (source usb | internal): install / remove only */
     long size, mtime;
@@ -316,6 +317,40 @@ static void scan_folder(const char *apps, const char *source)
     }
     closedir(d);
 }
+/* programs that are one file at the top of the stick with their data in <id>-data beside it, as the community boot menu
+ * lists them and DriftOS up to 0.0.7 comes: "driftos" + "driftos-data/". The same id in apps/ goes first. Its folder is
+ * the stick itself, so there is no INSTALL for it. */
+static void scan_loose(const char *root)
+{
+    DIR *d = opendir(root);
+    struct dirent *e;
+    if (!d) return;
+    while ((e = readdir(d)) != NULL && g_napps < E16_MAX_APPS) {
+        app_t *a = &g_apps[g_napps];
+        char p[512];
+        struct stat st;
+        int i;
+        if (!id_ok(e->d_name)) continue;
+        if (snprintf(p, sizeof p, "%s/%s-data", root, e->d_name) >= (int)sizeof p || stat(p, &st) || !S_ISDIR(st.st_mode)) continue;
+        for (i = 0; i < g_napps; i++) if (!g_apps[i].where && !strcmp(g_apps[i].id, e->d_name)) break;
+        if (i < g_napps) continue;
+        memset(a, 0, sizeof *a);
+        if (snprintf(a->exe, sizeof a->exe, "%s/%s", root, e->d_name) >= (int)sizeof a->exe || !is_elf_arm(a->exe, &a->size, &a->mtime)) continue;
+        a->loose = 1;
+        snprintf(a->id, sizeof a->id, "%s", e->d_name);
+        snprintf(a->name, sizeof a->name, "%s", !strcmp(a->id, "driftos") ? "DriftOS" : a->id);
+        snprintf(a->desc, sizeof a->desc, "At the top of the stick");
+        snprintf(a->source, sizeof a->source, "stick");
+        snprintf(a->dir, sizeof a->dir, "%s", root);
+        snprintf(a->data, sizeof a->data, "%s-data", a->id);
+        snprintf(a->conf, sizeof a->conf, "%s.conf", a->id);
+        snprintf(a->run_from, sizeof a->run_from, "ram");
+        snprintf(a->kernel, sizeof a->kernel, "stock");
+        upper_prefix(a);
+        g_napps++;
+    }
+    closedir(d);
+}
 static int cmp_app(const void *x, const void *y)
 {
     const app_t *a = x, *b = y;
@@ -353,6 +388,7 @@ static void discover(void)
         const int first = g_napps;
         snprintf(p, sizeof p, "%s/apps", g_folder);
         scan_folder(p, "stick");
+        if (!internal_session()) scan_loose(g_folder);
         if (g_embedded[0]) scan_folder(g_embedded, "embedded");
         /* the other storage (install / update / remove; user 2026-12-19): the internal apps in a stick session, the
          * stick's apps in an internal session. Listed, never started from here (their paths belong to the other
@@ -1113,7 +1149,7 @@ static void app_actions(int k, acts_t *x)
     snprintf(x->stick_root, sizeof x->stick_root, "%s", internal_session() ? g_usb : g_folder);
     if (!a->where) {
         x->act[x->n++] = A_RUN;
-        if (a->official || !strcmp(a->source, "embedded") || !g_internal[0]) return;   /* RUN only: PUSH starts it */
+        if (a->official || a->loose || !strcmp(a->source, "embedded") || !g_internal[0]) return;   /* RUN only: PUSH starts it */
         if (internal_session()) internal_actions(a, x);
         else {
             install_actions(a, x);

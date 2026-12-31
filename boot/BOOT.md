@@ -52,6 +52,9 @@ The session folder is the stick's root or `/mnt/emmc/sp16boot` (the "folder" bel
 | `default` | The app to start when MODE is not held (`<id>`, or `none` for "always show the menu"). `bootmenu.default` wins over it. |
 | `show_official` (`show_stock`) | `1` lists the stock software in the menu, `0` hides it. |
 
+**A program that is one file.** A file at the top of the stick with a folder `<id>-data` beside it (DriftOS up to 0.0.7: `driftos` and
+`driftos-data/`) is listed too, runs from there with that data folder, and cannot be installed. The same id in `apps/` goes first.
+
 **What comes up at power-on.** EMBER16's packages bring `default=none`: the menu comes up and waits. Its last row, SET DEFAULT, lets one app
 start by itself (after 5 seconds; any input brings the menu) or goes back to THIS MENU. The choice is kept in `bootmenu.default` and not in
 `bootmenu.conf`, because a new download is copied over the old one and brings its own `bootmenu.conf`. An app that is gone, or a damaged file:
