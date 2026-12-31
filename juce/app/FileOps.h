@@ -100,6 +100,7 @@ inline bool onDrive (const Roots& r, const juce::File& f)
 //     <PIONEER DJ SAMPLER>/System on both drives (stock's resume data.rsm + "resuming" marker, opened packages .tmp),
 //     the hidden "."-folders directly in a PIONEER DJ SAMPLER (our trash, CHOP's scratch);
 //     at the stick's top: autoexec.bin (the boot menu), apps/ (boot menu apps), bootmenu.* (its settings / log),
+//     data/ (every app's settings since the shared start menu: ours = data/ember16), and from before it
 //     every "*-data" folder (a boot menu app's /root/data: ours = sp16app-data with settings, calibration, resume, log),
 //     every "*-gui" folder (skin overlays), every "*.conf" file (an app's environment), any program file (ELF: the
 //     boot menu lists those in the top too), "System Volume Information", "lost+found";
@@ -139,6 +140,7 @@ inline Guard guardOf (const Roots& r, const juce::File& f)
     if (n == "autoexec.bin") return { Lock::Tree, "the boot menu" };
     if (n == "apps" && dir) return { Lock::Tree, "the boot menu's apps" };
     if (n.startsWith ("bootmenu")) return { Lock::Tree, "the boot menu's settings / log" };
+    if (dir && n == "data") return { Lock::Tree, "the apps' settings" };                      // [sharedmenu] data/<id>, data/bootmenu
     if (dir && n.endsWith ("-data")) return { Lock::Tree, "an app's data folder (settings, resume, log)" };
     if (dir && n.endsWith ("-gui")) return { Lock::Tree, "an app's skin folder" };
     if (file && n.endsWith (".conf")) return { Lock::Tree, "an app's settings file" };

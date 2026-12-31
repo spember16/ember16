@@ -66,6 +66,7 @@ cat > "$A/run.sh" <<'EOF'
 # are not affected. Mesa: GBM's back end from lib/gbm, the shader cache in RAM (never on the FAT data folder).
 # SP16_GPU=0 forces the CPU drawing, SP16_GPU=1 the GPU without the AUTO probe.
 D=$(cd "$(dirname "$0")" && pwd)
+[ -f "$D/stick_setup.sh" ] && . "$D/stick_setup.sh"      # [sharedmenu] settings of an older version, what starts by itself
 LD="$D/lib/ld-linux-armhf.so.3"
 if ! "$LD" --help >/dev/null 2>&1; then           # a noexec mount: run from a copy in RAM
   T=/tmp/sp16app612gpu

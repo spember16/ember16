@@ -16,6 +16,7 @@
 #include "../BlankProject.h"   // [system] CREATE NEW
 #include "../Page.h"
 #include "../Package.h"                // [files] SAVE AS PACKAGE
+#include "../DriftOpen.h"              // [driftread] OPEN of DriftOS projects
 #include "../MoveToUsb.h"              // [knobfiles] m2u::wouldFill
 #include "../Log.h"
 extern "C" {
@@ -108,7 +109,7 @@ public:
 private:
     enum class Mode { Menu, Open, Delete };
     enum class Pending { None, CreateConfirm, CreateName, SaveConfirm, SaveAsName, OverwriteConfirm, DeleteConfirm, Message,
-                         PackageName, PackageOverwrite, OpenConfirm };   // [files] [tidy3] OpenConfirm
+                         PackageName, PackageOverwrite, OpenConfirm, DriftNotes };   // [files] [tidy3] OpenConfirm [driftread]
     Start start;
     Mode mode = Mode::Menu;
     Pending pending = Pending::None;
@@ -154,10 +155,15 @@ private:
         list.crumb_tail = forDelete ? "DELETE" : "OPEN";                  // [uipolish] HOME > PROJECT > OPEN / DELETE
         entries = prj::listProjects (true);                               // [tidy3] stock lists the .tpkg packages too
         std::stable_partition (entries.begin(), entries.end(), [] (const prj::ProjectEntry& e) { return ! e.file.hasFileExtension ("tpkg"); });   // [uipolish] projects first, then the packages
+        if (! forDelete)                                                  // [driftread] then DriftOS's projects, before the packages. Never in DELETE: they are DriftOS's
+        {
+            const auto theirs = drift::list (fops::unitRoots());
+            entries.insert (std::find_if (entries.begin(), entries.end(), [] (const prj::ProjectEntry& e) { return e.file.hasFileExtension ("tpkg"); }), theirs.begin(), theirs.end());
+        }
         list.n = juce::jmin ((int) entries.size(), PL_MAX);
         for (int i = 0; i < list.n; ++i)
         {
-            std::snprintf (list.rows[i], sizeof list.rows[i], "%s", entries[(size_t) i].file.getFileName().toRawUTF8());
+            std::snprintf (list.rows[i], sizeof list.rows[i], "%s", drift::listName (entries[(size_t) i].file).toRawUTF8());
             list.icon[i] = entries[(size_t) i].usb ? 1 : 2;
         }
         list.cursor = 0; list.top = 0; list.current = 0;
@@ -219,6 +225,7 @@ private:
     {
         if (app.projects == nullptr) return;
         if (f.hasFileExtension ("tpkg")) { openPackage (f); return; }    // [tidy3]
+        if (drift::isProject (f)) { openDrift (f); return; }               // [driftread]
         logLine ("open " + f.getFullPathName());
         progress ("LOAD PROJECT", f.getFileName());
         app.projects->open (f, [this] (bool ok, const juce::String& msg)
@@ -294,6 +301,45 @@ private:
         });
     }
 
+    // [driftread] OPEN of a DriftOS project: a normal project is made of it (background, progress), then that one opens
+    std::shared_ptr<fops::Job> driftJob;
+    std::shared_ptr<drift::Opened> driftMade;
+    int driftSeen = -1;
+    void openDrift (const juce::File& f)
+    {
+       #if defined (SP16_DRIFTREAD)
+        logLine ("open DriftOS project " + f.getFullPathName());
+        progress ("OPEN DRIFTOS PROJECT", f.getFileNameWithoutExtension());
+        driftSeen = -1;
+        auto made = std::make_shared<drift::Opened>();
+        driftMade = made;
+        driftJob = fops::launch ([f, made, roots = fops::unitRoots()] (fops::Job& j) { j.error = drift::make (f, roots, *made, j); });
+       #else
+        message ("OPEN PROJECT", "This is a DriftOS project.");
+       #endif
+    }
+    bool tickDrift()
+    {
+        if (driftJob == nullptr) return false;
+        if (! driftJob->finished.load())
+        {
+            if (pop.kind == POP_PROGRESS && driftSeen != driftJob->percent()) { driftSeen = pop.progress = driftJob->percent(); repaintAll(); }
+            return true;
+        }
+        const auto err = driftJob->error; const auto made = *driftMade;
+        driftJob.reset(); driftMade.reset();
+        closePopup();
+        if (err.isNotEmpty()) { message ("OPEN DRIFTOS PROJECT", err); return true; }
+        target = made.prj;
+        if (made.notes.isEmpty()) { openProject (target); return true; }
+        confirm (Pending::DriftNotes, "OPEN DRIFTOS PROJECT", {});         // what did not come along, once, before it opens
+        int i = 0;
+        for (auto& n : made.notes) if (i < 6) lines[i++] = n;
+        for (int k = 0; k < 8; ++k) pop.lines[k] = lines[k].isEmpty() ? nullptr : lines[k].toRawUTF8();
+        pop.buttons[0] = "OK"; pop.buttons[1] = nullptr;
+        return true;
+    }
+
     // [files] SAVE AS PACKAGE: the tree now (disk form) -> background writer with progress
     std::shared_ptr<fops::Job> pkgJob;
     int pkgSeen = -1;                                                     // [tidy3]
@@ -328,6 +374,7 @@ private:
     {
         if (pop.kind == POP_NAME && ++usbPoll % 30 == 0)                  // [uipolish] a stick in / out while the keyboard is up
             if (const int m = usbMask(); m != pop.disabled) { pop.disabled = m; repaint ({ 110, 33, 580, 270 }); }
+        if (tickDrift()) return;                                               // [driftread]
         if (unpackJob != nullptr && unpackJob->finished.load())                // [tidy3] package unpacked
         {
             const auto err = unpackJob->error; const auto p = *unpackPrj;
@@ -475,6 +522,7 @@ private:
 
     void popupButton (int i)                                               // 0 CANCEL / OK of a message, 1 OK
     {
+        if (pending == Pending::DriftNotes) { closePopup(); openProject (target); return; }   // [driftread] its only button is OK
         if (pop.kind == POP_MESSAGE || i == 0) { closePopup(); return; }
         popupOk();
     }

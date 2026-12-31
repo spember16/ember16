@@ -43,8 +43,9 @@ sh tools/make_stick.sh OUT    # -> the files for a stick
 ```
 
 EMBER16 2.0 (Linux 6.12, the release): `SP16_PLAT=mainline SP16_ABI=sf612 juce/build_app.sh`, `Engines/<name>/build.sh softfp` for each engine,
-`boot/build.sh`, then `tools/make_release.sh` puts the download together (its head says what it needs). The kernel is built from
-https://github.com/labestiaroot/newkernel, branch `tristan/ember16-2.0-menu`; `kernel/SOURCE.txt` in the download names the exact commit.
+`boot/build612.sh`, then `tools/make_release.sh` puts the download together (its head says what it needs). The start menu in it is the shared
+[sp16-bootloader](https://github.com/hdslave/sp16-bootloader), its `autoexec.bin` as released. The kernel is built from
+https://github.com/labestiaroot/newkernel, branch `tristan/stick-second-partition`; `kernel/SOURCE.txt` in the download names the exact commit.
 
 `autoexec.bin` is the launcher image the stock software runs from a stick. Building it needs a key you supply; the
 key is not part of this project.

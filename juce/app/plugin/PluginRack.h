@@ -751,6 +751,9 @@ private:
             logLine ("plugin: track " + juce::String (t + 1) + ": " + w.file + (file == juce::File() ? " not found" : " has no " + w.id) + ", " + w.id + " from " + byId.getFullPathName() + " (SPEC 2.4)");
             file = byId;
         }
+        if (file == juce::File())                                            // [driftread] known by its id only (a DriftOS project): not
+            for (auto& f : files())                                         // "missing" before every file was looked at once
+                if (! cached (f)) { s.status = "SCANNING..."; s.state = SlotState::Scanning; rescan(); return; }
         if (file == juce::File()) { s.status = "FILE MISSING: " + w.file; s.state = SlotState::Missing; s.failedKey = key; logLine ("plugin: track " + juce::String (t + 1) + ": " + s.status); return; }
         if (! cached (file)) { s.status = "SCANNING..."; s.state = SlotState::Scanning; rescan(); return; }  // tick() syncs again when the probe is back
         const Entry* e = entryFor (file.getFullPathName(), w.id);

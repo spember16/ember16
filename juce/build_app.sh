@@ -21,7 +21,7 @@ elif [ "$SP16_ABI" = sf612 ]; then
   IMG=sp16-app-sf612:local
   docker image inspect $IMG >/dev/null 2>&1 || docker build -t $IMG -f tools/docker/sp16-app-sf612.Dockerfile tools/docker
 elif [ "$SP16_ABI" != softfp ]; then echo "SP16_ABI: softfp, hf or sf612" >&2; exit 1; fi
-E16_VERSION="2.0.1+$(git rev-parse --short HEAD 2>/dev/null || echo dev)"      # [protect] also shown on UTILITY > SYSTEM > APPS > ABOUT
+E16_VERSION="2.0.2+$(git rev-parse --short HEAD 2>/dev/null || echo dev)"      # [protect] also shown on UTILITY > SYSTEM > APPS > ABOUT
 mkdir -p build && python3 -I tools/gen_appinfo.py build/appinfo.c "$E16_VERSION"   # [bootmenu]
 docker run --rm -e E16_VERSION="$E16_VERSION" -e EXTRA_DEFS="${EXTRA_DEFS:-}" -e SP16_PLAT="${SP16_PLAT:-stock}" -e SP16_ABI="$SP16_ABI" -v "$PWD":/w -v "$HOME/code/juce-9/modules":/juce:ro -v "$HOME/code/freetype-2.13.3":/ftsrc:ro -v "$HOME/code/ableton-link":/link:ro $IMG sh -c '
 set -e
@@ -74,6 +74,18 @@ GPUFB=gpufb; if [ "$SP16_ABI" = hf -o "$SP16_ABI" = sf612 ]; then GPUFB=gpufb_gb
 for c in skin png home utility project browse panel audio threads frametime midi_in midi_out midi_raw trackmenu fxanim mixer tracksetting tmseq voicepage fxpage pbdetail touchcal sampling miditrack arranger songpages gles gfx $GPUFB text wavelook chop abtap emux; do $CC $FC $EXTRA_DEFS $ABIDEFS -DSP16_PLAT=$SP16_PLAT -std=gnu99 -Wall -c /w/src/$c.c -o app_$c.o; done
 if [ "$SP16_PLAT" = mainline ]; then                     # [ember16-612] the 6.12 panel module (spidev); [hwpins] + the touch strip (AD7147)
   for c in panel_spidev panel_spidev_core strip_spidev strip_spidev_core; do $CC $FC $EXTRA_DEFS $ABIDEFS -DSP16_PLAT=$SP16_PLAT -std=gnu99 -Wall -c /w/src/plat/$c.c -o app_$c.o; done
+fi
+# [driftread] The DriftOS project reader + exporter (lib/driftos) and ours around it: C++20, so only with the 6.12 toolchain. Kept
+# while newer than every source
+if [ "$SP16_ABI" = sf612 ]; then
+  EXTRA_DEFS="$EXTRA_DEFS -DSP16_DRIFTREAD=1"; mkdir -p $B/drift
+  DF="-march=armv7-a -mtune=cortex-a9 -mfpu=neon -mfloat-abi=$FL -Os -std=c++20 -fPIC -ffunction-sections -fdata-sections -DNDEBUG=1 -I/w/lib/driftos -I/w/lib"
+  if [ ! -f $B/drift/done ] || [ -n "$(find /w/lib/driftos /w/lib/driftread -newer $B/drift/done -type f | head -1)" ]; then
+    echo "compile lib/driftos, lib/driftread"; rm -f $B/drift/*
+    (cd /w/lib && find driftos driftread -name "*.cpp") | sort | xargs -P 6 -I {} sh -c "$CXX $DF -c /w/lib/{} -o $B/drift/\$(echo {} | tr / _).o || exit 255"
+    touch $B/drift/done
+  fi
+  cp $B/drift/*.o .; for o in driftos_*.o driftread_*.o; do mv $o app_$o; done
 fi
 $CC $FC -c /w/build/appinfo.c -o app_appinfo.o                       # [bootmenu] the boot menu app-info note
 $CXX $F $EXTRA_DEFS $ABIDEFS -DSP16_PLAT=$SP16_PLAT "-DE16_VERSION=\"$E16_VERSION\"" -Wall -c /w/juce/app/Main.cpp -o app_main.o

@@ -1,0 +1,185 @@
+// File primitives that std::filesystem does not give: durability (sync a file or a directory entry), atomic
+// replacement, free space, read-only mapping, a folder lock. services/store/AtomicWriter builds crash-safe saves on
+// these.
+#pragma once
+
+#include "base/Result.h"
+
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <functional>
+#include <span>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace base::os
+{
+// Why a disk refused, from an Error's code, in the user's words ("the disk is read-only"), else in the system's.
+// `disk` names the one written to. A read or write error leaves it out: it can be the disk that was copied from.
+std::string systemReason(int code, std::string_view disk = "the disk");
+// Writes `bytes` to `path` (created or truncated) and syncs its data to the medium before returning.
+Result<void> writeFileSynced(const std::string& path, std::span<const std::byte> bytes);
+Result<std::vector<std::byte>> readFile(const std::string& path, std::size_t maxBytes = SIZE_MAX);
+// Copies `from` into `to` (created or truncated) through ordinary reads and writes. Not synced. `between`, if any, runs
+// after each piece of 64 KiB (the caller's pace).
+Result<void> copyFile(const std::string& from, const std::string& to, void (*between)() noexcept = nullptr);
+// Reads `path` from start to end in pieces of `chunkBytes` and keeps none of it: the pages stay in the page cache, so a
+// mapping of the file made afterwards finds them there (a library's segments then lock without reading storage).
+// `between(done, total)` runs after each piece (the caller's pace); false stops the read early. The bytes read.
+Result<std::uint64_t> readThrough(const std::string& path, std::size_t chunkBytes,
+                                  const std::function<bool(std::uint64_t done, std::uint64_t total)>& between);
+// Makes a file's data durable (fdatasync) / a directory's entries durable (fsync of the directory).
+Result<void> syncFile(const std::string& path);
+Result<void> syncDirectory(const std::string& path);
+// Makes `path` and the folders above it that are not there, and makes their entries durable.
+Result<void> makeDirectories(const std::string& path);
+// After a rename of a file or a folder and before the sync of its directory: on FAT its new entry does not say yet where
+// its data is, and a sync of the directory writes the entry like that. After a power cut it would name nothing, and the old
+// name would be gone. This completes the entry. Nothing to do on other file systems.
+Result<void> syncRenamed(const std::string& path);
+// Atomically replaces `to` with `from` (same file system). The caller syncs `from` first and the directory after.
+Result<void> replaceFile(const std::string& from, const std::string& to);
+// Identity of the mounted filesystem containing an existing path.
+Result<std::uint64_t> volumeId(const std::string& path);
+// Bytes available to us on the file system holding `path`.
+Result<std::uint64_t> freeBytes(const std::string& path);
+Result<std::uint64_t> deviceOf(const std::string& path); // equal for two paths on the same mounted file system
+// Flushes a stdio stream and makes its data durable (the log file).
+bool syncStdioFile(std::FILE* f) noexcept;
+// The file-system type holding `path` ("vfat", "ext4", "tmpfs", …), from the mount table.
+std::string fileSystemType(const std::string& path);
+
+// The sectors all disks have read and written so far, from /proc/diskstats: no heap, and no wait for a disk.
+struct DiskTraffic
+{
+    std::uint64_t read = 0, written = 0;
+    friend bool operator== (const DiskTraffic&, const DiskTraffic&) = default;
+};
+DiskTraffic parseDiskTraffic(std::string_view diskstats) noexcept;
+DiskTraffic diskTraffic() noexcept;
+
+// An open directory keeps I/O relative to that directory even if its original mount point is detached.
+class OpenDirectory
+{
+public:
+    struct Identity
+    {
+        std::uint64_t device = 0, inode = 0;
+        std::uint64_t mount = 0; // what tells two mounts with the same numbers apart, as far as the kernel says
+        friend bool operator== (const Identity&, const Identity&) = default;
+    };
+
+    ~OpenDirectory();
+    OpenDirectory(const OpenDirectory&) = delete;
+    OpenDirectory& operator= (const OpenDirectory&) = delete;
+    OpenDirectory(OpenDirectory&& other) noexcept;
+    OpenDirectory& operator= (OpenDirectory&& other) noexcept;
+
+    static Result<OpenDirectory> open(const std::string& path);
+    Identity identity() const noexcept { return identity_; }
+    std::string path() const;
+
+private:
+    OpenDirectory(int fd, Identity identity) noexcept : fd_(fd), identity_(identity) {}
+    int fd_;
+    Identity identity_;
+};
+
+// An exclusive advisory lock on a folder (flock of the folder itself: no lock file is left on the medium), held until
+// the object goes. Advisory: it orders the programs that take it (another app writing the same shared folder), not
+// others. acquire() fails at once while another holder has it ("The folder is in use"). On a file system without
+// locks (some network and FUSE mounts) it succeeds without one: held() is false and nothing is ordered.
+class FolderLock
+{
+public:
+    FolderLock() noexcept = default;
+    ~FolderLock();
+    FolderLock(const FolderLock&) = delete;
+    FolderLock& operator= (const FolderLock&) = delete;
+    FolderLock(FolderLock&& o) noexcept;
+    FolderLock& operator= (FolderLock&& o) noexcept;
+
+    static Result<FolderLock> acquire(const std::string& folder);
+    bool held() const noexcept { return fd_ >= 0 && locked_; }
+
+private:
+    int fd_ = -1;
+    bool locked_ = false;
+};
+
+// An open regular file with 64-bit positional reads.
+class InputFile
+{
+public:
+    InputFile() noexcept = default;
+    ~InputFile();
+    InputFile(const InputFile&) = delete;
+    InputFile& operator=(const InputFile&) = delete;
+    InputFile(InputFile&& other) noexcept;
+    InputFile& operator=(InputFile&& other) noexcept;
+
+    static Result<InputFile> open(const std::string& path);
+    std::int64_t size() const noexcept { return size_; }
+    std::size_t read(std::int64_t offset, void* dst, std::size_t bytes) const noexcept;
+    void dropCache(std::int64_t offset = 0, std::int64_t bytes = 0) const noexcept;
+
+private:
+    void close() noexcept;
+    int fd_ = -1;
+    std::int64_t size_ = 0;
+};
+
+// A file written piece by piece (created or truncated): each refusal comes with the disk's reason. What is written can be
+// read back and replaced.
+class OutputFile
+{
+public:
+    OutputFile() noexcept = default;
+    ~OutputFile();
+    OutputFile(const OutputFile&) = delete;
+    OutputFile& operator= (const OutputFile&) = delete;
+    OutputFile(OutputFile&& other) noexcept;
+    OutputFile& operator= (OutputFile&& other) noexcept;
+
+    static Result<OutputFile> create(const std::string& path);
+    // Fails when the disk has something by this name. FAT finds a file by its short name too ("SONG~1.WAV"), so a name that
+    // no list shows can be taken.
+    static Result<OutputFile> createNew(const std::string& path);
+    Result<void> write(std::int64_t offset, std::span<const std::byte> bytes);
+    Result<void> read(std::int64_t offset, std::span<std::byte> into) const; // all of it, or an error
+    Result<void> truncate(std::int64_t size);
+    Result<void> sync(); // its data is on the medium
+    // For a long file, after each write that ends at `end`: has the medium take the data along the way, and waits when it is
+    // some megabytes behind. Without it the system collects a large part of the file in memory, and sync() at the end waits
+    // for all of that. No promise that anything is on the medium. Written from its beginning again: starts over.
+    Result<void> writeAlong(std::int64_t end);
+    void dropCache(std::int64_t offset = 0, std::int64_t bytes = 0) const noexcept;
+
+private:
+    static Result<OutputFile> open(const std::string& path, int flags);
+    int fd_ = -1;
+    std::string path_; // for the errors
+    std::int64_t begun_ = 0; // up to here the medium was told to take it
+};
+
+// A read-only memory map of a whole file (sample loading, large stock projects).
+class MappedFile
+{
+public:
+    MappedFile() noexcept = default;
+    ~MappedFile();
+    MappedFile(const MappedFile&) = delete;
+    MappedFile& operator= (const MappedFile&) = delete;
+    MappedFile(MappedFile&& o) noexcept;
+    MappedFile& operator= (MappedFile&& o) noexcept;
+
+    static Result<MappedFile> open(const std::string& path);
+    std::span<const std::byte> bytes() const noexcept { return {static_cast<const std::byte*>(data_), size_}; }
+
+private:
+    void* data_ = nullptr;
+    std::size_t size_ = 0;
+};
+} // namespace base::os

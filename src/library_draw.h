@@ -167,6 +167,8 @@ void library_walk(library_model_t *m, emit_fn emit, void *ectx)
         for (i = 0; i < 6; i++) dock_text_label(emit, ectx, L[i], i, 0, m->knob[i].dim);
     }
     lb_text(emit, ectx, m->count, 582, 402, 200, 11, 2, LB_CAP);
+    if (m->n > 0 && !m->teach && !m->kbd && (m->tab != LIB_FOLDERS || m->up))   /* how to get at the file actions (user 2026-12-30: DELETE was not found); not on the two drives */
+        lb_text(emit, ectx, "SHIFT + PUSH: RENAME, DELETE, INFO", 170, 402, 460, 11, 1, LB_CAP);
     if (m->teach) {
         lb_code(emit, ectx, 120, 176, 470, 200, 0x14181cu); lb_frame(emit, ectx, 120, 176, 470, 200, 0xff63717eu, 1);
         lb_text(emit, ectx, m->teach_folder ? "EVERYTHING IN THIS FOLDER IS" : "THIS SOUND IS", 120, 196, 470, 12, 1, LB_CAP);

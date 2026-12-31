@@ -665,6 +665,15 @@ static void default_now(char *o, size_t n)               /* one line: what happe
     else if (!g_def_set) snprintf(o, n, "At power-on: the last app you used");
     else snprintf(o, n, "At power-on: %s starts by itself", g_apps[k].name);
 }
+/* [sharedmenu] the last row the menu can stand on: SET DEFAULT, but not where the shared start menu (hdslave/sp16-bootloader)
+ * runs the stick: there its own Settings row says what starts by itself (bootmenu.conf), and this menu only comes after a quit */
+static int last_row(void)
+{
+    char p[420];
+    struct stat st;
+    snprintf(p, sizeof p, "%s/data/bootmenu", g_folder);
+    return g_612 && g_napps > 0 && !stat(p, &st) && S_ISDIR(st.st_mode) ? g_napps - 1 : g_napps;
+}
 static void draw_menu(int cur, int top, const char *msg)
 {
     const int rows = 6, rh = 52, y0 = 96;
@@ -673,7 +682,7 @@ static void draw_menu(int cur, int top, const char *msg)
     txt("SP-16", 24, 62, 120, 0, 30, C_CURSOR);
     txt("BOOT MENU", 24 + (g_have_text ? text_width("SP-16", 30) : 90) + 12, 62, 160, 0, 16, C_DIM);
     gfx_fill(g_c, 24, 80, SCREEN_W - 48, 1, C_PAD);
-    for (i = 0; i < rows && top + i <= g_napps; i++) {
+    for (i = 0; i < rows && top + i <= last_row(); i++) {
         const app_t *a = &g_apps[top + i];
         const int y = y0 + i * rh, sel = top + i == cur;
         const uint32_t sub = sel ? 0xff444444u : C_DIM;
@@ -704,7 +713,7 @@ static void draw_menu(int cur, int top, const char *msg)
         } else txt(tag, 556, y + 30, 200, 2, 13, sub);
     }
     if (top > 0) txt("^", SCREEN_W - 40, y0 - 8, 20, 1, 16, C_DIM);
-    if (top + rows <= g_napps) txt("v", SCREEN_W - 40, y0 + rows * rh + 8, 20, 1, 16, C_DIM);
+    if (top + rows <= last_row()) txt("v", SCREEN_W - 40, y0 + rows * rh + 8, 20, 1, 16, C_DIM);
     txt(msg && *msg ? msg : g_612 ? "TURN TO MOVE   -   PUSH OR PLAY TO START   -   BACK: PIONEER (RESTART)"
         : g_internal[0] ? "TURN TO MOVE   -   PUSH: CHOOSE   -   PLAY: START   -   BACK: PIONEER"
                                           : "TURN TO MOVE   -   PUSH OR PLAY TO START   -   BACK: PIONEER", 0, 452, SCREEN_W, 1, 14, C_DIM);
@@ -1539,12 +1548,12 @@ static int menu_loop(const char *render)
         if (ev == IN_NONE) { usleep(15000); menu612_beat(); if (g_folder[0] && stat(g_folder, &st)) return -2; continue; }
 #endif
         if (ev == IN_UP && cur > 0) { cur--; back_armed = 0; }
-        else if (ev == IN_DOWN && cur < g_napps) { cur++; back_armed = 0; }
+        else if (ev == IN_DOWN && cur < last_row()) { cur++; back_armed = 0; }
         else if (ev == IN_GO || ev == IN_PLAY || ev == IN_TAP) {
             back_armed = 0;
             if (ev == IN_TAP) {                             /* a tap on a row: select it; on the selected row: choose */
                 const int r = g_tap_y >= 96 && g_tap_y < 96 + 6 * 52 && (g_tap_y - 96) % 52 < 48 ? top + (g_tap_y - 96) / 52 : -1;
-                if (r < 0 || r > g_napps) continue;
+                if (r < 0 || r > last_row()) continue;
                 if (r != cur) { cur = r; continue; }
             }
             if (cur == g_napps) {                           /* SET DEFAULT */
