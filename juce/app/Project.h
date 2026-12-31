@@ -615,17 +615,34 @@ inline void rememberProject (const juce::File& f)
 // The project the app opens at start: our record of the last one opened or saved (lastProject()), else
 // the most recently changed project whose samples all exist. Stock keeps a RecentProjects list
 // is not settled from the binary - UNVERIFIED) and reopens its newest entry; we never write stock's list.
+// [drivesafety] everything written to this file's drive so far is on it when this returns (worker thread: may take a moment). A stick pulled
+// seconds after a save left the project unreadable (a user, 2026-12-31): Linux still held the small writes that follow it
+inline void settleDrive (const juce::File& f)
+{
+#if JUCE_LINUX
+    if (const int fd = ::open (f.getParentDirectory().getFullPathName().toRawUTF8(), O_RDONLY | O_CLOEXEC); fd >= 0) { (void) ! ::syncfs (fd); ::close (fd); }
+#else
+    (void) f;
+#endif
+}
 inline juce::File pickProject (const juce::String& lastUsed)
 {
     if (lastUsed.isNotEmpty() && juce::File (lastUsed).existsAsFile()) return juce::File (lastUsed);
-    juce::File best;
-    for (auto& e : listProjects())
+    // [startfast] the newest first, and the first playable one is it: reading them all took half a minute on a unit with many projects (a user's
+    // log 2026-12-31: the last project was damaged). Same choice as before (equal times: the list's order)
+    auto all = listProjects();
+    std::vector<std::pair<juce::int64, const ProjectEntry*>> byAge;
+    for (auto& e : all) byAge.push_back ({ e.file.getLastModificationTime().toMilliseconds(), &e });
+    std::stable_sort (byAge.begin(), byAge.end(), [] (const auto& a, const auto& b) { return a.first > b.first; });
+    for (auto& a : byAge)
     {
+        const auto& e = *a.second;
         auto tree = readTree (e.file);
         if (! tree.isValid()) continue;
         int missing = 0, total = 0;
         std::function<void (const juce::ValueTree&)> walk = [&] (const juce::ValueTree& n)
         {
+            if (missing > 0) return;
             if (n.getProperty ("audioSourceUrl").toString().isNotEmpty())
             {
                 ++total;
@@ -634,9 +651,8 @@ inline juce::File pickProject (const juce::String& lastUsed)
             for (auto c : n) walk (c);
         };
         walk (tree);
-        if (total > 0 && missing == 0 && (best == juce::File() || e.file.getLastModificationTime() > best.getLastModificationTime()))
-            best = e.file;
+        if (total > 0 && missing == 0) return e.file;
     }
-    return best;
+    return {};
 }
 }

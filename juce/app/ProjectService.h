@@ -132,7 +132,7 @@ public:
             const auto t0 = juce::Time::getMillisecondCounterHiRes();
             const auto err = prj::writeFile (dest, *payload, *trailer);
             const auto why = err.isEmpty() ? drivecheck::State::ok : drivecheck::look (dest.getParentDirectory().getFullPathName().toStdString());   // [drivesafety]
-            if (err.isEmpty()) writeSidecar (dest, *payload);                 // [integrate] stock re-save safety
+            if (err.isEmpty()) { writeSidecar (dest, *payload); prj::settleDrive (dest); }                 // [integrate] stock re-save safety
             const auto ms = juce::Time::getMillisecondCounterHiRes() - t0;
             juce::MessageManager::callAsync ([this, dest, err, why, ms, done, savedHash]
             {
@@ -140,6 +140,7 @@ public:
                 if (current != nullptr) current->file = dest;
                 cleanHash = savedHash;                                           // [pretest]
                 prj::rememberProject (dest);
+                std::thread ([dest] { prj::settleDrive (dest); }).detach();      // [drivesafety] what follows the save, too
                 logLine ("saved " + dest.getFullPathName() + " (" + juce::String (ms, 0) + " ms)");
                 done (true, {});
             });
@@ -531,6 +532,7 @@ public:
         planLoads();
     }
     ondemand::Loader& sceneLoader() { return loader; }
+    void driveBack() { if (loader.active()) { loader.retry(); planLoads(); } }   // [stickback]
 
     // [lookahead] the scenes coming next, (scene, seconds until it starts) in play order, from the arrangement (src 0,
     // SongPlayer) or a scene follow chain (src 1, Sequencer); empty = none. minSec: look at least this far (2 bars).

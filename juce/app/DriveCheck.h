@@ -8,6 +8,9 @@
 #include <string>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
+#ifdef __linux__
+#include <sys/statfs.h>
+#endif
 #include <unistd.h>
 
 namespace drivecheck
@@ -24,6 +27,9 @@ inline State look (const std::string& dir)
     struct stat st {};
     if (::stat (dir.c_str(), &st) != 0) return fromErrno (errno);
     if (! S_ISDIR (st.st_mode)) return State::missing;
+#ifdef __linux__
+    if (struct statfs f {}; ::statfs (dir.c_str(), &f) == 0 && (unsigned long) f.f_type == 0x01021994ul && (f.f_flags & ST_RDONLY) != 0) return State::missing;   // [stickback] tmpfs: the cover over a drive that is out
+#endif
     struct statvfs v {};
     const bool have = ::statvfs (dir.c_str(), &v) == 0;
     if (have && (v.f_flag & ST_RDONLY) != 0) return State::locked;

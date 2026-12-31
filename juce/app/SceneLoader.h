@@ -267,6 +267,7 @@ public:
         return ms / 1000.0;
     }
     const std::vector<int>& wantedList() const { return wanted; }
+    void retry() { if (p != nullptr) p->missingSamples = std::max (0, p->missingSamples - (int) failed.size()); failed.clear(); stopAt = INT_MAX; pump(); }   // [stickback] files that could not be read may be there again
     int pinned() const { return pinNow; }
     void touch (int s)                                                // LRU: scene s just played / loaded
     {

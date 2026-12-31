@@ -2442,6 +2442,7 @@ private:
             pin->process (L, R, (uint32_t) n, transportOf (t), in ? capture.left() + pieceAt : nullptr, in ? capture.right() + pieceAt : nullptr);
         }
         voices->renderTrackDry (t, L, R, n, sps);                                   // [merge] stock order: voice ->
+        if (thru) thruSide (t, L, R, n);                                            // [thrupan]
         const double pt1 = profTracks ? profNow() : 0.0;
         const bool dsfHere = pcDsfMode == 2 && pcDsfTrack == t;                     // [mixout]
         if (dsfHere && ! pcDsfPost) dsfInsert (L, R, n);                            // analog filter PRE FX
@@ -2973,6 +2974,23 @@ private:
     std::atomic<int> tapLen { 16 };                                  // [qrec] the playing pattern's length (steps)
     std::atomic<smp::InputTap*> inputTap { nullptr };                // [sampling]
     ain::Capture capture;                                             // [integrate] this block's LINE IN
+    // [thrupan] a THRU track panned hard to one side plays that input alone (two mono instruments on LINE IN L / R, one track
+    // each): the other input is taken off BEFORE the effects. After them it is too late: REVERB, TAPE ECHO, FREEZE VERB,
+    // RINGS, CLOUDS mix both sides (a user's report 2026-12-31). Any other pan: both inputs, as stock. ~2 ms ramp, no click.
+    // The pan in effect counts (LFO, MOTION), as the track gain after the effects uses it.
+    float thruL[16] { 1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1 }, thruR[16] { 1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1 };
+    void thruSide (int t, float* L, float* R, int n)
+    {
+        float v, pL, pR;
+        voices->gainTargets (t, v, pL, pR);
+        const auto side = [n] (float* x, float& g, float target)
+        {
+            if (g == target) { if (g == 0.0f) std::fill (x, x + n, 0.0f); return; }
+            for (int i = 0; i < n; ++i) { g = target > g ? juce::jmin (target, g + 0.01f) : juce::jmax (target, g - 0.01f); x[i] *= g; }
+        };
+        side (L, thruL[t], pL <= 0.0f ? 0.0f : 1.0f);
+        side (R, thruR[t], pR <= 0.0f ? 0.0f : 1.0f);
+    }
     std::atomic<abpm::Detector*> inputBpm { nullptr };                // [integrate] AUDIO INPUT BPM feed (BpmDetect.h)
     std::atomic<float> inPeakL { 0.0f }, inPeakR { 0.0f };            // [integrate] THRU input meter
     std::atomic<uint32_t> thruMask { 0 };                             // [integrate] THRU tracks

@@ -5,12 +5,14 @@
 // running outside source, SYNC flash, BAR:BEAT:STEP and step lamps) and the status-bar sync icon.
 // To add a page: add its PageId (AppContext.h), include it here and create it in the constructor.
 #pragma once
+#include <sys/statvfs.h>
 #include "../../src/plat/plat_storage.h"        // [plat] the data / internal / stick paths
 #include <map>
 #include <memory>
 #include "Page.h"
 #include "UiClock.h"                                                       // [optui]
 #include "Log.h"
+#include "SessionStick.h"                                                 // [stickback]
 #include "SessionLog.h"                                                   // [xrunlog]
 #include "pages/HomePage.h"
 #include "pages/UtilityPage.h"
@@ -2201,8 +2203,52 @@ private:
         draw_op_t o {}; o.kind = OP_IMAGE; o.im = &emberIm; o.zoom = saver::Core::ZOOM; o.w = SCREEN_W; o.h = SCREEN_H; o.opacity = 100;
         renderer.run (g, [&o] (emit_fn e, void* c) { e (c, &o); });
     }
+    // [stickback] the stick we run from went out / came back (SessionStick.h does the mounts): what the app does about it
+    int stickMsg = 0, stickShown = 0; bool stickStopped = false, stickLockTold = false; double stickLockAt = 0.0, stickPopAt = 0.0;
+    void stickTick()
+    {
+        auto* st = stickmount::theSession();
+        if (st == nullptr || standingBy) return;
+        if (const int n = st->take(); n != stickmount::SessionStick::None)
+        {
+            auto& log = bootmenu::StickLog::get();
+            if (n == stickmount::SessionStick::Out) { log.away = true; stickStopped = usbReadOnly; stickMsg = stickStopped ? 0 : n; }   // after USB STOP the user knows
+            else
+            {
+                usbReadOnly = false; stickLockTold = false; stickMsg = n;
+                if (n == stickmount::SessionStick::Back)
+                {
+                    if (log.isRunning()) log.away = false;
+                    else { log.away = false; log.start (bootmenu::logPath (bootmenu::env ("BOOTMENU_STICK"), bootmenu::appId()), 1u << 20, 3); }   // USB STOP had closed it
+                    if (! app.settings.saveOurs()) logLine ("settings not saved");         // what was changed meanwhile
+                }
+                if (app.projects != nullptr) app.projects->driveBack();
+                if (app.plugins != nullptr) app.plugins->rescan();
+                juce::File (PLAT_STICK_DIR "/updates").findChildFiles (juce::File::findFiles, false, "*.zip").size() > 0 && n == stickmount::SessionStick::Back ? (void) (stickMsg = 4) : (void) 0;
+            }
+        }
+        // damaged (Linux then only reads it: pulled while something was written) or write protected: said once, not at the first failed SAVE
+        if (const double now = app.nowSec(); st->here() && ! usbReadOnly && ! stickLockTold && now >= stickLockAt)
+        {
+            stickLockAt = now + 5.0; struct statvfs v {};
+            if (::statvfs (PLAT_STICK_DIR, &v) == 0 && (v.f_flag & ST_RDONLY) != 0) { stickLockTold = true; stickMsg = 5; logLine ("stick: read-only (damaged or write protected): nothing can be saved to it"); }
+        }
+        // our own message still open: the newer one takes its place (nobody taps OK in the middle of a set); "is in" goes by itself
+        if (usbPop.kind == POP_NONE) stickShown = 0;
+        const bool ours = stickShown != 0 && usbPop.kind == POP_MESSAGE && usbPop.title != nullptr && (std::strstr (usbPop.title, "STICK") != nullptr || std::strstr (usbPop.title, "UPDATE FOUND") != nullptr);
+        if (ours && stickMsg == 0 && stickShown == 2 && app.nowSec() - stickPopAt > 4.0) { usbPop.kind = POP_NONE; stickShown = 0; repaint(); return; }
+        if (stickMsg == 0 || (usbPop.kind != POP_NONE && ! ours) || quit.shown() || (app.projects != nullptr && app.projects->busy())) return;
+        std::memset (&usbPop, 0, sizeof usbPop);
+        usbPop.kind = POP_MESSAGE; usbPop.buttons[0] = "OK";
+        usbPop.title = stickMsg == 1 ? "THE STICK IS OUT" : stickMsg == 4 ? "UPDATE FOUND" : stickMsg == 5 ? "CHECK THE STICK" : "THE STICK IS IN";
+        usbPop.lines[0] = stickMsg == 1 ? "EMBER16 keeps playing." : stickMsg == 2 ? "Your projects and samples are here again." : stickMsg == 3 ? "This is another stick." : stickMsg == 5 ? "Nothing can be saved to it." : "There is an update on the stick.";
+        usbPop.lines[1] = stickMsg == 1 ? "Put it back in to save to it." : stickMsg == 2 ? "You can save to it." : stickMsg == 3 ? "Your settings are not saved to it." : stickMsg == 5 ? "SAVE AS > SAVE keeps your song in the SP-16." : "To install it, save and switch off and on.";
+        if (stickMsg == 5) usbPop.lines[2] = "Then repair the stick on a computer.";
+        stickShown = stickMsg; stickPopAt = app.nowSec(); stickMsg = 0; repaint();
+    }
     void tickSystem()
     {
+        stickTick();
         if (idle.tick (app.nowSec(), app.settings.screenSaver, app.settings.autoStandby, app.engine.isPlaying()) > 0)
         {
             if (app.settings.saverStyle == saver::Black || emergency_active()) backlight.set (0);
@@ -2458,7 +2504,7 @@ private:
             mixtree::lampState().usbStopped = true;                         // stock: the USB lamp goes off
             usbPop.lines[0] = "The USB stick can be removed now.";
             usbPop.lines[1] = "Nothing can be saved to it any more.";
-            usbPop.lines[2] = bootmenu::onStick() ? "EMBER16 stops when you remove it." : "";   // [sp16boot] not on the eMMC
+            usbPop.lines[2] = bootmenu::onStick() ? "EMBER16 keeps playing without it." : "";   // [sp16boot] not on the eMMC
             if (! closed) logLine ("USB STOP:" + list + " read-only, safe to pull");
         }
         else

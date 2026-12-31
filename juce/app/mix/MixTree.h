@@ -262,7 +262,8 @@ inline LampState& lampState() { static LampState s; return s; }
 inline bool usbMounted (juce::String* stat = nullptr)                 // stat ([usblamp]) = the drive's traffic counter
 {
     juce::StringArray l; l.addLines (juce::File ("/proc/mounts").loadFileAsString());
-    for (auto& m : l) if (m.contains (" " PLAT_MEDIA_DIR "usb")) { if (stat != nullptr) *stat = m.startsWith ("/dev/") ? "/sys/class/block/" + m.fromFirstOccurrenceOf ("/dev/", false, false).upToFirstOccurrenceOf (" ", false, false) + "/stat" : juce::String(); return true; }
+    for (auto& m : l) if (m.contains (" " PLAT_MEDIA_DIR "usb") && ! m.startsWith ("stick-out "))   // [stickback]
+        { if (stat != nullptr) *stat = m.startsWith ("/dev/") ? "/sys/class/block/" + m.fromFirstOccurrenceOf ("/dev/", false, false).upToFirstOccurrenceOf (" ", false, false) + "/stat" : juce::String(); return true; }
     return false;
 }
 inline void lamps (AppContext& app, bool treeMoved)

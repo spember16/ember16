@@ -200,6 +200,7 @@ public:
     static StickLog& get() { static StickLog l; return l; }
     static constexpr int kFlushSec = 20;
     static constexpr size_t kBuf = 64 * 1024;
+    std::atomic<bool> away { false };                                    // [stickback] the stick is out: lines wait in RAM (the first 64 KB), the file is opened again when it is back
     std::atomic<int> flushSec { kFlushSec };                             // tests: shorter
 
     bool start (const std::string& path, size_t capBytes, int keepFiles = 1)
@@ -262,6 +263,7 @@ private:
     size_t cap = 1 << 20, size = 0;
     int keep = 1;                                                 // [xrunlog] rotated files kept
     int fd = -1, in = -1, out = -1;
+    bool waiting = false;                                         // [stickback] pump thread
     std::atomic<int> crashFd { -1 }, crashOut { -1 };
     std::atomic<bool> running { false };
     std::atomic<bool> stopping { false }, pumpDone { false };     // [grainpower] stop()
@@ -286,13 +288,14 @@ private:
     }
     void gather (const char* s, size_t n)                          // pump thread
     {
-        if (fd < 0) return;
         size_t h = held.load();
+        if (waiting) { if (h + n <= kBuf) { std::memcpy (hold + h, s, n); held.store (h + n); } return; }   // [stickback]
+        if (fd < 0) return;
         if (h + n > kBuf) { flush(); h = 0; }
         std::memcpy (hold + h, s, n);
         held.store (h + n);
     }
-    void flush() { const size_t h = held.exchange (0); if (h > 0) toFile (hold, h); }
+    void flush() { if (waiting) return; const size_t h = held.exchange (0); if (h > 0) toFile (hold, h); }
     void toFile (const char* s, size_t n)
     {
         if (fd < 0) return;
@@ -318,6 +321,11 @@ private:
                 (void) ::write (out, buf, (size_t) n);
                 gather (buf, (size_t) n);
                 dirty = true;
+            }
+            if (away.load() != waiting)                                 // [stickback] (this thread owns the file)
+            {
+                if (! waiting) { crashFd.store (-1); if (fd >= 0) ::close (fd); fd = -1; waiting = true; }
+                else if (fd >= 0 || openFile()) { waiting = false; crashFd.store (fd); dirty = true; last.tv_sec = 0; }
             }
             timespec now {}; ::clock_gettime (CLOCK_MONOTONIC, &now);
             if (dirty && fd >= 0 && now.tv_sec - last.tv_sec >= flushSec.load()) { flush(); if (fd >= 0) syncFd (fd); dirty = false; last = now; }

@@ -12,6 +12,7 @@
 #include <unistd.h>
 
 #include "Log.h"
+#include "SessionStick.h"                            // [stickback]
 #include "StickMount.h"                              // [stick612] USB drives on Linux 6.12
 #include "StartLog.h"                                 // [faststart] where the start's time goes
 #include "SessionLog.h"                               // [xrunlog] the quit / standby summary
@@ -83,6 +84,10 @@ public:
                 o.log = [] (const std::string& s) { logLine (juce::String (s)); };
                 stick = std::make_unique<stickmount::Watcher> (std::move (o));
                 stick->start();
+                auto so = stickmount::realSessionOps();                  // [stickback] the stick we run from: out and back in
+                so.at = PLAT_STICK_DIR; so.session = PLAT_SESSION_MOUNT; so.data = PLAT_DATA_DIR; so.leaving = [] { bootmenu::StickLog::get().away = true; }; so.log = [] (const std::string& s) { logLine (juce::String (s)); };
+                own = std::make_unique<stickmount::SessionStick> (std::move (so));
+                if (own->begin()) { stickmount::theSession() = own.get(); own->start(); } else own.reset();
             }
            #endif
             pretest::startupWaits();
@@ -579,6 +584,7 @@ public:
         std::fflush (stdout); std::fflush (stderr);                       // [grainpower] quit to the boot menu: our
         if (bootmenu::StickLog::get().isRunning())                        // log drained, synced and closed; fd 2 back
             if (! bootmenu::StickLog::get().stop (false)) logLine ("stick log: close timed out");   // to bootmenu.log
+        stickmount::theSession() = nullptr; if (own != nullptr) own->stop();
         if (stick != nullptr) stick->stop (true);                         // [stick612] nothing left unwritten on the drive
     }
 
@@ -768,6 +774,7 @@ private:
     std::unique_ptr<MidiClockIn> midiClock;
     std::unique_ptr<LinkSync> abletonLink;
     std::unique_ptr<Shell> shell;
+    std::unique_ptr<stickmount::SessionStick> own;                              // [stickback]
     std::unique_ptr<stickmount::Watcher> stick;                                // [stick612] Linux 6.12 only
     bool wantGpu = false;                                                 // [gpu]
     juce::String gpuStub;

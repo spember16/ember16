@@ -23,6 +23,7 @@
 #include <mutex>
 #include <set>
 #include <thread>
+#include <dirent.h>
 #include "Probe.h"
 #include "KeyEar.h"
 #include "../AppContext.h"
@@ -42,7 +43,8 @@ public:
         double createMs = 0.0, blockUs = 0.0;
     };
     // where to look, the probe executable ("" = no probe: load directly), the data dir ("" = nothing persisted)
-    struct Config { juce::StringArray folders, engineFolders; juce::String probeExe, dataDir, stressFile; bool keyEar = false; };   // [instruments] engineFolders
+    struct Config { juce::StringArray folders, engineFolders; juce::String probeExe, dataDir, stressFile; bool keyEar = false;    // [instruments] engineFolders
+                    juce::StringArray roots, stray, flat; };              // [plugfind] sticks searched for older / misplaced plug-ins; found: stray (recursive), flat (that folder only)
     // [sp16conf] SPEC 2.1: <shared> = the boot menu's stick (BOOTMENU_STICK, when set and not empty), else /root/data
     static juce::String sharedRoot (const char* bootmenuStick, const juce::String& dataDir = PLAT_DATA_DIR)
     {
@@ -61,6 +63,50 @@ public:
         if (appDir.isNotEmpty()) add (juce::File (appDir).getSiblingFile ("sp16app").getFullPathName() + "/Plugins");   // where 1.x told people to put them (its README)
         return f;
     }
+    // [plugfind] where older versions and hand-copied ZIPs left plug-ins, searched after folderOrder() and only read (STICK.md 8.1:
+    // nothing is moved). Fixed: the older app folder of 2.0.0 / 2.0.1 (also where an update keeps it) and freesp16's. Then what
+    // lies beside Plugins: .clap files at the top, in updates, and in a folder a ZIP was unpacked to (its own Plugins folder too).
+    static void findStray (Config& c)
+    {
+        c.stray.clear(); c.flat.clear();
+        static const char* const older[] = { "apps/sp16app612/Plugins", "data/bootmenu/replaced/apps/sp16app612/Plugins", "data/bootmenu/replaced/apps/ember16/Plugins",
+                                             "freesp16-data/freesp16/Plugins" };
+        static const char* const skip[] = { "PIONEER DJ SAMPLER", "TORAIZ", "Plugins", "PluginDocs", "Projects", "Samples", "Presets", "Tracks", "apps", "data", "kernel",
+                                            "System Volume Information", "sp16app-data", "driftos-data", "freesp16-data" };
+        for (auto& r : c.roots)
+        {
+            for (auto* o : older)
+                if (const juce::File f (r + "/" + o); f.isDirectory() && ! c.folders.contains (f.getFullPathName())) c.stray.addIfNotAlreadyThere (f.getFullPathName());
+            juce::StringArray dirs;
+            if (looseClaps (r, &dirs)) c.flat.addIfNotAlreadyThere (juce::File (r).getFullPathName());
+            dirs.sort (true);
+            for (auto& d : dirs)
+            {
+                bool no = false; for (auto* k : skip) no = no || d.equalsIgnoreCase (k);
+                if (no) continue;
+                juce::StringArray sub;
+                const juce::String at = r + "/" + d;
+                if (looseClaps (at, &sub)) c.flat.addIfNotAlreadyThere (juce::File (at).getFullPathName());
+                for (auto& x : sub) if (x.equalsIgnoreCase ("Plugins")) c.stray.addIfNotAlreadyThere (juce::File (at + "/" + x).getFullPathName());
+            }
+        }
+    }
+    // names only (no stat per file: a stick may hold thousands of samples): is a .clap in dir, and its folders
+    static bool looseClaps (const juce::String& dir, juce::StringArray* dirs)
+    {
+        bool any = false;
+        DIR* d = opendir (dir.toRawUTF8());
+        if (d == nullptr) return false;
+        while (dirent* e = readdir (d))
+        {
+            if (e->d_name[0] == '.') continue;
+            const size_t n = std::strlen (e->d_name);
+            if (e->d_type == DT_DIR) { if (dirs != nullptr) dirs->add (juce::String::fromUTF8 (e->d_name)); }
+            else if (n > 5 && strcasecmp (e->d_name + n - 5, ".clap") == 0) any = true;
+        }
+        closedir (d);
+        return any;
+    }
     static Config unitConfig()
     {
         Config c;
@@ -69,6 +115,8 @@ public:
         for (auto& f : e16::Registry::folderOrder (sharedRoot (std::getenv ("BOOTMENU_STICK")).toStdString(), PLAT_STICK_DIR,
                                                    d != juce::File() ? d.getFullPathName().toStdString() : std::string()))
             c.engineFolders.add (juce::String (f));                       // [instruments] <shared> / <stick> / <app> + /Engines
+        c.roots.addIfNotAlreadyThere (sharedRoot (std::getenv ("BOOTMENU_STICK")));   // [plugfind]
+        c.roots.addIfNotAlreadyThere (PLAT_STICK_DIR);
         c.probeExe = plug::selfExe();
         c.keyEar = true;                                                     // [keylearn] listen to the plug-ins for GLOBAL KEY (KeyEar.h)
         c.dataDir = PLAT_DATA_DIR;
@@ -96,6 +144,7 @@ public:
             for (auto& s : b) blocked.insert (s.toStdString());
         }
         readStress();
+        lookForStray();                                                    // [plugfind]
         rescanEngines();                                                   // [instruments]
         auto& h = mod::instHook();                                         // [instruments] MOD destinations of the
         h.ctx = this;                                                      // selected INSTRUMENT track
@@ -142,14 +191,34 @@ public:
     juce::Array<juce::File> files() const
     {
         juce::Array<juce::File> out;
-        for (auto& d : cfg.folders)
+        auto look = [&] (const juce::StringArray& dirs, int depth)
         {
-            std::vector<std::string> found;
-            collect (juce::File (d), 0, found);
-            std::sort (found.begin(), found.end());
-            for (auto& f : found) out.add (juce::File (juce::String::fromUTF8 (f.c_str())));
-        }
+            for (auto& d : dirs)
+            {
+                std::vector<std::string> found;
+                collect (juce::File (d), depth, found);
+                std::sort (found.begin(), found.end());
+                for (auto& f : found) out.addIfNotAlreadyThere (juce::File (juce::String::fromUTF8 (f.c_str())));
+            }
+        };
+        look (cfg.folders, 0); look (cfg.stray, 0); look (cfg.flat, 4);   // [plugfind] depth 4: this folder only
         return out;
+    }
+    // [plugfind] at the start and whenever a list opens; the log says where plug-ins were looked for and how many are there
+    void lookForStray()
+    {
+        findStray (cfg);
+        if (cfg.dataDir.isEmpty()) return;
+        juce::String l;
+        for (auto* a : { &cfg.folders, &cfg.stray, &cfg.flat })
+            for (auto& d : *a)
+            {
+                std::vector<std::string> found;
+                if (juce::File (d).isDirectory()) collect (juce::File (d), a == &cfg.flat ? 4 : 0, found);
+                l << (l.isEmpty() ? "" : ", ") << d << (juce::File (d).isDirectory() ? " " + juce::String ((int) found.size()) : juce::String (" -"));
+            }
+        if (l != lookedAt) logLine ("plugin: .clap files: " + l);
+        lookedAt = l;
     }
     static void collect (const juce::File& dir, int depth, std::vector<std::string>& out)
     {
@@ -174,7 +243,7 @@ public:
     // [sp16conf] the path of f relative to the plug-in folder holding it (what a project stores as the hint, SPEC 2.4)
     juce::String relName (const juce::String& path) const
     {
-        for (auto& d : cfg.folders)
+        for (auto* a : { &cfg.folders, &cfg.stray, &cfg.flat }) for (auto& d : *a)   // [plugfind]
             if (path.startsWith (juce::File (d).getFullPathName() + "/")) return path.substring (juce::File (d).getFullPathName().length() + 1);
         return juce::File (path).getFileName();
     }
@@ -182,6 +251,7 @@ public:
     bool rescan()
     {
         { const uint32_t g = engineGen; rescanEngines(); if (engineGen != g) sync(); }   // [instruments] new engine folders
+        lookForStray();                                                    // [plugfind]
         std::vector<juce::File> todo;
         for (auto& f : files()) if (! cached (f)) todo.push_back (f);
         if (todo.empty() || scanBusy.load()) return ! todo.empty();
@@ -671,6 +741,7 @@ private:
     mutable std::set<std::string> dupLogged;                               // [sp16conf] duplicates said once
     struct Scanned { juce::String path; juce::int64 size = 0, mtime = 0; plug::ProbeResult res; };
     std::vector<Scanned> scanDone;
+    juce::String lookedAt;                                                 // [plugfind] the last line logged
     std::mutex scanMx;
     std::thread scanner;
     std::atomic<bool> scanBusy { false }, scanStop { false };
@@ -702,7 +773,8 @@ private:
     juce::File findFile (const juce::String& name) const
     {
         if (juce::File::isAbsolutePath (name) && juce::File (name).existsAsFile()) return juce::File (name);
-        for (auto& d : cfg.folders) if (auto f = juce::File (d).getChildFile (name); f.existsAsFile()) return f;
+        for (auto* a : { &cfg.folders, &cfg.stray, &cfg.flat })             // [plugfind]
+            for (auto& d : *a) if (auto f = juce::File (d).getChildFile (name); f.existsAsFile()) return f;
         return {};
     }
     bool cached (const juce::File& f) const

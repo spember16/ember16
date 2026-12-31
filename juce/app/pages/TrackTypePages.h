@@ -168,7 +168,7 @@ struct PluginPicker
             }
         }
         if (scanWait) add ("SCANNING THE STICK", {}, BigList::kDisabled, 1);
-        else if (usable == 0) add (instTrack ? "NO INSTRUMENTS INSTALLED" : "NO PLUG-INS ON THE STICK", "STICK: /PLUGINS/*.CLAP", BigList::kDisabled, 1);
+        else if (usable == 0) add (instTrack ? "NO INSTRUMENTS INSTALLED" : "NO PLUG-INS ON THE STICK", instTrack ? "" : "PUT THEM IN PLUGINS", BigList::kDisabled, 1);
         list.open (fx ? "SELECT PLUGIN FX" : instTrack ? "SELECT INSTRUMENT" : "SELECT PLUGIN", cur);
         rightPtr.clear(); for (auto& r : right) rightPtr.push_back (r.c_str());
         list.m.pop_right = rightPtr.data(); list.m.pop_flag = flag.data();
