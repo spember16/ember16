@@ -13,6 +13,7 @@
 #define PLAT_STICK_DIR "/media/usb1/sda1"
 #endif
 
+static inline void plat_storage_finish(void) {}         /* [emmc612] */
 static inline void plat_storage_prepare(void) {}        /* [ember16-612] nothing on stock: the mounts are stock's */
 
 #endif

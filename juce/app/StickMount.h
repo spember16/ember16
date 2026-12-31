@@ -105,7 +105,7 @@ public:
     void start (int everyMs = 1000)
     {
         for (auto& m : mountTable (ops.mounts))                              // the session runs from a stick: not ours
-            if (m.dev.compare (0, 7, "/dev/sd") == 0 && m.at != ops.at) { say ("usb drive: this session runs from " + m.dev + ": left alone"); return; }
+            if (m.dev.compare (0, 7, "/dev/sd") == 0 && m.at != ops.at) { say ("usb drive: this session runs from " + m.dev + ": left alone"); idle = true; return; }
         on = true;
         thread = std::thread ([this, everyMs]
         {
@@ -128,6 +128,7 @@ public:
     // true = a drive is open. No drive plugged in = no wait
     bool waitFor (int ms) const
     {
+        if (idle) return mounted();                                          // [emmc612] the session's own stick: nothing will be opened, no wait (was 4 s)
         // a disk is listed a moment before its size can be read: neither "on its way" nor to be tried yet. So a drive that
         // was on its way must look settled for 300 ms before the start gives up on it
         bool coming = false;
@@ -180,6 +181,7 @@ private:
     std::vector<std::string> bad;                                          // tried and refused, until they are pulled
     std::atomic<int> badN { 0 };
     std::atomic<bool> mountedNow { false }, settling { false };
+    bool idle = false;                                                     // set in start(), before anyone waits
     std::string whole; std::chrono::steady_clock::time_point wholeAt;       // a disk without partitions (yet), since when
     std::mutex mx; std::condition_variable wake; bool on = false; std::thread thread;
 };

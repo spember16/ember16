@@ -791,5 +791,7 @@ int main (int argc, char* argv[])
     if (argc >= 5 && std::strcmp (argv[1], "--key-learn") == 0) return keylearn::learnChild (argv[2], argv[3], argv[4]);   // [keylearn] KeyEar
     plat_storage_prepare();                       // [ember16-612] 6.12: /root/data -> $HOME etc. (stock: nothing), before any path use
     juce::JUCEApplicationBase::createInstance = &juce_CreateApplication;
-    return juce::JUCEApplicationBase::main (argc, (const char**) argv);
+    const int rc = juce::JUCEApplicationBase::main (argc, (const char**) argv);
+    plat_storage_finish();                        // [emmc612] 6.12, stick session: the internal drive written out and closed
+    return rc;
 }

@@ -3,12 +3,12 @@
 # Copyright (C) 2026 the EMBER16 authors
 # The EMBER16 2.0 download: ONE folder + zip for both ways, USB and internal storage. Linux 6.12 only, the softfp build (it loads the SP-16's
 # plug-ins). Writes to a folder on this computer, never onto a stick, never anywhere public.
-#   usage: VERSION=2.0.0 KERNEL=<zImage-sp16-dtb> LOADER=<kexec_ram.ko> KERNEL_SOURCE=<url of the exact source> GUIDES=<MIDI/Guides> tools/make_release.sh OUT_DIR
+#   usage: VERSION=2.0.1 KERNEL=<zImage-sp16-dtb> LOADER=<kexec_ram.ko> KERNEL_SOURCE=<url of the exact source> GUIDES=<MIDI/Guides> tools/make_release.sh OUT_DIR
 # Needs: build/sp16-juce-app-612sf + build/sf612/gfx (tools/package_612sf.sh), softfp engines, build/e16img/autoexec.bin (boot/build_image.sh),
 # build/own_assets. The layout has NO folder "PIONEER DJ SAMPLER": "Replace" in Finder would take a user's projects with it.
 set -e
 cd "$(dirname "$0")/.."
-OUT=$1; ID=sp16app612; V=${VERSION:-2.0.0}
+OUT=$1; ID=sp16app612; V=${VERSION:-2.0.1}
 [ -n "$OUT" ] && [ -f "$KERNEL" ] && [ -f "$LOADER" ] && [ -d "$GUIDES" ] || { sed -n 6p "$0" >&2; exit 2; }
 # the whole midi.guide library, or nothing: from 2026-12-26 to 12-30 seven files went out as "the library" and nobody saw it
 NG=$(find "$GUIDES" -name '*.csv' | wc -l | tr -d ' '); [ "$NG" -ge 400 ] && [ -f "$GUIDES/LICENSE-midi.guide.txt" ] || { echo "refused: only $NG synth guides in $GUIDES (the library has 477, with its licence)" >&2; exit 2; }

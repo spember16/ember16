@@ -16,8 +16,13 @@ START IT
             may not offer FAT32 above 32 GB). Open the extracted folder until you see autoexec.bin, select everything
             there and copy it to the stick. Answer Yes to merge folders and replace files. Then Safely Remove.
    Right:   autoexec.bin is at the very top of the stick, not inside a folder.
-2. Switch the SP-16 on without the stick and wait for the HOME screen. Plug the stick in. EMBER16 starts.
-3. To get the start menu instead, press any button or touch the screen during the countdown.
+2. Switch the SP-16 on without the stick and wait for the HOME screen. Plug the stick in. The start menu
+   appears.
+3. Choose EMBER16 and press PLAY.
+   To let EMBER16 start by itself: open SET DEFAULT, the last row of the menu, and choose EMBER16.
+
+UPDATE FROM 2.0.0: copy everything over the old files (Mac: MERGE). Your settings and projects stay. The project you had
+open last comes back: press SAVE.
 
 GOOD TO KNOW
 ------------
