@@ -10,7 +10,7 @@ The release key's public half is below and in the source repository (this file).
 
 ```
 EMBER16 release key (ssh-ed25519):
-ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIIX51W0ka3qDGxiko0SsrfX364YPbkymMhYyLSMlIAEw
+ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFKxth6lhVUU90fGhrGWjnmuVmO/qmAIRfsw8JqVx46Z
 ```
 
 ## On a Mac or Linux computer (Terminal)
@@ -21,7 +21,7 @@ OpenSSH 8.1 or newer is needed (macOS 11 and later have it).
 2. Make a file `allowed_signers` with this one line (the key from above):
 
    ```
-   ember16-release ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIIX51W0ka3qDGxiko0SsrfX364YPbkymMhYyLSMlIAEw
+   ember16-release ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFKxth6lhVUU90fGhrGWjnmuVmO/qmAIRfsw8JqVx46Z
    ```
 
 3. Check the signature:
